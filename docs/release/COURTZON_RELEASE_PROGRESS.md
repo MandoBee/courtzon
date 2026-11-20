@@ -5412,3 +5412,47 @@ diff review, staging of approved files only, commit + push to `origin/fix/courtz
 local Docker rebuild/recreate and `/health` verification. Unrelated pre-existing changes stay
 unstaged. Live/Hostinger untouched; no DB, seed, migration, production-webhook or CI-rule change.
 
+---
+
+## 40. CZ-022 — explicit `COURTZON_NO_DB_MODE=1` diagnostic startup (2026-11-20, LOCAL SOURCE-ONLY)
+
+**Scope / classification:** diagnostic startup mode (architecture improvement + missing safety gate).
+No phase or percentage change — this is an isolated, owner-constrained source-only task with no
+deployable release decision. The mode is **diagnostic only**: it is not a local, staging, or Live
+operating mode and must never be set in `.env` or any deployment configuration.
+
+**Zero-DB design (verified by static + mocked tests, no DB connection):**
+- `backend/src/server.ts` rewritten as a dependency-light dispatcher; its only static import is the
+  pure `config/no-db-mode.ts`. The normal runtime is loaded exclusively by a dynamic import AFTER
+  the flag check; `COURTZON_NO_DB_MODE=1` loads `diagnostic-server.ts` instead.
+- `backend/src/normal-server.ts` = the prior bootstrap moved verbatim, exported as
+  `startNormalServer()` and guarded by `config/no-db-mode-app-guard.ts` as its FIRST import.
+- `app.ts`, `normal-server.ts` guarded at first import by `no-db-mode-app-guard.ts` (ESM evaluation
+  order aborts the normal import graph before `createPool()`/workers/validator can evaluate).
+- `database/mysql.ts` hard-fails in `createPool()`, `getPool()` and `acquireConnection()`.
+- `docker-entrypoint.sh` branches at line 10, before guard/TLS shell libs, MySQL/Redis waits,
+  information_schema table count, baseline/seed imports, migration stamping/execution and
+  role/permission sync — with `exec`, so it never waits for MySQL.
+- Diagnostic health endpoints identify `mode: no-database`, `ready: false`, `status: degraded`;
+  `/health/ready` answers **503** so Docker/Coolify/monitoring never treat it as fully ready.
+
+**Exact-value semantics:** only the literal string `1` activates the mode. Unset / `0` / `true` /
+`01` / whitespace / any other value preserve the previous normal startup path.
+
+**Verification (all executed, no DB/Docker/Git state change):**
+| Command | Result |
+|---|---|
+| `npx vitest run --config vitest.cz022-no-db.config.ts` | **PASS — 5 files / 43 tests** |
+| `npx vitest run --config vitest.cz022-existing-regression.config.ts` (with Git Bash shell) | **PASS — 3 files / 38 tests** |
+| `npx tsc --noEmit -p tsconfig.json` | **PASS — exit 0** |
+| `Git Bash: bash -n backend/docker-entrypoint.sh` | **PASS — exit 0** |
+
+`baseline-convergence.integration.spec.ts` (Alternative A) was intentionally **NOT RUN** because it
+requires a DB connection, which this task prohibits. No Docker build/recreate/restart, no Git
+state change, no GitHub operation, no Live access, no SQL, no migration/seed/backup.
+
+**Completion:** implementation + focused verification **COMPLETE**; Docker rebuild/recreate and
+commit/push remain **NOT PERFORMED** pending separate owner authorization (per this task's constraints).
+UAT gates (manual, Android, iPhone) and financial-flow verification are **NOT RUN** — this mode is a
+diagnostic-only, DB-free startup path with no business/UI/financial behavior.
+
