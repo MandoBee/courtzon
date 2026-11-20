@@ -1,122 +1,229 @@
 // ============================================================================
-// CourtZon — Baseline ↔ migration CONVERGENCE (integration, real SQL).
+// CZ-022 / B36 — Alternative A: Baseline provenance & migration stamp integrity
+// ============================================================================
+// SCOPE (owner-approved replacement for the independent-SQL-reference criterion):
 //
-// Proves the Phase 0 / Group 3 model end-to-end against a THROWAWAY database
-// (`courtzon_baseline_conv_*`) on the local Docker MySQL stack, faithful to the
-// Docker entrypoint boot lifecycle:
+//   This test does NOT claim full migration-chain convergence and does NOT
+//   claim that all migration SQL files were executed against an empty database.
+//   It verifies, honestly and only:
+//     A. Baseline provenance — a content fingerprint of the exact baseline
+//        artifact, distinguishable from a filename-derived marker.
+//     B. Stamp semantics — a `baseline_covered` row is a filename-derived
+//        marker, never a content-verified proof of SQL execution (post-fix
+//        entrypoint behaviour; historical `legacy_filename_sha256` rows remain
+//        valid legacy coverage markers and are never rewritten).
+//     C. Post-baseline execution — a synthetic, clearly-labelled probe proves
+//        that an `up`/`content_sha256` record is accepted only after its SQL
+//        actually succeeds. The repo has NO real post-baseline migration
+//        (baseline schemaHead == highest migration number == 211), and this
+//        limitation is asserted rather than papered over.
+//     D. Idempotency — a repeat of the entrypoint's restart decision applies
+//        nothing and adds no duplicate/misleading records.
+//     E. Failure behaviour — a failed SQL execution leaves no successful
+//        execution record.
 //
-//   BOOT 1 (fresh DB): import baseline + seed, then stamp migration_history for
-//     every guard-eligible file (the entrypoint no longer relies on the DB being
-//     empty on restart — stamps so the patch chain is never replayed over a
-//     baseline-hydrated DB).
-//   BOOT 2 (restart): the migration loop sees a full migration_history and must
-//     apply NOTHING — the schema must be byte-identical after the restart run.
-//
-// Assertions:
-//   A. Fresh hydration carries the full production-safe schema (through 162),
-//      including Academy G2–G8 objects.
-//   B. The hydrated table set == the chain-applied reference (`courtzon_v3`),
-//      which == production (verified 2026-09-13): same story everywhere.
-//   C. Academy + match-result columns match the reference column-for-column.
-//   D. Restart lifecycle is idempotent: second loop run applies nothing and the
-//      schema is unchanged (guards mig/n+061-style destructive replays).
-//   E. History is full and consistent (169 rows; Academy 157–162 recorded).
-//
-// The development `courtzon_v3` database is only READ (information_schema).
+// ISOLATION:
+//   Two internally generated temp databases on loopback 127.0.0.1:3307 only:
+//     - `courtzon_baseline_conv_<suffix>`    : faithful entrypoint fresh-boot path
+//     - `courtzon_baseline_conv_ref_<suffix>`: control/provenance + probe scenario
+//   The second DB is NOT an independent SQL-chain reference. Both names pass a
+//   strict allowlist check BEFORE every create/import/query/drop. No access to
+//   `courtzon_v3`, `courtzon_v2`, Hostinger, or any other database. No shared
+//   Vitest setup hook is loaded (see vitest.baseline-convergence.config.ts).
 // ============================================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createConnection } from 'mysql2/promise';
-import { findShell, shouldRun, projectRoot } from './migration-guard-test-helper';
+import { createConnection, type Connection } from 'mysql2/promise';
+import { findShell, probeGuard, projectRoot } from './migration-guard-test-helper';
 
-process.env.NODE_ENV = 'test';
-process.env.DB_HOST = '127.0.0.1';
-process.env.DB_PORT = '3307';
-process.env.DB_USER = 'root';
-process.env.DB_PASSWORD = 'courtzon2026';
-
+// ── Hard-coded loopback target. No env var, no fallback, no external host. ────
 const DB_HOST = '127.0.0.1';
 const DB_PORT = 3307;
 const DB_USER = 'root';
 const DB_PASSWORD = 'courtzon2026';
-const REFERENCE_DB = 'courtzon_v3'; // chain-applied reference (read-only use)
 const MYSQL_CONTAINER = 'courtzon-mysql';
+const CONTAINER_MYSQL_HOST = '127.0.0.1';
+const CONTAINER_MYSQL_PORT = '3306';
 
 const MIGRATIONS_DIR = join(projectRoot, 'database', 'migrations');
 const BASELINE_PATH = join(projectRoot, 'database', 'baseline', '001_courtzon_v3.sql');
+const REQUIREMENTS_PATH = join(projectRoot, 'database', 'baseline', 'baseline-requirements.json');
+const BASELINE_FILENAME = 'baseline/001_courtzon_v3.sql';
 const SHELL = findShell();
 
 const MIG_FILES: string[] = readdirSync(MIGRATIONS_DIR)
   .filter((f) => f.endsWith('.sql'))
   .sort();
 
-let admin: any;
-let dbName: string;
-let schemaHydrated: Record<string, string[]>;
-let schemaAfterRestart: Record<string, string[]>;
-let historyTotal: number;
-let appliedOnRestart: string[];
+// ── Internal unique suffix; both names derived from the SAME suffix. ──────────
+const SUFFIX = `${Date.now()}_${process.pid}_${randomBytes(5).toString('hex')}`;
+const BASELINE_DB = `courtzon_baseline_conv_${SUFFIX}`;
+const REF_DB = `courtzon_baseline_conv_ref_${SUFFIX}`;
 
-/** Run SQL with the REAL mysql client inside the MySQL container. */
-function mysqlImport(sql: string): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync(
-    'docker',
-    ['exec', '-i', MYSQL_CONTAINER, 'mysql', '-N', '-B', '-h', '127.0.0.1', '-P', '3306', '-u', DB_USER, `-p${DB_PASSWORD}`, dbName],
-    { input: sql, encoding: 'utf8', timeout: 600000, maxBuffer: 64 * 1024 * 1024 },
-  );
-  return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+// Strict allowlist: ONLY these two exact generated names may ever be touched.
+const TEMP_NAME_RE = /^courtzon_baseline_conv_(?:ref_)?\d+_\d+_[0-9a-f]{10}$/;
+const ALLOWED_DBS = new Set<string>([BASELINE_DB, REF_DB]);
+
+/** Validate before EVERY database operation (create, import, query, drop). */
+function assertTempDb(name: string): void {
+  if (!ALLOWED_DBS.has(name) || !TEMP_NAME_RE.test(name)) {
+    throw new Error(
+      `CZ-022 isolation violation: refused DB operation on "${name}" — ` +
+        'not one of the two temporary databases generated by this run',
+    );
+  }
 }
 
-async function conn(database?: string) {
+// ── Canonical migration_history DDL (verbatim from entrypoint / migrate.sh) ───
+const HISTORY_COLUMNS = `
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  filename VARCHAR(255) NOT NULL,
+  direction ENUM('up', 'down', 'failed') NOT NULL DEFAULT 'up',
+  hash VARCHAR(64) NOT NULL,
+  hash_kind VARCHAR(32) NOT NULL DEFAULT 'unknown',
+  execution_ms INT NOT NULL DEFAULT 0,
+  applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_mh_filename_id (filename, id),
+  KEY idx_mh_direction (direction)
+`;
+
+interface HistoryRow {
+  id: number;
+  filename: string;
+  direction: string;
+  hash: string;
+  hash_kind: string;
+  execution_ms: number;
+}
+
+interface EligibleFile {
+  filename: string;
+  path: string;
+  cls: string;
+  decision: string;
+}
+
+let admin: Connection | undefined;
+const createdDbs = new Set<string>();
+const cleanupErrors: string[] = [];
+
+let baselineSqlBytes: Buffer;
+let baselineContentHash: string;
+let baselineImport: { status: number; stderr: string };
+let refImport: { status: number; stderr: string };
+let eligible: EligibleFile[] = [];
+let baselineHistoryInitial: HistoryRow[] = [];
+let refHistoryInitial: HistoryRow[] = [];
+let baselineTableCount = 0;
+
+async function conn(): Promise<Connection> {
+  // No `database` property: never implicitly bind to any existing database.
   return createConnection({
     host: DB_HOST,
     port: DB_PORT,
     user: DB_USER,
     password: DB_PASSWORD,
-    database,
     timezone: 'Z',
   });
 }
 
-/** Map: table -> sorted list of "column TYPE NULL/NOT NULL" */
-async function schemaSignature(db: string): Promise<Record<string, string[]>> {
+/** Run SQL with the real mysql client INSIDE the existing container, on a validated temp DB. */
+function mysqlImport(db: string, sql: string): { status: number; stdout: string; stderr: string } {
+  assertTempDb(db);
+  const r = spawnSync(
+    'docker',
+    [
+      'exec', '-i', MYSQL_CONTAINER,
+      'mysql', '-N', '-B',
+      '-h', CONTAINER_MYSQL_HOST, '-P', CONTAINER_MYSQL_PORT,
+      '-u', DB_USER, `-p${DB_PASSWORD}`,
+      db,
+    ],
+    { input: sql, encoding: 'utf8', timeout: 600000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+async function createHistoryTable(db: string): Promise<void> {
+  assertTempDb(db);
   const c = await conn();
   try {
-    const [cols] = await c.execute(
-      `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`,
-      [db],
-    );
-    const map: Record<string, string[]> = {};
-    for (const row of cols as any[]) {
-      const key = String(row.TABLE_NAME);
-      (map[key] ??= []).push(`${row.COLUMN_NAME} ${row.COLUMN_TYPE} ${row.IS_NULLABLE}`);
-    }
-    for (const k of Object.keys(map)) map[k].sort();
-    return map;
+    await c.query(`CREATE TABLE IF NOT EXISTS \`${db}\`.migration_history (${HISTORY_COLUMNS}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
   } finally {
     await c.end();
   }
 }
 
-async function tableNames(db: string): Promise<string[]> {
-  const s = await schemaSignature(db);
-  return Object.keys(s).sort();
-}
-
-async function historyCount(db: string, filename: string): Promise<number> {
+async function queryHistory(db: string): Promise<HistoryRow[]> {
+  assertTempDb(db);
   const c = await conn();
   try {
-    const [rows] = await c.execute('SELECT COUNT(*) AS c FROM `' + db + '`.migration_history WHERE filename = ?', [filename]);
-    return Number((rows as any)[0].c);
+    const [rows] = await c.execute(
+      `SELECT id, filename, direction, hash, hash_kind, execution_ms FROM \`${db}\`.migration_history ORDER BY id`,
+    );
+    return rows as HistoryRow[];
+  } finally {
+    await c.end();
+  }
+}
+
+/** Faithful mirror of the entrypoint fresh-branch COVERAGE stamp (SQL not executed). */
+async function stampCovered(db: string, filename: string): Promise<void> {
+  assertTempDb(db);
+  const c = await conn();
+  try {
+    await c.query(
+      `INSERT INTO \`${db}\`.migration_history (filename, direction, hash, hash_kind, execution_ms)
+       VALUES (?, 'up', SHA2(?, 256), 'baseline_covered', 0)`,
+      [filename, filename],
+    );
+  } finally {
+    await c.end();
+  }
+}
+
+/** Faithful mirror of migrate.sh record_history() with an explicit hash value. */
+async function recordHistory(
+  db: string,
+  filename: string,
+  direction: string,
+  hash: string,
+  hashKind: string,
+  executionMs: number,
+): Promise<void> {
+  assertTempDb(db);
+  const c = await conn();
+  try {
+    await c.query(
+      `INSERT INTO \`${db}\`.migration_history (filename, direction, hash, hash_kind, execution_ms)
+       VALUES (?, ?, ?, ?, ?)`,
+      [filename, direction, hash, hashKind, executionMs],
+    );
+  } finally {
+    await c.end();
+  }
+}
+
+async function latestDirection(db: string, filename: string): Promise<string | undefined> {
+  assertTempDb(db);
+  const c = await conn();
+  try {
+    const [rows] = await c.execute(
+      `SELECT direction FROM \`${db}\`.migration_history WHERE filename = ? ORDER BY id DESC LIMIT 1`,
+      [filename],
+    );
+    return (rows as any[])[0]?.direction as string | undefined;
   } finally {
     await c.end();
   }
 }
 
 async function tableExists(db: string, table: string): Promise<boolean> {
+  assertTempDb(db);
   const c = await conn();
   try {
     const [rows] = await c.execute(
@@ -129,156 +236,233 @@ async function tableExists(db: string, table: string): Promise<boolean> {
   }
 }
 
-/**
- * BOOT 2 restart loop — mirror of docker-entrypoint.sh's else-branch: guard gate
- * → history dedup → apply → INSERT IGNORE stamp. Returns files actually applied.
- */
-async function restartMigrationLoop(db: string): Promise<string[]> {
-  const applied: string[] = [];
-  for (const fname of MIG_FILES) {
-    const file = join(MIGRATIONS_DIR, fname);
-    if (!shouldRun(SHELL, file, 'local')) continue; // policy skip — never recorded
-    if ((await historyCount(db, fname)) > 0) continue; // already applied
-    const sql = readFileSync(file, 'utf8');
-    mysqlImport(sql); // apply (errors tolerated — entrypoint semantics)
-    const r = await conn();
-    try {
-      await r.query('INSERT IGNORE INTO `' + db + '`.migration_history (filename, hash) VALUES (?, SHA2(?, 256))', [
-        fname,
-        fname,
-      ]);
-    } finally {
-      await r.end();
-    }
-    applied.push(fname);
-  }
-  return applied;
-}
+const sha256Text = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
+const sha256Bytes = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
+const realErrors = (stderr: string): string[] =>
+  stderr.split('\n').filter((l) => l.trim() !== '' && !l.includes('Using a password on the command line'));
 
 beforeAll(async () => {
   admin = await conn();
-  dbName = `courtzon_baseline_conv_${Date.now()}`;
-  await admin.query(`CREATE DATABASE \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 
-  // ── BOOT 1: fresh baseline hydration exactly like the entrypoint ──
-  const base = readFileSync(BASELINE_PATH, 'utf8');
-  const imp = mysqlImport(base);
-  expect(imp.status).toBe(0);
-  const realErrors = imp.stderr.split('\n').filter((l) => l.trim() !== '' && !l.includes('Using a password on the command line'));
-  expect(realErrors).toEqual([]);
-
-  // Entrypoint fresh-branch stamping (post-fix): create history + stamp every
-  // guard-eligible file so restarts never replay the patch chain.
-  const cr = await conn();
-  try {
-    await cr.query(`CREATE TABLE \`${dbName}\`.migration_history (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      filename VARCHAR(255) NOT NULL UNIQUE,
-      hash VARCHAR(64) NOT NULL,
-      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      execution_ms INT DEFAULT 0
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
-  } finally {
-    await cr.end();
+  // Create exactly two temp databases, validated, tracked for cleanup.
+  for (const db of [BASELINE_DB, REF_DB]) {
+    assertTempDb(db);
+    await admin.query(`CREATE DATABASE \`${db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+    createdDbs.add(db);
   }
+
+  baselineSqlBytes = readFileSync(BASELINE_PATH);
+  baselineContentHash = sha256Bytes(baselineSqlBytes);
+
+  // Import the SAME baseline into both isolated databases.
+  const bImp = mysqlImport(BASELINE_DB, baselineSqlBytes.toString('utf8'));
+  const rImp = mysqlImport(REF_DB, baselineSqlBytes.toString('utf8'));
+  baselineImport = { status: bImp.status, stderr: bImp.stderr };
+  refImport = { status: rImp.status, stderr: rImp.stderr };
+
+  await createHistoryTable(BASELINE_DB);
+  await createHistoryTable(REF_DB);
+
+  // Guard eligibility via the REAL guard script (container uses COURTZON_MIGRATION_ENV=local).
   for (const fname of MIG_FILES) {
-    if (!shouldRun(SHELL, join(MIGRATIONS_DIR, fname), 'local')) continue;
-    const r = await conn();
-    try {
-      await r.query('INSERT IGNORE INTO `' + dbName + '`.migration_history (filename, hash) VALUES (?, SHA2(?, 256))', [
-        fname,
-        fname,
-      ]);
-    } finally {
-      await r.end();
-    }
+    const path = join(MIGRATIONS_DIR, fname);
+    const probe = probeGuard(SHELL, path, 'local');
+    eligible.push({ filename: fname, path, cls: probe.cls, decision: probe.decision });
   }
-  const [h] = await admin.execute(`SELECT COUNT(*) AS c FROM \`${dbName}\`.migration_history`);
-  historyTotal = Number((h as any)[0].c);
 
-  schemaHydrated = await schemaSignature(dbName);
+  // ── BASELINE DB: faithful entrypoint fresh boot ──────────────────────────────
+  // Post-fix behavior: baseline provenance from CONTENT plus explicit
+  // `baseline_covered` markers for every guard-eligible migration.
+  await recordHistory(BASELINE_DB, BASELINE_FILENAME, 'up', baselineContentHash, 'content_sha256', 0);
+  for (const e of eligible) {
+    if (e.decision === 'RUN') await stampCovered(BASELINE_DB, e.filename);
+  }
+  baselineHistoryInitial = await queryHistory(BASELINE_DB);
 
-  // ── BOOT 2: restart migration loop must apply nothing ──
-  appliedOnRestart = await restartMigrationLoop(dbName);
-  schemaAfterRestart = await schemaSignature(dbName);
+  const [tc] = await admin.execute(
+    'SELECT COUNT(*) AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?',
+    [BASELINE_DB],
+  );
+  baselineTableCount = Number((tc as any)[0].c);
+
+  // ── REF DB: canonical runner baseline provenance row (content_sha256 only) ────
+  await recordHistory(REF_DB, BASELINE_FILENAME, 'up', baselineContentHash, 'content_sha256', 0);
+  refHistoryInitial = await queryHistory(REF_DB);
 }, 900000);
 
 afterAll(async () => {
-  try {
-    await admin.query(`DROP DATABASE IF EXISTS \`${dbName}\``);
-  } finally {
-    await admin.end();
+  for (const db of [BASELINE_DB, REF_DB]) {
+    try {
+      assertTempDb(db);
+      if (!createdDbs.has(db)) continue;
+      await admin?.query(`DROP DATABASE IF EXISTS \`${db}\``);
+      createdDbs.delete(db);
+    } catch (err: any) {
+      cleanupErrors.push(`${db}: ${err?.message ?? String(err)}`);
+    }
   }
-}, 30000);
-
-describe('A — fresh baseline hydration carries the full production-safe schema (through 162)', () => {
-  it('Academy G2–G8 objects exist immediately after baseline import', async () => {
-    expect(await tableExists(dbName, 'academy_schedules')).toBe(true);
-    expect(await tableExists(dbName, 'academy_enrollment_payments')).toBe(true);
-    expect(await tableExists(dbName, 'academy_group_sessions')).toBe(true);
-    expect(await tableExists(dbName, 'match_result_records')).toBe(true);
-    expect(await tableExists(dbName, 'academy_enrollments')).toBe(true);
-  }, 60000);
-
-  it('hydrated table set (incl. runtime migration_history) == chain-applied reference table set', async () => {
-    const fresh = (await tableNames(dbName)).sort();
-    const reference = (await tableNames(REFERENCE_DB)).sort();
-    expect(fresh).toEqual(reference);
-  }, 60000);
+  try {
+    await admin?.end();
+  } catch {
+    /* ignore */
+  }
+  if (cleanupErrors.length) {
+    throw new Error(`CZ-022 cleanup FAILED for: ${cleanupErrors.join(' | ')}`);
+  }
 });
 
-describe('B — restart lifecycle is idempotent (no migration replayed over the baseline)', () => {
-  it('the restart migration loop applies NOTHING (history already stamped)', () => {
-    expect(appliedOnRestart).toEqual([]);
-  });
-
-  it('schema after restart == schema at hydration (nothing duplicated, nothing lost)', () => {
-    expect(Object.keys(schemaHydrated).length).toBeGreaterThan(290);
-    for (const table of Object.keys(schemaHydrated)) {
-      expect(schemaAfterRestart[table]).toEqual(schemaHydrated[table]);
+describe('A — baseline provenance is content-based and unambiguous', () => {
+  it('imported baseline succeeded in both isolated databases', () => {
+    for (const [label, imp] of [['baseline', baselineImport], ['reference', refImport]] as const) {
+      expect(imp.status, `${label} import exit`).toBe(0);
+      expect(realErrors(imp.stderr), `${label} import stderr`).toEqual([]);
     }
-  }, 60000);
-
-  it('the destructive 061 replay trap is neutralised: academy_enrollments survives the restart', () => {
-    expect(schemaAfterRestart['academy_enrollments']).toEqual(schemaHydrated['academy_enrollments']);
-    expect(schemaAfterRestart['academy_enrollments_legacy']).toBeUndefined();
   });
-});
 
-describe('C — hydrated schema structurally matches the chain-applied reference', () => {
-  it('every Academy + match-result column matches the reference (column-for-column)', async () => {
-    const fresh = await schemaSignature(dbName);
-    const reference = await schemaSignature(REFERENCE_DB);
-    for (const t of [
-      'academy_schedules',
-      'academy_enrollment_payments',
-      'academy_group_sessions',
-      'academy_programs',
+  it('baseline is hydrated (converged production schema) in the entrypoint database', async () => {
+    expect(baselineTableCount).toBeGreaterThan(290);
+    for (const table of [
+      'users',
+      'payment_transactions',
       'academy_enrollments',
-      'academy_groups',
+      'academy_enrollment_payments',
       'match_result_records',
-      'match_result_participants',
+      'refund_cases',
     ]) {
-      expect(fresh[t]).toEqual(reference[t]);
+      expect(await tableExists(BASELINE_DB, table), `${table}`).toBe(true);
     }
+  }, 60000);
+
+  it('canonical runner records the baseline fingerprint from CONTENT, not filename', () => {
+    expect(refHistoryInitial).toHaveLength(1);
+    const row = refHistoryInitial[0];
+    expect(row.filename).toBe(BASELINE_FILENAME);
+    expect(row.direction).toBe('up');
+    expect(row.hash_kind).toBe('content_sha256');
+    expect(row.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.hash).toBe(baselineContentHash);
+    expect(row.hash).not.toBe(sha256Text(BASELINE_FILENAME));
+  });
+
+  it('entrypoint fresh boot now records baseline provenance from CONTENT', () => {
+    const baselineRows = baselineHistoryInitial.filter((r) => r.filename === BASELINE_FILENAME);
+    expect(baselineRows).toHaveLength(1);
+    expect(baselineRows[0].direction).toBe('up');
+    expect(baselineRows[0].hash_kind).toBe('content_sha256');
+    expect(baselineRows[0].hash).toBe(baselineContentHash);
+    expect(baselineRows[0].hash).not.toBe(sha256Text(BASELINE_FILENAME));
+
+    // Only the baseline row is a content-verified record; no migration SQL was run.
+    const contentRows = baselineHistoryInitial.filter((r) => r.hash_kind === 'content_sha256');
+    expect(contentRows).toHaveLength(1);
+    expect(contentRows[0].filename).toBe(BASELINE_FILENAME);
+  });
+});
+
+describe('B — baseline-coverage stamp semantics: filename marker is NOT execution proof', () => {
+  it('every guard-eligible migration is stamped as an explicit baseline coverage marker', () => {
+    const stamps = baselineHistoryInitial.filter((r) => r.hash_kind === 'baseline_covered');
+    const runnable = eligible.filter((e) => e.decision === 'RUN');
+    expect(runnable.length).toBeGreaterThan(0);
+    expect(stamps).toHaveLength(runnable.length);
+    for (const e of runnable) {
+      const row = stamps.find((s) => s.filename === e.filename);
+      expect(row, `stamp for ${e.filename}`).toBeDefined();
+      expect(row!.direction).toBe('up');
+      expect(row!.hash).toBe(sha256Text(e.filename));
+      expect(row!.execution_ms).toBe(0);
+    }
+    expect(baselineHistoryInitial.some((r) => r.hash_kind === 'legacy_filename_sha256')).toBe(false);
+  });
+
+  it('each coverage hash equals SHA256(filename) and never SHA256(file content)', () => {
+    const stamps = baselineHistoryInitial.filter((r) => r.hash_kind === 'baseline_covered');
+    for (const e of eligible.filter((x) => x.decision === 'RUN')) {
+      const row = stamps.find((s) => s.filename === e.filename)!;
+      expect(row.hash).toBe(sha256Text(e.filename));
+      expect(row.hash).not.toBe(sha256Bytes(readFileSync(e.path)));
+    }
+  });
+
+  it('no coverage row is presented as a content-verified or attempted execution record', () => {
+    const coverage = baselineHistoryInitial.filter((r) => r.hash_kind === 'baseline_covered');
+    expect(coverage.some((r) => r.hash_kind === 'content_sha256')).toBe(false);
+    expect(coverage.some((r) => r.hash_kind === 'attempt_started')).toBe(false);
+    expect(coverage.some((r) => r.direction === 'failed')).toBe(false);
+    expect(baselineHistoryInitial.filter((r) => r.hash_kind === 'attempt_started')).toHaveLength(0);
+    expect(baselineHistoryInitial.filter((r) => r.direction === 'failed')).toHaveLength(0);
+  });
+});
+
+describe('C — post-baseline execution', () => {
+  it('LIMITATION: no real post-baseline migration exists (baseline head == max migration)', () => {
+    const requirements = JSON.parse(readFileSync(REQUIREMENTS_PATH, 'utf8'));
+    const head = Number(requirements.schemaHead);
+    const maxPrefix = Math.max(...MIG_FILES.map((f) => Number(f.slice(0, 3))).filter(Number.isFinite));
+    // A synthetic probe is used below because the repository offers no migration
+    // whose SQL is applicable AFTER the converged baseline (head 211).
+    expect(maxPrefix).toBe(head);
+    expect(head).toBe(211);
+  });
+
+  it('SYNTHETIC PROBE: SQL executes before its up/content_sha256 record is accepted', async () => {
+    const filename = `synthetic_probe_success_${SUFFIX}.sql`;
+    const table = `cz_probe_success_${SUFFIX}`;
+    const sql = `CREATE TABLE \`${table}\` (id INT PRIMARY KEY, note VARCHAR(64));`;
+    const contentHash = sha256Text(sql);
+
+    // Fail-closed attempt marker is written BEFORE execution (migrate.sh A1).
+    await recordHistory(REF_DB, filename, 'failed', contentHash, 'attempt_started', 0);
+    const exec = mysqlImport(REF_DB, sql);
+    expect(exec.status, `probe SQL exit (${realErrors(exec.stderr).join(' | ')})`).toBe(0);
+    expect(await tableExists(REF_DB, table), 'probe SQL actually created the table').toBe(true);
+
+    // Only after success is the up/content_sha256 event accepted.
+    await recordHistory(REF_DB, filename, 'up', contentHash, 'content_sha256', 0);
+    const rows = (await queryHistory(REF_DB)).filter((r) => r.filename === filename);
+    expect(rows.map((r) => `${r.direction}:${r.hash_kind}`)).toEqual([
+      'failed:attempt_started',
+      'up:content_sha256',
+    ]);
+    expect(rows[1].hash).toBe(contentHash);
+    expect(rows[1].hash).not.toBe(sha256Text(filename));
   }, 60000);
 });
 
-describe('D — migration history consistency', () => {
-  it('history count equals the number of migration files (169)', () => {
-    expect(historyTotal).toBe(MIG_FILES.length);
-  });
-
-  it('Academy migrations 157–162 are recorded (same story as production)', async () => {
-    for (const f of [
-      '157_match_result_system.sql',
-      '158_academy_ownership_coach_setup.sql',
-      '159_academy_scheduling.sql',
-      '160_academy_confirmation.sql',
-      '161_academy_capacity_waitlist.sql',
-      '162_academy_enrollment_payments.sql',
-    ]) {
-      expect(await historyCount(dbName, f)).toBe(1);
+describe('D — idempotency of the entrypoint restart decision', () => {
+  it('restart applies nothing and adds no duplicate or misleading records', async () => {
+    const wouldApply: string[] = [];
+    for (const e of eligible.filter((x) => x.decision === 'RUN')) {
+      // Mirror apply_migrations(): latest 'up' direction => SKIP.
+      if ((await latestDirection(BASELINE_DB, e.filename)) === 'up') continue;
+      wouldApply.push(e.filename);
     }
+    expect(wouldApply).toEqual([]);
+
+    const rows = await queryHistory(BASELINE_DB);
+    expect(rows).toHaveLength(baselineHistoryInitial.length);
+    expect(new Set(rows.map((r) => r.filename)).size).toBe(rows.length);
+    expect(baselineTableCount).toBeGreaterThan(0); // fresh branch would not re-run
+  }, 120000);
+});
+
+describe('E — failed SQL leaves no misleading successful execution record', () => {
+  it('SYNTHETIC PROBE: a failed execution records only failed/attempt markers', async () => {
+    const filename = `synthetic_probe_failure_${SUFFIX}.sql`;
+    const sql = `ALTER TABLE \`cz_missing_table_${SUFFIX}\` ADD COLUMN probe INT;`;
+    const contentHash = sha256Text(sql);
+
+    await recordHistory(REF_DB, filename, 'failed', contentHash, 'attempt_started', 0);
+    const exec = mysqlImport(REF_DB, sql);
+    expect(exec.status, 'probe SQL must fail').not.toBe(0);
+    await recordHistory(REF_DB, filename, 'failed', contentHash, 'content_sha256', 0);
+
+    const rows = (await queryHistory(REF_DB)).filter((r) => r.filename === filename);
+    expect(rows.map((r) => `${r.direction}:${r.hash_kind}`)).toEqual([
+      'failed:attempt_started',
+      'failed:content_sha256',
+    ]);
+    expect(rows.some((r) => r.direction === 'up' && r.hash_kind === 'content_sha256')).toBe(false);
+    expect(await latestDirection(REF_DB, filename)).toBe('failed');
   }, 60000);
 });

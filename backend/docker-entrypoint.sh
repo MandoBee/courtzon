@@ -1,6 +1,21 @@
 #!/bin/sh
 set -e
 
+# ── CZ-022 explicit no-database diagnostic mode ─────────────────────
+# Only the exact value 1 activates this mode. The branch is placed before
+# EVERY database-dependent operation: migration/TLS shell libraries, MySQL
+# and Redis waits, information_schema table-count, baseline/seed imports,
+# migration stamping, migration execution and permission synchronisation.
+# The diagnostic server has no database import in its module graph.
+if [ "${COURTZON_NO_DB_MODE:-0}" = "1" ]; then
+  echo "COURTZON_NO_DB_MODE=1 - diagnostic startup; database access disabled."
+  echo "Starting diagnostic backend as appuser..."
+  # Use the dispatcher (same target as CMD): it selects the diagnostic runtime
+  # and actually starts the HTTP listener. Executing the diagnostic module
+  # directly would only define functions and exit silently with code 0.
+  exec su-exec appuser:appgroup node /app/dist/server.js
+fi
+
 # ── Load the shared migration environment guard ──────────────────────
 # Single source of truth for the LOCAL_DOCKER_ONLY vs PRODUCTION_SAFE
 # classification used by the automatic migration loop below (and by the
@@ -99,14 +114,50 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   echo "Importing seed data..."
   $_MYSQL "$DB_NAME" < /app/database/seeds/001_baseline.sql
   echo "Seed data imported."
-  # The baseline ALREADY contains the full production-safe schema for every
-  # migration (the single authoritative baseline). Stamp migration_history so a
-  # container RESTART does not re-run the additive 001-162 patch chain over a
-  # baseline-hydrated database (replays are destructive: e.g. 061 renames
-  # academy_enrollments, 138 drops the mislabeled legacy copy). Files whose
-  # marker policy would skip them (LOCAL_DOCKER_ONLY outside local) are NOT
-  # stamped and stay pending for the canonical runner below.
-  echo "Stamping migration_history for the imported baseline..."
+  # CZ-022:FRESH_STAMP_BEGIN
+  # Baseline provenance + explicit baseline-COVERAGE stamping.
+  #
+  # Two different facts are recorded, and they must never be confused:
+  #   1. `baseline/001_courtzon_v3.sql` / up / content_sha256
+  #      -> the exact baseline artifact WAS imported (content fingerprint).
+  #   2. `<migration>.sql` / up / baseline_covered / SHA2(filename)
+  #      -> the imported baseline ALREADY CONTAINS this migration's schema.
+  #         NO migration SQL was executed. The hash is filename-derived and is
+  #         never a content-verified, executed-SQL record. (Only
+  #         `content_sha256` rows from scripts/migrate.sh mean executed SQL.)
+  #
+  # `direction='up'` is retained on coverage rows only so the canonical runner's
+  # latest_history_direction() skips them; replaying the additive 001-211 chain
+  # over a baseline-hydrated DB is destructive (061 renames academy_enrollments,
+  # 138 drops the mislabeled legacy copy). `baseline_covered` fits the existing
+  # VARCHAR(32) hash_kind column and is handled by the generic branch of
+  # classify_applied_checksum(): the SHA2(filename) value is recognised as the
+  # legacy filename marker, so no false CONTENT_DRIFT is reported. No schema,
+  # status or new database field is introduced.
+  _CZ_BASELINE_FILE=/app/database/baseline/001_courtzon_v3.sql
+  _CZ_BASELINE_NAME='baseline/001_courtzon_v3.sql'
+  _CZ_BASELINE_KIND='content_sha256'
+  _CZ_COVERAGE_KIND='baseline_covered'
+
+  # Fail closed: provenance cannot be established without the artifact and a
+  # working SHA-256 tool. Never substitute a filename hash for the baseline.
+  if [ ! -f "$_CZ_BASELINE_FILE" ]; then
+    echo "ERROR: baseline artifact missing: $_CZ_BASELINE_FILE" >&2
+    exit 1
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    echo "ERROR: sha256sum unavailable; cannot establish baseline provenance" >&2
+    exit 1
+  fi
+  _CZ_BASELINE_HASH=$(sha256sum "$_CZ_BASELINE_FILE" | awk '{print $1}')
+  case "$_CZ_BASELINE_HASH" in
+    *[!0-9a-fA-F]*) _CZ_BASELINE_HASH='' ;;
+  esac
+  if [ "${#_CZ_BASELINE_HASH}" -ne 64 ]; then
+    echo "ERROR: baseline content hash could not be verified" >&2
+    exit 1
+  fi
+
   $_MYSQL "$DB_NAME" -e \
     "CREATE TABLE IF NOT EXISTS migration_history (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -120,16 +171,64 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
       KEY idx_mh_filename_id (filename, id),
       KEY idx_mh_direction (direction)
     )"
+
+  _cz_history_count() {
+    $_MYSQL "$DB_NAME" -N -B -e \
+      "SELECT COUNT(*) FROM migration_history WHERE filename='$1';"
+  }
+
+  # Preserve any existing provenance/history row verbatim — never rewrite or
+  # reinterpret historical records. (The fresh branch normally has none.)
+  _CZ_ROWS=$(_cz_history_count "$_CZ_BASELINE_NAME")
+  case "$_CZ_ROWS" in
+    ''|*[!0-9]*)
+      echo "ERROR: cannot verify migration_history state for baseline provenance" >&2
+      exit 1
+      ;;
+    0)
+      $_MYSQL "$DB_NAME" -e \
+        "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$_CZ_BASELINE_NAME', 'up', '$_CZ_BASELINE_HASH', '$_CZ_BASELINE_KIND', 0)"
+      ;;
+    *)
+      echo "Baseline provenance already recorded; preserving existing history."
+      ;;
+  esac
+
+  # Prove the database actually stored the fingerprint we computed.
+  _CZ_PROVENANCE=$($_MYSQL "$DB_NAME" -N -B -e \
+    "SELECT CONCAT(hash, '|', hash_kind) FROM migration_history WHERE filename='$_CZ_BASELINE_NAME' AND direction='up' ORDER BY id DESC LIMIT 1;")
+  if [ "$_CZ_PROVENANCE" != "$_CZ_BASELINE_HASH|$_CZ_BASELINE_KIND" ]; then
+    echo "ERROR: baseline provenance could not be verified in migration_history" >&2
+    exit 1
+  fi
+
+  echo "Stamping migration_history for the imported baseline..."
   for f in /app/database/migrations/*.sql; do
-    if [ -f "$f" ]; then
-      fname=$(basename "$f")
-      if courtzon_migration_should_run "$f"; then
-        $_MYSQL "$DB_NAME" -e \
-          "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind) VALUES ('$fname', 'up', SHA2('$fname', 256), 'legacy_filename_sha256')"
-      fi
+    [ -f "$f" ] || continue
+    fname=$(basename "$f")
+    case "$fname" in
+      *[!A-Za-z0-9_.-]*)
+        echo "ERROR: unsafe migration filename '$fname'; refusing to stamp" >&2
+        exit 1
+        ;;
+    esac
+    # Unchanged guard policy: skipped files are neither stamped nor executed.
+    if courtzon_migration_should_run "$f"; then
+      _CZ_ROWS=$(_cz_history_count "$fname")
+      case "$_CZ_ROWS" in
+        ''|*[!0-9]*)
+          echo "ERROR: cannot verify migration_history state for $fname" >&2
+          exit 1
+          ;;
+        0)
+          $_MYSQL "$DB_NAME" -e \
+            "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$fname', 'up', SHA2('$fname', 256), '$_CZ_COVERAGE_KIND', 0)"
+          ;;
+      esac
     fi
   done
   echo "Baseline schema stamped into migration_history."
+  # CZ-022:FRESH_STAMP_END
 else
   echo "Database has $_TABLE_COUNT tables — skipping baseline re-import."
 

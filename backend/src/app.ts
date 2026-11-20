@@ -1,3 +1,6 @@
+// CZ-022 — fail before any DB-dependent import is evaluated in diagnostic mode.
+import "./config/no-db-mode-app-guard.js";
+
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
@@ -86,7 +89,7 @@ import type mysql from "mysql2/promise";
 import { AppError } from "./shared/errors/app-error.js";
 import { getAppVersion, getBuildTime, getExpectedMigration, getGitCommitInfo } from "./shared/utils/build-info.js";
 import { formatZodErrorDetails, isZodError } from "./shared/validation/zod-error.util.js";
-import { getHealth, healthDatabase, healthRedis, healthStorage } from "./infrastructure/health/health.service.js";
+import { getHealth, healthDatabase, healthRedis, healthStorage, isDiagnosticHealthStatus } from "./infrastructure/health/health.service.js";
 import { registerMetrics } from "./infrastructure/metrics/metrics.js";
 import { createMaintenanceMiddleware } from "./shared/middleware/maintenance.middleware.js";
 import { authMiddleware, initAuthMiddleware, evaluateFinancialReportsAccess, type FinancialReportsRoleRow } from "./shared/middleware/auth.middleware.js";
@@ -496,9 +499,11 @@ app.get("/health/live", async (_request, reply) => {
 
 app.get("/health/ready", async (_request, reply) => {
   const result = await getHealth();
-  const ok = result.status !== 'down';
+  const diagnostic = isDiagnosticHealthStatus(result);
+  const ok = result.status !== 'down' && !diagnostic;
   return reply.status(ok ? 200 : 503).send({
-    status: ok ? 'ok' : 'down',
+    status: ok ? 'ok' : result.status,
+    ...(diagnostic ? { mode: result.mode, ready: false } : {}),
     checks: result.checks,
   });
 });

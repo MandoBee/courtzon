@@ -3,35 +3,14 @@ import { createModuleLogger } from '../../shared/utils/logger.js';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CRITICAL_TABLES, REQUIRED_TABLES } from './required-tables.js';
+
+export { CRITICAL_TABLES, REQUIRED_TABLES, RUNTIME_CREATED_TABLES } from './required-tables.js';
 
 const log = createModuleLogger('startup-validator');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const baselineDir = resolve(__dirname, '..', '..', '..', 'database', 'baseline');
 const baselineFile = '001_courtzon_v3.sql';
-
-const REQUIRED_TABLES = [
-  'app_settings',
-  'users',
-  'roles',
-  'permissions',
-  'user_roles',
-  'role_permissions',
-  'organisations',
-  'branches',
-  'sports',
-  'courts',
-  'bookings',
-  'payments',
-  'transactions',
-  'settlements',
-  'feature_flags',
-  'languages',
-  'countries',
-  'ledger_entries',
-  'migration_history',
-];
-
-const CRITICAL_TABLES = ['app_settings', 'users', 'roles', 'permissions'];
 
 function validateBaselineFile(): void {
   log.info('Checking baseline schema in image...');

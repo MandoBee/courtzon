@@ -199,12 +199,18 @@ describe('migration guard — enforced in BOTH execution paths', () => {
     const ep = readFileSync(join(projectRoot, 'backend', 'docker-entrypoint.sh'), 'utf8');
     expect(ep).toContain('migration-guard.sh');
     expect(ep).toContain('courtzon_migration_should_run');
-    // The policy gate must appear before the migration_history INSERT (skip is
-    // never recorded).
+    // The policy gate must appear before the per-migration COVERAGE INSERT
+    // (skip is never recorded). The baseline provenance INSERT is written
+    // earlier and is not a migration stamp, so it is intentionally excluded.
     const gateIdx = ep.indexOf('courtzon_migration_should_run');
-    const insertIdx = ep.indexOf('INSERT IGNORE INTO migration_history');
+    const insertIdx = ep.indexOf(
+      "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$fname'",
+    );
     expect(gateIdx).toBeGreaterThan(-1);
     expect(insertIdx).toBeGreaterThan(gateIdx);
+    expect(ep).toContain("_CZ_BASELINE_NAME='baseline/001_courtzon_v3.sql'");
+    expect(ep).toContain("'$_CZ_BASELINE_HASH', '$_CZ_BASELINE_KIND'");
+    expect(ep).toContain("_CZ_BASELINE_KIND='content_sha256'");
   });
 
   it('scripts/migrate.sh sources the guard and gates the loop with it', () => {

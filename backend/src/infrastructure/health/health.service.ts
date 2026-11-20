@@ -1,6 +1,11 @@
+import { isNoDbMode } from '../../config/no-db-mode.js';
 import { getPool } from '../../database/mysql.js';
 import { getRedisClient } from '../redis/redis.client.js';
 import { createModuleLogger } from '../../shared/utils/logger.js';
+import {
+  getDiagnosticHealth,
+  type DiagnosticHealthStatus,
+} from './diagnostic-health.service.js';
 import { freemem, totalmem } from 'node:os';
 import { accessSync, constants } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +25,14 @@ export interface HealthStatus {
   };
 }
 
+export type AppHealthStatus = HealthStatus | DiagnosticHealthStatus;
+
+export { isDiagnosticHealthStatus } from './diagnostic-health.service.js';
+
 async function checkDatabase(): Promise<{ status: string; latencyMs?: number; error?: string }> {
+  if (isNoDbMode()) {
+    return { status: 'disabled', error: 'COURTZON_NO_DB_MODE=1' };
+  }
   const start = Date.now();
   try {
     const pool = getPool();
@@ -56,7 +68,11 @@ function checkMemory(): { status: string; usagePercent: number; freeMb: number; 
   };
 }
 
-export async function getHealth(): Promise<HealthStatus> {
+export async function getHealth(): Promise<AppHealthStatus> {
+  if (isNoDbMode()) {
+    return getDiagnosticHealth();
+  }
+
   const [db, redis, memory] = await Promise.all([
     checkDatabase(),
     checkRedis(),
@@ -77,7 +93,18 @@ export async function getHealth(): Promise<HealthStatus> {
 
 export async function healthDatabase(): Promise<{
   status: string; database: string; tables: number; latencyMs?: number; error?: string;
+  mode?: 'no-database';
 }> {
+  if (isNoDbMode()) {
+    return {
+      status: 'disabled',
+      database: 'not-connected',
+      tables: 0,
+      error: 'COURTZON_NO_DB_MODE=1',
+      mode: 'no-database',
+    };
+  }
+
   const start = Date.now();
   try {
     const pool = getPool();

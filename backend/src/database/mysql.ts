@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 
+import { assertNotNoDbMode } from '../config/no-db-mode.js';
 import { env } from '../config/env.js';
 import { resolveDbTlsPolicy } from '../../scripts/db-tls.js';
 
@@ -11,6 +12,8 @@ export function createPool(overrides?: {
   host?: string; port?: number; user?: string; password?: string; database?: string;
   connectionLimit?: number;
 }): mysql.Pool {
+  assertNotNoDbMode('creating a MySQL pool');
+
   // Same database TLS policy as the migration runner (scripts/migrate.sh,
   // backend/scripts/migrate.js): DB_TLS_MODE = disable | require | verify-ca.
   // Throws DbTlsPolicyError — never silently connects in an implicit mode.
@@ -30,6 +33,7 @@ export function createPool(overrides?: {
 }
 
 export function getPool(): mysql.Pool {
+  assertNotNoDbMode('acquiring the MySQL pool');
   if (!pool) {
     return createPool();
   }
@@ -37,17 +41,20 @@ export function getPool(): mysql.Pool {
 }
 
 export async function acquireConnection(
-  target: mysql.Pool = getPool(),
+  target?: mysql.Pool,
   timeoutMs: number = DEFAULT_ACQUIRE_TIMEOUT_MS,
 ): Promise<mysql.PoolConnection> {
+  assertNotNoDbMode('acquiring a MySQL connection');
+
+  const pool = target ?? getPool();
   return new Promise<mysql.PoolConnection>((resolve, reject) => {
-    const inner = target.getConnection();
+    const inner = pool.getConnection();
     let settled = false;
 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(new Error(`Database pool acquire timeout after ${timeoutMs}ms (connectionLimit=${target.config.connectionLimit})`));
+      reject(new Error(`Database pool acquire timeout after ${timeoutMs}ms (connectionLimit=${pool.config.connectionLimit})`));
     }, timeoutMs);
 
     inner.then((conn) => {
