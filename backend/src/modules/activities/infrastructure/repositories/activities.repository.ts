@@ -543,6 +543,20 @@ export const activitiesRepository = {
     return rows;
   },
 
+  async findCoachSessionDetailById(sessionId: number) {
+    const pool = getPool();
+    const [rows] = await pool.execute<RowData>(
+      `SELECT cs.*, cu.full_name as coach_name, u.full_name as player_name
+       FROM coach_sessions cs
+       LEFT JOIN coach_profiles cp ON cp.id = cs.coach_id
+       LEFT JOIN users cu ON cu.id = cp.user_id
+       LEFT JOIN users u ON u.id = cs.player_id
+       WHERE cs.id = ?`,
+      [sessionId],
+    );
+    return rows;
+  },
+
   async createCoachSession(data: any) {
     const pool = getPool();
     const [result] = await pool.execute(

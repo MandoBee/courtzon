@@ -6,6 +6,7 @@ import { authorizeCoachSessionMutation } from '../../coaches/application/coach-s
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { NotFoundError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { isPlatformAdmin } from '../../../shared/middleware/org-access.js';
+import { activitiesRepository } from '../infrastructure/repositories/activities.repository.js';
 import {
   // G11 Phase 3 — `CreateTournamentSchema` import removed with the legacy
   // `POST /tournaments` route (creation is organisation-scoped in the
@@ -483,16 +484,7 @@ export async function noShowCoachSessionHandler(request: FastifyRequest, reply: 
 
 export async function getCoachSessionDetailHandler(request: FastifyRequest, reply: FastifyReply) {
   const sessionId = Number((request.params as any).id);
-  const pool = (await import('../../../database/mysql.js')).getPool();
-  const [rows] = await pool.execute<any>(
-    `SELECT cs.*, cu.full_name as coach_name, u.full_name as player_name
-     FROM coach_sessions cs
-     LEFT JOIN coach_profiles cp ON cp.id = cs.coach_id
-     LEFT JOIN users cu ON cu.id = cp.user_id
-     LEFT JOIN users u ON u.id = cs.player_id
-     WHERE cs.id = ?`,
-    [sessionId],
-  );
+  const rows = await activitiesRepository.findCoachSessionDetailById(sessionId);
   if (!rows.length) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Session not found' });
 
   const userId = (request as any).userId;
