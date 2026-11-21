@@ -229,6 +229,63 @@ if (presOK) pass('Presentation layer has zero DB access');
 
 // ─── 13. Permission keys referenced in backend guards must be registered ───
 console.log('\n13. RBAC Guard Key Consistency (backend guards ↔ UI registry)');
+
+// Strip JS/TS comments while preserving string literals and line positions.
+// Regex-only scans of raw source otherwise match examples written in comments.
+export function stripJsComments(source) {
+  let out = '';
+  let i = 0;
+  let state = 'code';
+  while (i < source.length) {
+    const c = source[i];
+    const n = source[i + 1];
+    if (state === 'code') {
+      if (c === '/' && n === '/') { out += '  '; i += 2; state = 'line'; continue; }
+      if (c === '/' && n === '*') { out += '  '; i += 2; state = 'block'; continue; }
+      if (c === "'" || c === '"' || c === '`') { out += c; i++; state = c; continue; }
+      out += c; i++; continue;
+    }
+    if (state === 'line') {
+      if (c === '\n' || c === '\r') { out += c; i++; state = 'code'; }
+      else { out += ' '; i++; }
+      continue;
+    }
+    if (state === 'block') {
+      if (c === '*' && n === '/') { out += '  '; i += 2; state = 'code'; }
+      else { out += (c === '\n' || c === '\r') ? c : ' '; i++; }
+      continue;
+    }
+    if (c === '\\') { out += c + (n === undefined ? '' : n); i += 2; continue; }
+    if (c === state) { out += c; i++; state = 'code'; continue; }
+    out += c; i++;
+  }
+  return out;
+}
+
+// Extract permission keys from real guard calls only: quoted string literals
+// inside requirePermission arrays (including multiline/trailing commas) and
+// dispatchByPermission string arguments. Comments are ignored.
+export function extractGuardKeysFromSource(source) {
+  const clean = stripJsComments(source);
+  const keys = new Set();
+  const arrayRe = /requirePermission\(\[([\s\S]*?)\]\)/g;
+  const literalRe = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+  // Keep the original permissive shape: dispatchByPermission('key', { ... })
+  // has additional arguments, so do not require a closing parenthesis here.
+  const dispatchRe = /dispatchByPermission\(\s*['"]([^'"]+)['"]/g;
+  let m;
+  while ((m = arrayRe.exec(clean)) !== null) {
+    literalRe.lastIndex = 0;
+    let lm;
+    while ((lm = literalRe.exec(m[1])) !== null) {
+      const k = (lm[1] ?? lm[2]).trim();
+      if (k && /^[\w.-]+$/.test(k)) keys.add(k);
+    }
+  }
+  while ((m = dispatchRe.exec(clean)) !== null) keys.add(m[1]);
+  return keys;
+}
+
 const registryTs = readFileSync(join(root, 'frontend', 'src', 'permissions', 'registry.ts'), 'utf-8');
 const registeredKeys = new Set();
 {
@@ -240,20 +297,9 @@ const backendModuleFiles = walkDir(join(root, 'backend', 'src', 'modules')).filt
   (f) => f.endsWith('.ts') && !f.endsWith('.d.ts') && !f.includes('__tests__') && !f.includes('.integration.'),
 );
 const guardKeys = new Set();
-{
-  const guardRe = /requirePermission\(\[([^\]]+)\]\)/g;
-  const dispatchRe = /dispatchByPermission\(['"]([^'"]+)['"]/g;
-  for (const file of backendModuleFiles) {
-    const content = readFileSync(file, 'utf-8');
-    let gm;
-    while ((gm = guardRe.exec(content)) !== null) {
-      for (const token of gm[1].split(',')) {
-        const k = token.replace(/['"]/g, '').trim();
-        if (k && /^[\w.-]+$/.test(k)) guardKeys.add(k);
-      }
-    }
-    while ((gm = dispatchRe.exec(content)) !== null) guardKeys.add(gm[1]);
-  }
+for (const file of backendModuleFiles) {
+  const content = readFileSync(file, 'utf-8');
+  for (const k of extractGuardKeysFromSource(content)) guardKeys.add(k);
 }
 let guardOK = true;
 const missingGuardKeys = [...guardKeys].filter((k) => !registeredKeys.has(k)).sort();
