@@ -14,7 +14,7 @@ import {
   getSessionToken,
 } from '../../../shared/utils/auth-cookies.js';
 import { hashToken } from '../../../shared/utils/token.js';
-import { getPool } from '../../../database/mysql.js';
+import { sessionRepository } from '../infrastructure/repositories/session.repository.js';
 import { resolveSessionUserId } from '../../../shared/middleware/auth.middleware.js';
 
 export async function registerHandler(request: FastifyRequest, reply: FastifyReply) {
@@ -225,14 +225,7 @@ export async function meHandler(request: FastifyRequest, reply: FastifyReply) {
     const refreshToken = getRefreshToken(request);
     if (refreshToken) {
       const refreshHash = hashToken(refreshToken);
-      const pool = getPool();
-      const [sessions] = await pool.execute(
-        `SELECT us.user_id FROM user_sessions us
-         JOIN users u ON u.id = us.user_id AND u.deleted_at IS NULL AND u.account_status = 'active'
-         WHERE us.refresh_token_hash = ? AND us.is_revoked = FALSE AND us.refresh_token_expires_at > NOW()
-         LIMIT 1`,
-        [refreshHash],
-      ) as any;
+      const sessions = await sessionRepository.findActiveSessionByRefreshTokenHash(refreshHash);
       if (sessions.length > 0) {
         return reply.send({ user: null });
       }

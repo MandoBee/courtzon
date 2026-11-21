@@ -59,6 +59,17 @@ export class SessionRepository {
     return rows.length ? (rows[0] as unknown as SessionRow) : null;
   }
 
+  async findActiveSessionByRefreshTokenHash(refreshTokenHash: string): Promise<RowData> {
+    const [rows] = await this.pool.execute<RowData>(
+      `SELECT us.user_id FROM user_sessions us
+       JOIN users u ON u.id = us.user_id AND u.deleted_at IS NULL AND u.account_status = 'active'
+       WHERE us.refresh_token_hash = ? AND us.is_revoked = FALSE AND us.refresh_token_expires_at > NOW()
+       LIMIT 1`,
+      [refreshTokenHash],
+    );
+    return rows;
+  }
+
   async revoke(id: number): Promise<void> {
     await this.pool.execute(
       `UPDATE user_sessions SET is_revoked = TRUE WHERE id = ?`,
