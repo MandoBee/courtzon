@@ -216,8 +216,7 @@ export async function listPublicBlogsHandler(_request: FastifyRequest, reply: Fa
 
 export async function getPublicBlogHandler(request: FastifyRequest, reply: FastifyReply) {
   const { slug } = request.params as any;
-  const cmsRepo = await import('../infrastructure/repositories/cms.repository.js');
-  const blog = await cmsRepo.cmsRepository.getBlogBySlug(slug);
+  const blog = await cmsService.getBlogBySlug(slug);
   if (!blog) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Blog not found' });
   return reply.send(blog);
 }

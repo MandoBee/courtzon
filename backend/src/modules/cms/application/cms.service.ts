@@ -23,6 +23,7 @@ export const cmsService = {
   // Blogs
   async listBlogs(publishedOnly = false) { return cmsRepository.listBlogs(publishedOnly); },
   async getBlog(id: number) { return cmsRepository.getBlog(id); },
+  async getBlogBySlug(slug: string) { return cmsRepository.getBlogBySlug(slug); },
   async createBlog(data: any, userId: number) { const id = await cmsRepository.createBlog(data, userId); return cmsRepository.getBlog(id); },
   async updateBlog(id: number, data: any) { await cmsRepository.updateBlog(id, data); return cmsRepository.getBlog(id); },
   async deleteBlog(id: number) { return cmsRepository.deleteBlog(id); },
