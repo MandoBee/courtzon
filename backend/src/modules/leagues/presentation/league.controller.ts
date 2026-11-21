@@ -5,6 +5,8 @@ import { divisionService } from '../application/division.service.js';
 import { fixtureService } from '../application/fixture.service.js';
 import { standingService } from '../application/standing.service.js';
 import { statisticsService } from '../application/statistics.service.js';
+import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
 import {
   CreateSeasonSchema, UpdateSeasonSchema, ListSeasonsQuerySchema,
   CreateLeagueSchema, UpdateLeagueSchema, ListLeaguesQuerySchema,
@@ -223,11 +225,7 @@ export async function archiveLeagueHandler(request: FastifyRequest, reply: Fasti
 
 export async function listDivisionsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const pool = getPool();
-  const [rows] = await pool.query<RowData>(
-    'SELECT * FROM league_divisions WHERE league_id = ? ORDER BY tier ASC, name ASC',
-    [Number(id)],
-  );
+  const rows = await divisionRepository.findByLeague(Number(id));
   return reply.send({ data: rows });
 }
 
@@ -445,14 +443,10 @@ export async function recalculateStandingsHandler(request: FastifyRequest, reply
 export async function getPlayerStatsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
   const { division_id, player_id, team_id } = request.query as any;
-  const pool = getPool();
-  const [seasonRows] = await pool.query<RowData>(
-    'SELECT l.season_id FROM leagues l WHERE l.id = ?',
-    [Number(id)],
-  );
-  if (!seasonRows.length) return reply.send({ data: [] });
+  const league = await leagueRepository.findById(Number(id));
+  if (!league) return reply.send({ data: [] });
   const data = await statisticsService.getPlayerStats({
-    season_id: seasonRows[0].season_id,
+    season_id: league.season_id,
     division_id: division_id ? Number(division_id) : undefined,
     player_id: player_id ? Number(player_id) : undefined,
     team_id: team_id ? Number(team_id) : undefined,
