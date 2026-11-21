@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   findByLeague: vi.fn(),
+  findTeamsByLeague: vi.fn(),
+  findMatchesByLeague: vi.fn(),
   findLeagueById: vi.fn(),
   getPlayerStats: vi.fn(),
   getPool: vi.fn(),
@@ -19,7 +21,10 @@ vi.mock('../application/statistics.service.js', () => ({
   statisticsService: { getPlayerStats: mocks.getPlayerStats },
 }));
 vi.mock('../infrastructure/repositories/division.repository.js', () => ({
-  divisionRepository: { findByLeague: mocks.findByLeague },
+  divisionRepository: { findByLeague: mocks.findByLeague, findTeamsByLeague: mocks.findTeamsByLeague },
+}));
+vi.mock('../infrastructure/repositories/fixture.repository.js', () => ({
+  fixtureRepository: { findMatchesByLeague: mocks.findMatchesByLeague },
 }));
 vi.mock('../infrastructure/repositories/league.repository.js', () => ({
   leagueRepository: { findById: mocks.findLeagueById },
@@ -27,7 +32,7 @@ vi.mock('../infrastructure/repositories/league.repository.js', () => ({
 vi.mock('../../audit-log/index.js', () => ({ recordAudit: mocks.recordAudit }));
 vi.mock('../../../database/mysql.js', () => ({ getPool: mocks.getPool }));
 
-import { listDivisionsHandler, getPlayerStatsHandler } from './league.controller.js';
+import { listDivisionsHandler, listTeamsHandler, listMatchesHandler, getPlayerStatsHandler } from './league.controller.js';
 
 function makeRequest(params: Record<string, unknown> = {}, query: Record<string, unknown> = {}) {
   return { params, query, userId: 1, ip: '127.0.0.1', headers: {} } as any;
@@ -126,6 +131,88 @@ describe('league.controller — Rule 12 Batch 1A extractions', () => {
       expect(mocks.findLeagueById).toHaveBeenCalledWith(77);
       expect(reply.send).toHaveBeenCalledWith({ data: [] });
       expect(mocks.getPlayerStats).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listTeamsHandler', () => {
+    it('passes the numeric league id to divisionRepository.findTeamsByLeague', async () => {
+      mocks.findTeamsByLeague.mockResolvedValue([]);
+
+      await listTeamsHandler(makeRequest({ id: '42' }), makeReply());
+
+      expect(mocks.findTeamsByLeague).toHaveBeenCalledTimes(1);
+      expect(mocks.findTeamsByLeague).toHaveBeenCalledWith(42);
+    });
+
+    it('passes team rows through unchanged in the { data: teams } envelope', async () => {
+      const teams = [{ id: 1, division_id: 3, status: 'pending', seed: 2, division_name: 'A' }];
+      mocks.findTeamsByLeague.mockResolvedValue(teams);
+      const reply = makeReply();
+
+      await listTeamsHandler(makeRequest({ id: '42' }), reply);
+
+      expect(reply.send).toHaveBeenCalledTimes(1);
+      expect(reply.send).toHaveBeenCalledWith({ data: teams });
+      expect(reply.send.mock.calls[0][0].data).toBe(teams);
+    });
+
+    it('returns { data: [] } when the repository finds no teams', async () => {
+      mocks.findTeamsByLeague.mockResolvedValue([]);
+      const reply = makeReply();
+
+      await listTeamsHandler(makeRequest({ id: '42' }), reply);
+
+      expect(reply.send).toHaveBeenCalledWith({ data: [] });
+    });
+
+    it('propagates repository errors without sending a response', async () => {
+      const error = new Error('db down');
+      mocks.findTeamsByLeague.mockRejectedValue(error);
+      const reply = makeReply();
+
+      await expect(listTeamsHandler(makeRequest({ id: '42' }), reply)).rejects.toBe(error);
+      expect(reply.send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listMatchesHandler', () => {
+    it('passes the numeric league id to fixtureRepository.findMatchesByLeague', async () => {
+      mocks.findMatchesByLeague.mockResolvedValue([]);
+
+      await listMatchesHandler(makeRequest({ id: '42' }), makeReply());
+
+      expect(mocks.findMatchesByLeague).toHaveBeenCalledTimes(1);
+      expect(mocks.findMatchesByLeague).toHaveBeenCalledWith(42);
+    });
+
+    it('passes match rows through unchanged in the { data: matches } envelope', async () => {
+      const matches = [{ id: 9, home_team_name: 'Home', away_team_name: 'Away' }];
+      mocks.findMatchesByLeague.mockResolvedValue(matches);
+      const reply = makeReply();
+
+      await listMatchesHandler(makeRequest({ id: '42' }), reply);
+
+      expect(reply.send).toHaveBeenCalledTimes(1);
+      expect(reply.send).toHaveBeenCalledWith({ data: matches });
+      expect(reply.send.mock.calls[0][0].data).toBe(matches);
+    });
+
+    it('returns { data: [] } when the repository finds no matches', async () => {
+      mocks.findMatchesByLeague.mockResolvedValue([]);
+      const reply = makeReply();
+
+      await listMatchesHandler(makeRequest({ id: '42' }), reply);
+
+      expect(reply.send).toHaveBeenCalledWith({ data: [] });
+    });
+
+    it('propagates repository errors without sending a response', async () => {
+      const error = new Error('db down');
+      mocks.findMatchesByLeague.mockRejectedValue(error);
+      const reply = makeReply();
+
+      await expect(listMatchesHandler(makeRequest({ id: '42' }), reply)).rejects.toBe(error);
+      expect(reply.send).not.toHaveBeenCalled();
     });
   });
 });

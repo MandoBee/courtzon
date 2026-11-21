@@ -6,6 +6,7 @@ import { fixtureService } from '../application/fixture.service.js';
 import { standingService } from '../application/standing.service.js';
 import { statisticsService } from '../application/statistics.service.js';
 import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { fixtureRepository } from '../infrastructure/repositories/fixture.repository.js';
 import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
 import {
   CreateSeasonSchema, UpdateSeasonSchema, ListSeasonsQuerySchema,
@@ -284,15 +285,7 @@ export async function relegateHandler(request: FastifyRequest, reply: FastifyRep
 
 export async function listTeamsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const pool = getPool();
-  const [rows] = await pool.query<RowData>(
-    `SELECT lt.*, ld.name AS division_name
-     FROM league_teams lt
-     JOIN league_divisions ld ON ld.id = lt.division_id
-     WHERE ld.league_id = ?
-     ORDER BY lt.status, lt.seed`,
-    [Number(id)],
-  );
+  const rows = await divisionRepository.findTeamsByLeague(Number(id));
   return reply.send({ data: rows });
 }
 
@@ -346,17 +339,7 @@ export async function generateFixturesHandler(request: FastifyRequest, reply: Fa
 
 export async function listMatchesHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const pool = getPool();
-  const [rows] = await pool.query<RowData>(
-    `SELECT lm.*, ht.team_name AS home_team_name, at.team_name AS away_team_name
-     FROM league_matches lm
-     JOIN league_teams ht ON ht.id = lm.home_team_id
-     JOIN league_teams at ON at.id = lm.away_team_id
-     JOIN league_divisions ld ON ld.id = lm.division_id
-     WHERE ld.league_id = ?
-     ORDER BY lm.round, lm.id`,
-    [Number(id)],
-  );
+  const rows = await fixtureRepository.findMatchesByLeague(Number(id));
   return reply.send({ data: rows });
 }
 

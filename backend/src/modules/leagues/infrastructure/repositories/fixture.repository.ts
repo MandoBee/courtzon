@@ -24,6 +24,20 @@ export class FixtureRepository {
     return rows as LeagueMatchAttributes[];
   }
 
+  async findMatchesByLeague(leagueId: number): Promise<any[]> {
+    const [rows] = await getPool().query<RowData>(
+      `SELECT lm.*, ht.team_name AS home_team_name, at.team_name AS away_team_name
+       FROM league_matches lm
+       JOIN league_teams ht ON ht.id = lm.home_team_id
+       JOIN league_teams at ON at.id = lm.away_team_id
+       JOIN league_divisions ld ON ld.id = lm.division_id
+       WHERE ld.league_id = ?
+       ORDER BY lm.round, lm.id`,
+      [leagueId],
+    );
+    return rows;
+  }
+
   async findMatchById(id: number): Promise<LeagueMatchAttributes | null> {
     const [rows] = await getPool().query<RowData>('SELECT * FROM league_matches WHERE id = ?', [id]);
     return rows.length ? (rows[0] as LeagueMatchAttributes) : null;

@@ -56,6 +56,18 @@ export class DivisionRepository {
     );
     return rows;
   }
+
+  async findTeamsByLeague(leagueId: number): Promise<any[]> {
+    const [rows] = await getPool().query<RowData>(
+      `SELECT lt.*, ld.name AS division_name
+       FROM league_teams lt
+       JOIN league_divisions ld ON ld.id = lt.division_id
+       WHERE ld.league_id = ?
+       ORDER BY lt.status, lt.seed`,
+      [leagueId],
+    );
+    return rows;
+  }
 }
 
 export const divisionRepository = new DivisionRepository();
