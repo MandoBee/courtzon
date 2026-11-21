@@ -18,6 +18,14 @@ export const countriesRepository = {
     return rows;
   },
 
+  async listPublic() {
+    const pool = getPool();
+    const [rows] = await pool.execute<RowData>(
+      'SELECT id, name, iso_code, iso_code_3, phone_code, flag_emoji, default_currency, currency_symbol FROM countries WHERE is_active = TRUE ORDER BY sort_order, name'
+    );
+    return rows;
+  },
+
   async getById(id: number) {
     const pool = getPool();
     const [rows] = await pool.execute<RowData>('SELECT * FROM countries WHERE id = ?', [id]);

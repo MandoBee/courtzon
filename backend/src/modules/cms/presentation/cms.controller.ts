@@ -326,12 +326,9 @@ export async function getPublicOrgTypesHandler(_request: FastifyRequest, reply: 
 }
 
 export async function getPublicCountriesHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    'SELECT id, name, iso_code, iso_code_3, phone_code, flag_emoji, default_currency, currency_symbol FROM countries WHERE is_active = TRUE ORDER BY sort_order, name',
-  ) as any;
-  return reply.send({ data: rows });
+  const { countriesService } = await import('../../countries/application/countries.service.js');
+  const countries = await countriesService.listPublic();
+  return reply.send({ data: countries });
 }
 
 export async function getPublicCurrencySymbolsHandler(_request: FastifyRequest, reply: FastifyReply) {

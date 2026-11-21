@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getOrganisationTypes: vi.fn(),
   processAndSaveImage: vi.fn(),
   getPool: vi.fn(),
+  listPublic: vi.fn(),
 }));
 
 // Keep every imported collaborator in-memory: no MySQL connection, HTTP
@@ -20,8 +21,11 @@ vi.mock('../../../shared/services/media.service.js', () => ({
   ALLOWED_MIMES: [] as string[],
 }));
 vi.mock('../../../database/mysql.js', () => ({ getPool: mocks.getPool }));
+vi.mock('../../countries/application/countries.service.js', () => ({
+  countriesService: { listPublic: mocks.listPublic },
+}));
 
-import { getPublicBlogHandler } from './cms.controller.js';
+import { getPublicBlogHandler, getPublicCountriesHandler } from './cms.controller.js';
 
 function makeRequest(params: Record<string, unknown> = {}) {
   return { params, headers: {}, ip: '127.0.0.1' } as any;
@@ -92,5 +96,73 @@ describe('cms.controller — Rule 12 Batch 1B-2a public blog detail', () => {
     expect(reply.send).not.toHaveBeenCalled();
     expect(reply.status).not.toHaveBeenCalled();
     expect(reply.sendStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('cms.controller — Rule 12 Batch 1B-2b public countries', () => {
+  it('calls countriesService.listPublic exactly once with no arguments', async () => {
+    mocks.listPublic.mockResolvedValue([]);
+    const reply = makeReply();
+
+    await getPublicCountriesHandler(makeRequest(), reply);
+
+    expect(mocks.listPublic).toHaveBeenCalledTimes(1);
+    expect(mocks.listPublic).toHaveBeenCalledWith();
+  });
+
+  it('sends exactly { data: rows } and preserves the rows array identity', async () => {
+    const rows = [
+      {
+        id: 1,
+        name: 'Egypt',
+        iso_code: 'EG',
+        iso_code_3: 'EGY',
+        phone_code: '+20',
+        flag_emoji: '🇪🇬',
+        default_currency: 'EGP',
+        currency_symbol: 'E£',
+      },
+    ];
+    mocks.listPublic.mockResolvedValue(rows);
+    const reply = makeReply();
+
+    await getPublicCountriesHandler(makeRequest(), reply);
+
+    expect(reply.send).toHaveBeenCalledTimes(1);
+    expect(reply.send).toHaveBeenCalledWith({ data: rows });
+    expect(reply.send.mock.calls[0][0].data).toBe(rows);
+    expect(reply.status).not.toHaveBeenCalled();
+    expect(reply.sendStatus).not.toHaveBeenCalled();
+  });
+
+  it('sends exactly { data: [] } for an empty repository result', async () => {
+    mocks.listPublic.mockResolvedValue([]);
+    const reply = makeReply();
+
+    await getPublicCountriesHandler(makeRequest(), reply);
+
+    expect(reply.send).toHaveBeenCalledTimes(1);
+    expect(reply.send).toHaveBeenCalledWith({ data: [] });
+  });
+
+  it('propagates service rejection unchanged and sends no response', async () => {
+    const error = new Error('service down');
+    mocks.listPublic.mockRejectedValue(error);
+    const reply = makeReply();
+
+    await expect(getPublicCountriesHandler(makeRequest(), reply)).rejects.toBe(error);
+
+    expect(reply.send).not.toHaveBeenCalled();
+    expect(reply.status).not.toHaveBeenCalled();
+    expect(reply.sendStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not access the database pool directly from the CMS presentation handler', async () => {
+    mocks.listPublic.mockResolvedValue([]);
+
+    await getPublicCountriesHandler(makeRequest(), makeReply());
+
+    expect(mocks.listPublic).toHaveBeenCalledTimes(1);
+    expect(mocks.getPool).not.toHaveBeenCalled();
   });
 });
