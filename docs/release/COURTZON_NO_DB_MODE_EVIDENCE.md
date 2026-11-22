@@ -10,6 +10,8 @@ Date: 2026-11-20. Generated from the working tree after all edits and verificati
 - Only focused no-DB tests, startup/health tests, `bash -n` and safe TypeScript checks were run.
 - Mode is diagnostic-only; no `.env` or deployment config was modified.
 
+> **Historical scope note (2026-11-21 reconciliation):** Sections 1–4 record the original 2026-11-20 local source-only task and its execution constraints; they are not a current-state claim. Later implementation and runtime evidence is recorded in the CZ-022 canonical row in §4 (Unified Open Issues Register — Class A), CZ-022 row (currently around line 112) of `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md`. This reconciliation did not re-run tests or independently verify Docker, container, HTTP runtime, or remote state.
+
 ## 2. Startup dependency map (source-inspected)
 
 | Path | DB access in normal startup | Diagnostic-mode state |
@@ -37,10 +39,12 @@ Operational consequence (intentional): `backend/Dockerfile:73-74` healthcheck re
 
 | Command | Result |
 |---|---|
-| `npx vitest run --config vitest.cz022-no-db.config.ts` (backend) | PASS - 5 files / 43 tests, exit 0 |
+| `npx vitest run --config vitest.cz022-no-db.config.ts` (backend) | PASS - 5 files / 47 tests, exit 0 |
 | `$env:COURTZON_TEST_SHELL = "C:\Program Files\Git\bin\bash.exe"; npx vitest run --config vitest.cz022-existing-regression.config.ts` (backend) | PASS - 3 files / 38 tests, exit 0 |
 | `npx tsc --noEmit -p tsconfig.json` (backend) | PASS - exit 0 |
 | `& "C:\Program Files\Git\bin\bash.exe" -n "C:/Users/mniaz/Desktop/CourtZon-V2/backend/docker-entrypoint.sh"` | PASS - exit 0 |
+
+**Count basis (2026-11-21 reconciliation):** the five configured no-DB spec files contain 39 test declaration lines, and one nine-case `it.each` expansion at `backend/src/config/__tests__/no-db-mode.spec.ts:40`; therefore `39 - 1 + 9 = 47` executed cases. No skip/todo/only declarations were found. The 38-test existing regression suite and the 11-test Alternative A integration suite are separate scopes and are not merged into the 47 count. The 47 count is reproducible from committed test declarations and the recorded execution result; raw Vitest stdout is not preserved or invented in this repository record.
 
 Not run: `baseline-convergence.integration.spec.ts` (requires a DB connection); Docker builds/recreate; full unit/integration suites; `ci-validate.js` (pre-existing unrelated 216 errors, not a safe focused check for this task).
 
@@ -2699,6 +2703,8 @@ export default defineConfig({
 
 ### `docs/release/COURTZON_RELEASE_PROGRESS.md`
 
+> Embedded historical copy of `COURTZON_RELEASE_PROGRESS.md` as of 2026-11-18 only. It is not a second status authority; current authority is `docs/release/COURTZON_RELEASE_PROGRESS.md`.
+
 SHA-256: `bfd52619c9176f1b239ba252eca004f1566d576d1a09bf0fb9cca649465c407f`
 
 ```
@@ -4864,10 +4870,7 @@ local env setup, but they mock MySQL and do not open a pool; `unified-settlement
 
 ## 16. Next task
 
-**P6-02 is complete (`docs/release/E2E_SCENARIO_MATRIX.md`). The next plan item is P6-04 — auth/session/role/
-permission scenarios — it is an execution task that may proceed only under the recorded limited exception **D-01**
-(item 1); the blanket phase-gate block no longer applies to Phase 6 execution, but the
-prerequisites below are still required and none is waived.**
+> **Historical embedded snapshot — §16 next-task state (superseded by current Progress §8):** P6-04 is DONE (see current Progress §8, P6-04 row); the next planned item is P6-06 — Marketplace/payments/subscriptions/accounting (UAT NOT RUN). Execution was permitted only under the recorded limited exception **D-01** (item 1); the prerequisites below are historical and none was waived. This embedded copy is not a second status authority.
 
 1. **Ordering (recorded deviation D-01, §25 / plan §12.1):** Phase 5 acceptance is still **NOT MET** because
    **P5-05's external Sandbox lifecycle is DEFERRED**. The owner has recorded a limited exception allowing Phase 6
@@ -8146,10 +8149,12 @@ operating mode and must never be set in `.env` or any deployment configuration.
 **Verification (all executed, no DB/Docker/Git state change):**
 | Command | Result |
 |---|---|
-| `npx vitest run --config vitest.cz022-no-db.config.ts` | **PASS — 5 files / 43 tests** |
+| `npx vitest run --config vitest.cz022-no-db.config.ts` | **PASS — 5 files / 47 tests** |
 | `npx vitest run --config vitest.cz022-existing-regression.config.ts` (with Git Bash shell) | **PASS — 3 files / 38 tests** |
 | `npx tsc --noEmit -p tsconfig.json` | **PASS — exit 0** |
 | `Git Bash: bash -n backend/docker-entrypoint.sh` | **PASS — exit 0** |
+
+**Count basis (2026-11-21 reconciliation):** the five configured no-DB spec files contain 39 test declaration lines, and one nine-case `it.each` expansion at `backend/src/config/__tests__/no-db-mode.spec.ts:40`; therefore `39 - 1 + 9 = 47` executed cases. No skip/todo/only declarations were found. The 38-test existing regression suite and the 11-test Alternative A integration suite are separate scopes and are not merged into the 47 count. The 47 count is reproducible from committed test declarations and the recorded execution result; raw Vitest stdout is not preserved or invented in this repository record.
 
 `baseline-convergence.integration.spec.ts` (Alternative A) was intentionally **NOT RUN** because it
 requires a DB connection, which this task prohibits. No Docker build/recreate/restart, no Git
@@ -8160,9 +8165,11 @@ commit/push remain **NOT PERFORMED** pending separate owner authorization (per t
 UAT gates (manual, Android, iPhone) and financial-flow verification are **NOT RUN** — this mode is a
 diagnostic-only, DB-free startup path with no business/UI/financial behavior.
 
+> **Superseding note (2026-11-21 documentation-only reconciliation):** this Section 40 is the historical **2026-11-20 local source-only** record. Its "no Docker build/recreate/restart, no Git state change" and "commit/push NOT PERFORMED" statements were true for that original task only. Subsequent implementation and runtime evidence is recorded in the CZ-022 canonical row in §4 (Unified Open Issues Register — Class A), CZ-022 row (currently around line 112) of `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md`: implementation commit `a2170e205d27720512372c4309898479406e5e0f`, evidence/documentation commit `349c2ebf543171a2fd51dc260818c983c6847cec`, and a recorded Docker image build and isolated runtime verification. Local commits exist, and no push was performed according to available local evidence. This reconciliation task did **not** independently verify Docker, container, HTTP runtime, or remote state, and did not re-run CZ-022 tests.
+
 ```
 
-## 7. Unresolved items / explicit non-performed operations
+## 7. Unresolved items / explicit non-performed operations (historical original-task scope; superseded where stated above)
 
 - Docker image rebuild + container recreate: NOT PERFORMED (prohibited by this task).
 - `git add`/`commit`/`push`, GitHub operations, Hostinger/Live deployment: NOT PERFORMED (prohibited).

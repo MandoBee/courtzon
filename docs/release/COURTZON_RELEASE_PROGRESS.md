@@ -5,8 +5,8 @@
 | Document | `docs/release/COURTZON_RELEASE_PROGRESS.md` |
 | Plan | [`COURTZON_RELEASE_READINESS_PLAN.md`](./COURTZON_RELEASE_READINESS_PLAN.md) |
 | Document role | **Status authority** — the single source of status, percentages, blockers, evidence and audit trail (plan §1.1) |
-| Last updated | 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
-| Current phase | **Phase 5 (9/10, acceptance NOT MET — P5-05 OPEN/DEFERRED)** + **Phase 6 IN_PROGRESS (5/10)** (P6-06 remains TODO - Inventory P1 code/migration complete 2026-11-16, UAT NOT RUN) under recorded deviation **D-01** (§25) |
+| Last updated | 2026-11-21 — documentation-only reconciliation of DISC-01…DISC-17 applied locally; no phase, status or percentage change. Previous 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
+| Current phase | **Phase 5 (9/10, acceptance NOT MET — P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01))** + **Phase 6 IN_PROGRESS (5/10)** (P6-06 remains TODO - Inventory P1 code/migration complete 2026-11-16, UAT NOT RUN) under recorded deviation **D-01** (§25) |
 | Overall completion | **56 %** (56 / 100 DONE items) |
 
 > Statuses: `TODO` · `IN_PROGRESS` · `BLOCKED` · `DONE` · `ACCEPTED_RISK`.
@@ -16,7 +16,7 @@
 > percentages, blockers and evidence. The plan (`COURTZON_RELEASE_READINESS_PLAN.md`) is the **only** source of
 > phase order, task scope and acceptance criteria; the matrix (`E2E_SCENARIO_MATRIX.md`) is the **only** source
 > of test scenarios. Handovers, release records and snapshots are dated facts and never override this file.
-> Phase 5 remains **acceptance NOT MET** (P5-05 OPEN/DEFERRED); Phase 6 continuation is the recorded, limited
+> Phase 5 remains **acceptance NOT MET** (P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01)); Phase 6 continuation is the recorded, limited
 > deviation **D-01** (§25, plan §12.1). Documentation work changes no percentage.
 
 ---
@@ -28,8 +28,8 @@
 | 1 — Baseline & Test Environment Safety | 10 / 10 | **100 %** | **DONE** (acceptance met) |
 | 2 — Security Audit & Dependency Compatibility | 10 / 10 | **100 %** | **DONE** (acceptance met; native/Docker proof deferred to Phase 9) |
 | 3 — Frontend Defect Remediation | 10 / 10 | **100 %** | **DONE** (acceptance met) |
-| 4 — Backend & Business Rules Audit | 10 / 10 | **100 %** | **DONE** (audit acceptance met; **B36/B37** open follow-ups) |
-| 5 — Payments, Accounting & Settlements | 9 / 10 | **90 %** | IN_PROGRESS (P5-05 IN_PROGRESS/DEFERRED; P5-01–P5-04, P5-06–P5-10 DONE; acceptance NOT MET) |
+| 4 — Backend & Business Rules Audit | 10 / 10 | **100 %** | **DONE** (audit scope); B36/CZ-022 and B37/CZ-023 CLOSED 2026-11-20; CZ-023B remains separately OPEN. |
+| 5 — Payments, Accounting & Settlements | 9 / 10 | **90 %** | IN_PROGRESS (P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01); P5-01–P5-04, P5-06–P5-10 DONE; acceptance NOT MET) |
 | 6 — Real UI & E2E Testing | 5 / 10 | **50 %** | IN_PROGRESS (P6-01…P6-05 DONE; P6-06 TODO (Inventory P1 code+migration complete 2026-11-16; UAT NOT RUN); P6-07 IN_PROGRESS — D5 PASS 2026-11-05; P6-08 IN_PROGRESS; P6-09 IN_PROGRESS — F1 PASS (2026-11-04; matrix §3.6d), F2 PASS, F3 PASS (evidence limitation); P6-10 TODO) |
 | 7 — Tests, Architecture & CI Security Gates | 1 / 10 | **10 %** | IN_PROGRESS |
 | 8 — Performance, Quality & UX | 1 / 10 | **10 %** | IN_PROGRESS |
@@ -2157,13 +2157,11 @@ local env setup, but they mock MySQL and do not open a pool; `unified-settlement
 | 2026-11-06 | D2 attributed to A3 (documentation only) | D2 marked **PASS by legitimate attribution** to the historical A3 run (2026-11-03, 3/3 PASS; matrix §3.1d): authenticated `super_admin` fixture, dashboard at `/admin` with `System Dashboard` heading, admin sidebar + first navigation button, `/admin/users` heading + table. **No D2-specific rerun**; raw A3 Playwright artifacts were overwritten by the D5 run, so attribution rests on the committed A3 spec + historical documentation (retry/failure/skipped counts not claimed). Scope limit: no KPI, Action Center, chart, or `/admin/dashboard` payload assertions. No test execution; no DB/Docker/Git operation. P6-07 remains **IN_PROGRESS** (D3, D4 remain). |
 | 2026-11-11 | D4-A unauthenticated fail-closed verification on Live (read-only) | Deployed commit **`cc716b1791e9bf3b4dccc47edb74baddbf8cdc9d`** (`/health/version`: `gitCommitConsistent: true`, `expectedMigration: 206_financial_reports_view_permission`; migration 206 recorded `direction=up`; `financial.reports.view` held only by global `super_admin` + `finance-manager`). **D4-A PASS:** six unauthenticated GETs — `/reports/financial/{summary,by-source,timeline,payment-methods,settlements}` and `/unified-settlements/export` — returned **401** `AUTHENTICATION_ERROR`, no financial data, no redirects, **no sessions and no database writes**. D4 authenticated was NOT TESTED at that time (superseded later on 2026-11-11 by the authenticated run — matrix §3.4c). P6-07 remains **IN_PROGRESS** (D3, D4 open); overall **56%** unchanged. |
 | 2026-11-11 | D4 authenticated executed on Live (authorization matrix, read-only reports) | Deployed `fb45f29e…`; **6 Live actors × 6 endpoints = 36 requests**. Super Admin: **200** on five JSON reports + **200 `text/csv`** export. QA Finance Manager (`financial.reports.view=true`): **200** on five reports, **403 FORBIDDEN** export (no `settlements.export` in DB). QA Accountant/Auditor/Master Admin/Read Only Admin: **403** on all six. Five global role grants (201) verified via `/users/:id/roles`; `player` retained; **no financial/accounting writes**. Consistency: C1–C4 **PASS** (summary↔by-source↔timeline), C5 **PARTIALLY PROVEN**, C6–C9 **NOT TESTED** (`settlements` empty). Isolation: access gate **PASS**, data-level **NOT TESTED**. Earlier Phase 2I.1 finance-manager run was local, not counted as a Live account. **D4 remains OPEN**; overall **56%** unchanged. Details: matrix §3.4c. |
+| 2026-11-21 | Auth Batch 1D Owner Waiver documentation reconciliation | Auth Batch 1D Owner Waiver (Charter §4, CZ-041 row, Auth Batch 1D annotation): APPROVED, scoped to R-09 item 3 only and Auth Batch 1D only. Integration suites `auth.integration.spec.ts`, `session-expiry.integration.spec.ts`, and `app.http.integration.spec.ts` remain NOT RUN / BLOCKED. CZ-041 overall remains FAIL / BLOCKED. This waiver does not imply D-16 signature, broader integration completion, or phase closure. |
 
 ## 16. Next task
 
-**P6-02 is complete (`docs/release/E2E_SCENARIO_MATRIX.md`). The next plan item is P6-04 — auth/session/role/
-permission scenarios — it is an execution task that may proceed only under the recorded limited exception **D-01**
-(item 1); the blanket phase-gate block no longer applies to Phase 6 execution, but the
-prerequisites below are still required and none is waived.**
+> **Historical §16 snapshot (superseded by §8):** P6-04 is DONE (see current Progress §8, P6-04 row); the next planned item is P6-06 — Marketplace/payments/subscriptions/accounting (UAT NOT RUN). Execution was permitted only under the recorded limited exception **D-01** (item 1); the prerequisites below are historical and none was waived.
 
 1. **Ordering (recorded deviation D-01, §25 / plan §12.1):** Phase 5 acceptance is still **NOT MET** because
    **P5-05's external Sandbox lifecycle is DEFERRED**. The owner has recorded a limited exception allowing Phase 6
@@ -5442,10 +5440,12 @@ operating mode and must never be set in `.env` or any deployment configuration.
 **Verification (all executed, no DB/Docker/Git state change):**
 | Command | Result |
 |---|---|
-| `npx vitest run --config vitest.cz022-no-db.config.ts` | **PASS — 5 files / 43 tests** |
+| `npx vitest run --config vitest.cz022-no-db.config.ts` | **PASS — 5 files / 47 tests** |
 | `npx vitest run --config vitest.cz022-existing-regression.config.ts` (with Git Bash shell) | **PASS — 3 files / 38 tests** |
 | `npx tsc --noEmit -p tsconfig.json` | **PASS — exit 0** |
 | `Git Bash: bash -n backend/docker-entrypoint.sh` | **PASS — exit 0** |
+
+**Count basis (2026-11-21 reconciliation):** 39 test declarations across the five configured spec files, with one nine-case `it.each` expansion at `backend/src/config/__tests__/no-db-mode.spec.ts:40`, produce 47 executed test cases. No skip/todo/only declarations were found. The separate 38-test existing regression suite and 11-test Alternative A integration suite are different scopes and are not merged into this count.
 
 `baseline-convergence.integration.spec.ts` (Alternative A) was intentionally **NOT RUN** because it
 requires a DB connection, which this task prohibits. No Docker build/recreate/restart, no Git
@@ -5455,4 +5455,6 @@ state change, no GitHub operation, no Live access, no SQL, no migration/seed/bac
 commit/push remain **NOT PERFORMED** pending separate owner authorization (per this task's constraints).
 UAT gates (manual, Android, iPhone) and financial-flow verification are **NOT RUN** — this mode is a
 diagnostic-only, DB-free startup path with no business/UI/financial behavior.
+
+> **Superseding note (2026-11-21 documentation-only reconciliation):** the "no Docker build/recreate/restart, no Git state change" and "commit/push NOT PERFORMED" statements above remain accurate **only for this original source-only task**. Subsequent work is recorded in the CZ-022 canonical row in §4 (Unified Open Issues Register — Class A), CZ-022 row (currently around line 112) of `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md`: implementation commit `a2170e205d27720512372c4309898479406e5e0f`, evidence/documentation commit `349c2ebf543171a2fd51dc260818c983c6847cec`, and a recorded Docker image build and isolated runtime verification. Local commits exist, and no push was performed according to available local evidence. This reconciliation task did **not** independently verify Docker, container, HTTP runtime, or remote state.
 

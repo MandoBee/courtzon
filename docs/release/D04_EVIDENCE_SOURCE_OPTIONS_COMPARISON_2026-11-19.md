@@ -51,7 +51,7 @@ D-08 **UNCHANGED** — القائمة المعتمدة هي E-01 + E-02 فقط:
 ## 3. Option A — Keep Current D-08 (الإبقاء على الوضع الحالي)
 
 ### 3.1 الوصف
-لا إضافة، لا توسيع صلاحيات، لا endpoint جديد. E-01 وE-02 فقط. كل خاصية لا يثبتها مصدر مسموح تبقى **NOT VERIFIED**. يعتمد إغلاق D-04 حصرًا على **إقرار المالك (Owner Attestation)** المُعدّ في `D04_OWNER_ATTESTATION_EXECUTION_PROCEDURE_2026-11-19.md`.
+لا إضافة، لا توسيع صلاحيات، لا endpoint جديد. E-01 وE-02 فقط. كل خاصية لا يثبتها مصدر مسموح تبقى **NOT VERIFIED**. يعتمد إغلاق D-04 حصرًا على **إقرار المالك (Owner Attestation)** المُعدّ في `D04_OWNER_ATTESTATION_EXECUTION_PROCEDURE_2026-11-19.md` (local untracked draft; NOT VERIFIED).
 
 ### 3.2 جدول تقييم Option A (المعايير الـ12)
 
@@ -241,7 +241,7 @@ D-08 **UNCHANGED** — القائمة المعتمدة هي E-01 + E-02 فقط:
 |---|---|
 | `docs/release/D04_ACCOUNT_EVIDENCE_RECONCILIATION_2026-11-19.md` | §2–§6 مصفوفات الخصائص، المصادر S1…S23، Missing M1…M9 |
 | `docs/release/D04_OWNER_CONTROLLED_VERIFICATION_METHOD_2026-11-19.md` | §1.1 القائمة المعتمدة؛ §2–§4 فحص المصادر؛ §3 مصفوفة التغطية |
-| `docs/release/D04_OWNER_ATTESTATION_EXECUTION_PROCEDURE_2026-11-19.md` | §12 نموذج الإقرار الكامل (الخيار 1)؛ الحالات المحفوظة |
+| `docs/release/D04_OWNER_ATTESTATION_EXECUTION_PROCEDURE_2026-11-19.md` (local untracked draft; NOT VERIFIED) | §12 نموذج الإقرار الكامل (الخيار 1)؛ الحالات المحفوظة |
 | `docs/release/D08_LIMITED_QA_ACCOUNT_VERIFICATION_AMENDMENT_PROPOSAL_2026-11-19.md` | §2 الخط الحالي؛ §4–§7 فحص الكود والاقتراحات؛ §9–§10 الفجوات والقرارات |
 | `docs/release/A13_MINIMAL_DATA_VERIFICATION_ENDPOINT_TECHNICAL_DESIGN_2026-11-19.md` | §1.1–§1.3 الخلاصات؛ §3–§4 خريطة المصادر؛ §5–§10 الرد والـ guard والأثر؛ §14 التوصية (مرجع مجمد) |
 | `docs/release/COURTZON_RELEASE_PROGRESS.md` | §33.5 W1 NOT MET؛ §33.6 56%؛ §38.2 UR-03/UR-07 وخصائص qa.acc |
