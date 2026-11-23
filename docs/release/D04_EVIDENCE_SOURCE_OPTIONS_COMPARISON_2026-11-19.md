@@ -14,6 +14,9 @@
 | Method | فحص ثابت (static) للوثائق والكود المحلي القائم. **لا** Live، **لا** HTTP/API، **لا** متصفح، **لا** مصادقة، **لا** قاعدة بيانات أو SQL، **لا** اختبارات، **لا** Docker، **لا** Git |
 | الأثر | **لا شيء.** لم يُنشأ أي endpoint أو permission أو audit أو migration أو evidence؛ لم تتغير أي حالة حوكمة |
 
+> **CURRENT GOVERNANCE SUPERSESSION — OWNER DECISIONS 2026-11-22 (إعلان إحالة حوكمة حالي — قرارات المالك):**
+> D-04 route is **CLOSED** under `COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md` §3 `:74` — Option A: extract and merge existing documented evidence only; no new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection. Owner attestation alone never qualifies as **VERIFIED**; owner-supplied statements already present in existing records are recorded only as **OWNER ATTESTED — NOT VERIFIED**, and **VERIFIED requires independently corroborating evidence**. Sections §3.1, §8 OD-B1 and §9 below are retained as **historical analysis only** and are not re-decided; **OD-B1 is closed under Charter §3**. D-04 remains **NOT VERIFIED**. Nothing in this note authorizes Live access, C8-R2 use, evidence capture, or any status promotion.
+
 ---
 
 ## 1. Executive Summary (ملخص تنفيذي)

@@ -1,14 +1,14 @@
 # CourtZon Live — Read-Only GET Endpoint Allowlist Proposal — DRAFT 2026-11-19
 
-> **OWNER-APPROVED ENDPOINT SELECTION (2026-11-19) — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED**
+> **OWNER-APPROVED ENDPOINT SELECTION (2026-11-19), ONE-TIME C8-R2 ADDITION AND FINAL D-09 EVIDENCE POLICY — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED**
 >
-> The owner has explicitly approved the exact endpoint selection recorded in §4: **E-01 INCLUDE**; **E-02 automatic request — HTTP Status and Request ID only, Response Body not retained**; **E-03 / E-04 / E-05 / E-06 EXCLUDED**. This document records that approval. It **grants no authorization** to access the Live environment, to execute any endpoint, to authenticate, to query any database, to run any test, or to execute any scenario. It does not sign any governance record: **D-16 remains PENDING** and **Constitution §5.5 remains NOT PASSED**.
+> The owner has explicitly approved the exact endpoint selection recorded in §4: **E-01 INCLUDE**; **E-02 automatic request — HTTP Status and Request ID only, Response Body not retained**; **E-03 / E-04 / E-05 / E-06 EXCLUDED**. The owner has also approved the **separate one-time C8-R2 addition in §4.3** within exact target, authorization, response-field, read-only and expiry limits, and the **final D-09 evidence policy in §4.4**. These are policy decisions only. This document **grants no authorization** to access the Live environment, to execute any endpoint, to authenticate, to query any database, to collect evidence, to create an evidence directory/file, to run any test, or to execute any scenario. It does not sign any governance record: **D-16 remains PENDING** and **Constitution §5.5 remains NOT PASSED**.
 
 | Field | Value |
 |---|---|
 | Document | `docs/release/LIVE_READONLY_GET_ENDPOINT_ALLOWLIST_PROPOSAL_2026-11-19.md` |
-| Status | **ENDPOINT SELECTION APPROVED BY OWNER (2026-11-19) — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED** |
-| Approval scope | **Endpoint selection only (D-08 / B-08).** No endpoint execution, no Live access, no D-16 signature, no W1 approval, and no §5.5 passage. |
+| Status | **ENDPOINT SELECTION, C8-R2 ONE-TIME ADDITION AND D-09 EVIDENCE POLICY APPROVED BY OWNER — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED** |
+| Approval scope | **D-08 / B-08 endpoint scope plus D-09 policy only:** E-01/E-02 selection, the separate one-time C8-R2 addition in §4.3, and the final evidence policy in §4.4. No endpoint execution, evidence capture, directory/file creation, Live access, D-16 signature, W1 approval, or §5.5 passage. |
 | Prepared | 2026-11-19 |
 | Prepared by | OpenCode — local source-code inspection only |
 | Repository | `C:\Users\mniaz\Desktop\CourtZon-V2` |
@@ -27,7 +27,7 @@ This document is **not** an authorization record:
 - **No Live access, browser navigation, login, session creation, OTP handling, credential discovery, or token/cookie inspection** was performed or is authorized by it.
 - **No database connection, query, migration, seed, or backup** was performed or is authorized by it.
 - **No test, simulation, Docker operation, Git operation, deployment, source-code change, or evidence file/folder creation** was performed or is authorized by it.
-- **The owner's endpoint selection is recorded in §4.** The companion readiness checklist and owner decision revision were updated **only** to record that same decision. The original decision draft, `COURTZON_RELEASE_PROGRESS.md`, `COURTZON_TEST_CONSTITUTION.md`, all historical evidence and all source files were **not** amended.
+- **The owner's endpoint selection is recorded in §4 and the C8-R2 addition in §4.3.** The companion readiness checklist and owner decision revision were updated to record those endpoint-scope decisions only. The original decision draft, `COURTZON_RELEASE_PROGRESS.md`, `COURTZON_TEST_CONSTITUTION.md`, all historical evidence and all source files were **not** amended.
 - Conclusions that cannot be established from source code are marked **NOT VERIFIED** rather than assumed.
 
 ---
@@ -42,8 +42,8 @@ This document is **not** an authorization record:
 | **D-05** | Permitted automation is technical analysis only. Human authentication, identity, and OTP remain with the owner; credentials, cookies, tokens, and secrets are never discovered, extracted, stored, or bypassed. |
 | **D-06** | Approved scenarios: UR-03 dashboard visibility, Quick Actions, Action Center, direct-navigation denial, unknown admin-route denial; UR-07 multi-role badge for user 126; negative checks via `qa.acc@courtzon.test`. No writes. |
 | **D-07** | Platform / Global scope only. No organisation or branch scope, no cross-tenant probing, and no other-organisation business data. |
-| **D-08** | **GET-only**, no mutations, no bulk downloads, no unnecessary personal or financial data access, and **only data strictly necessary for the approved scenarios**. **The exact allowed endpoint selection was documented and approved by the owner on 2026-11-19 (§4)**; E-02 is an automatic request with status/request-ID evidence only and no Response Body retention. |
-| **D-09** | Evidence limited to screenshots, accessibility snapshots, HTTP status classification, and request IDs, with redaction; exact storage path still pending. |
+| **D-08** | **GET-only**, no mutations, no bulk downloads, no unnecessary personal or financial data access, and **only data strictly necessary for the approved scenarios**. **The exact allowed endpoint selection was documented and approved by the owner on 2026-11-19 (§4)**; E-02 is an automatic request with status/request-ID evidence only and no Response Body retention. A **separate one-time C8-R2 endpoint addition is approved in §4.3** and does not reclassify E-03…E-06. |
+| **D-09** | **OWNER-APPROVED FINAL EVIDENCE POLICY (§4.4):** destination `docs/evidence/live-readonly-2026-11-19/`; 90-day retention from the formally recorded C8-R2 closure date; deletion after 90 days or immediately on owner instruction, whichever occurs first; D-10-chain-only access; approved C8-R2 minimum 11 fields plus HTTP status class, requestId and timestamp only; no prohibited raw, sensitive, session or unrelated data; UTC/traceability preserved; corrections as new artifacts. No directory/file created and no evidence capture authorized. |
 | **D-14 / D-15** | Write-enabled UAT not authorized; payments, settlements, wallet mutations, refunds, bookings, and all financial/business mutations are excluded. |
 | **D-16** | Final signature, decision ID, effective UTC time, and confirmation remain **PENDING**. |
 
@@ -66,14 +66,14 @@ That classification does **not** weaken **D-08**. Test-data status does not make
 | Constitution §5.5 Transition Gate | **NOT PASSED** |
 | D-16 | **PENDING** |
 | D-04 identity verification | **NOT VERIFIED** |
-| D-08 endpoint selection / B-08 allowlist | **APPROVED — OWNER APPROVED 2026-11-19** (§4; checklist B-08). Only the endpoint selection is approved — see the D-08 status clarification below for still-outstanding execution prerequisites. |
-| D-09 evidence path | **PENDING** |
+| D-08 endpoint selection / B-08 allowlist | **APPROVED — OWNER APPROVED 2026-11-19** (§4; checklist B-08), with the **one-time C8-R2 addition APPROVED in §4.3**. Only endpoint scope is approved — see the D-08 status clarification below for still-outstanding execution prerequisites. |
+| D-09 evidence policy | **APPROVED — POLICY ONLY** (§4.4). No directory/file created, no evidence captured, and no Live execution authorized. |
 | Backup person | **PENDING** |
 | D-11 execution window | **PENDING** |
 | Option A+ Live deployment | **NOT AUTHORIZED** |
 | Write-enabled UAT | **NOT AUTHORIZED** |
 
-**D-08 status clarification.** The **D-08 endpoint selection / B-08 allowlist** is **APPROVED — OWNER APPROVED 2026-11-19** (§4). This does **not** mean all D-08 requirements are complete: separate execution prerequisites remain outstanding — **D-04 identity verification NOT VERIFIED**, **D-09 evidence path PENDING**, **D-11 execution window PENDING**, and backup person **PENDING**. **D-16** final signature and effective-time record remain **PENDING** (no Decision ID, signature, initials or UTC timestamp is invented), **W1 Gate Out NOT MET**, and **Constitution §5.5 NOT PASSED**. No endpoint or scenario has been executed, and approval of the list grants **no** Live access or execution authorization.
+**D-08 / D-09 status clarification.** The **D-08 endpoint selection / B-08 allowlist** is **APPROVED — OWNER APPROVED 2026-11-19** (§4), the **C8-R2 one-time addition is separately APPROVED** (§4.3), and the **D-09 evidence policy is OWNER-APPROVED** (§4.4). This does **not** mean all requirements are complete: separate execution prerequisites remain outstanding — **D-04 identity verification NOT VERIFIED**, **target identities UNVERIFIED**, **Org `1001130` vs Org `25` UNRESOLVED**, **Org `35` prohibited**, **D-11 execution window PENDING**, and backup person **PENDING**. **D-16** final signature and effective-time record remain **PENDING** (no Decision ID, signature, initials or UTC timestamp is invented), **W1 Gate Out NOT MET**, and **Constitution §5.5 NOT PASSED**. No endpoint or scenario has been executed, and these policy approvals grant **no** Live access, evidence-collection authority, directory/file creation, or execution authorization.
 
 No scenario is marked executed and no gate is marked passed by this proposal.
 
@@ -209,7 +209,37 @@ The following is the **exact endpoint selection approved by the project owner un
 | E-05 | `GET /my/scopes` | **EXCLUDE from this wave** | No scope-row evidence collected in this wave; earlier CONDITIONAL suggestion superseded. |
 | E-06 | `GET /users/:userId/roles` | **EXCLUDE** | Super-admin-only, arbitrary `userId`, circular for self-verification; D-04 method owner-controlled. |
 
-**Scope of approval.** The owner approved **endpoint selection only**. It is **not** authorization to execute any endpoint, to access Live, to collect evidence, to sign D-16, to approve W1, or to pass Constitution §5.5. All other blockers in §7 remain open.
+### 4.3 C8-R2 one-time identity-verification endpoint — APPROVED D-08 ADDITION — NOT EXECUTION AUTHORIZATION
+
+| Item | Owner-approved record |
+|---|---|
+| Endpoint | `GET /admin/identity-verification/users/:userId` |
+| Owner decision | **APPROVED as a separate one-time addition only.** It is not a reclassification of E-03, E-04, E-05 or E-06, is not an implementation of A-13, and does not add any other endpoint, user or permission. |
+| Target allowlist | Exactly `176`, `177`, `179`. No other user ID is in scope; unsupported IDs are rejected before any target-user query. These targets remain **UNVERIFIED** until a separate owner-controlled verified outcome is recorded. |
+| Authorization | Authentication plus strict `requirePlatformAdmin()` only; no `adminGuard`, `requireRole`, `requirePermission`, aggregated permission logic, client-supplied scope, or role-hardcoded UI gating. No new permission key or permission change. |
+| Request shape | One canonical positive integer path segment only; no query parameters, request body, repeated/non-canonical ID, search/filter/pagination/export parameter, or array value. |
+| Session boundary | Existing owner-controlled authorized session only; no new login, credential, password, OTP, cookie, token, session creation, session refresh or session inspection. Authentication or OTP requirement → stop under D-05. |
+| Exact response-field allowlist | Only `data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`. |
+| Read-only guarantee | SELECT-only; no DB write, account/role/permission mutation, `audit_logs` INSERT, `recordAudit` call, EventBus event, notification, schema/migration/seed/permission-registry change. Existing structured request logs only. |
+| Prohibited material | No credentials, passwords, tokens, cookies, OTPs, session data, authorization headers, request bodies, query strings, permissions arrays, `user_role_scopes`, audit rows, unrelated personal data, financial/business data, or full raw response-body dumps. |
+| D-09 boundary | The **final D-09 evidence policy is OWNER-APPROVED in §4.4**, but it does **not** authorize directory/file creation, evidence capture, or Live execution. All other execution prerequisites and explicit execution authorization remain outstanding. |
+| One-time scope and expiry | At most one successful GET per allowlisted target during a single C8-R2 preflight; authority expires at completion of that preflight or immediate owner stop/withdrawal, whichever occurs first. No reuse. |
+| D-04 and organisation status | C8-R2 output is technical evidence only; D-04 remains **NOT VERIFIED**. The Org `1001130` vs Org `25` conflict remains **UNRESOLVED**; Org `35` must not be substituted. |
+
+**Scope of approval.** The owner approved **endpoint scope only**: E-01/E-02 for the future read-only wave and the separate one-time C8-R2 addition above. It is **not** authorization to execute any endpoint, to access Live, to collect evidence, to sign D-16, to approve W1, or to pass Constitution §5.5. All other blockers in §7 remain open.
+
+### 4.4 D-09 — OWNER-APPROVED FINAL EVIDENCE POLICY — POLICY ONLY
+
+| Item | Owner-approved record |
+|---|---|
+| Status | **OWNER-APPROVED.** This fixes evidence rules only; it does not authorize evidence capture or Live execution. |
+| Destination | `docs/evidence/live-readonly-2026-11-19/`. **Not created by this governance task.** |
+| Retention | **90 days from the formally recorded C8-R2 closure date.** The start is not invented, assumed, or backdated. |
+| Deletion | Delete after the 90-day retention period, or immediately upon the owner's explicit deletion instruction, whichever occurs first. |
+| Access | Restricted to the approved D-10 decision/authorization chain only. |
+| Evidence contents | Only the approved C8-R2 minimum 11 fields (`data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`), HTTP status class, requestId and timestamp. No raw API response dumps, unrelated PII, credentials, passwords, tokens, cookies, OTPs, authorization headers, request bodies, query strings, session data, permissions arrays, `user_role_scopes`, or unrelated business/financial data. |
+| Integrity | Preserve UTC timestamps, requestId, status classification, target ID and traceability. Any correction must be recorded as a new artifact; captured evidence is never silently altered. |
+| Execution boundary | No directory or file was created, no evidence was captured, and no Live or C8-R2 endpoint call is authorized by this policy. |
 
 ---
 
@@ -223,7 +253,7 @@ The following is the **exact endpoint selection approved by the project owner un
 | **E-06 `GET /users/:userId/roles`** | **Owner EXCLUDE decision 2026-11-19.** Requires `super_admin`, making self-verification circular and denying the negative actor; accepts an arbitrary `userId`, so it can expose other users' test role records (D-07 concern); exact `ur.*` fields NOT VERIFIED; the UR-07 badge does not use this endpoint. D-04 role/expiry verification must use an owner-controlled method restricted to user 126. |
 | **E-02 Response Body (endpoint itself is APPROVED as an automatic request)** | The recent-activity rows (`users`, `bookings`, `orders`), timelines, and `systemHealth` are test records and are **not** asserted by UR-03/UR-07. **Owner restriction (2026-11-19): only HTTP Status and Request ID may be recorded; the Response Body must not be retained, stored, copied into logs/evidence, or otherwise collected for this wave.** The request is issued automatically by the frontend and is **not** treated as suppressible; suppression would require an unapproved code change. |
 
-No other endpoint is proposed. All mutations (`POST`/`PUT`/`PATCH`/`DELETE`) and all out-of-scope GET families in the readiness checklist (§2.2 E-07…E-09) remain excluded or prohibited under D-12, D-14, and D-15.
+Apart from the approved one-time C8-R2 addition in §4.3, no other endpoint is approved. All mutations (`POST`/`PUT`/`PATCH`/`DELETE`) and all out-of-scope GET families in the readiness checklist (§2.2 E-07…E-09) remain excluded or prohibited under D-12, D-14, and D-15.
 
 ---
 
@@ -254,11 +284,13 @@ No other endpoint is proposed. All mutations (`POST`/`PUT`/`PATCH`/`DELETE`) and
 | O-5 | E-06 excluded; owner-controlled D-04 method for user 126 role/expiry verification. | **RESOLVED for the endpoint — owner excluded E-06 on 2026-11-19**. The D-04 verification method remains a separate owner-controlled item (O-6). |
 | O-6 | Verify D-04 attributes for user 126 and availability of `qa.acc@courtzon.test` (owner-controlled; no DB/Live/credential access). | **NOT VERIFIED** |
 | O-7 | Confirm D-05 authentication method; no credential, OTP, cookie, or token discovery. | **PENDING** |
-| O-8 | Confirm D-09 evidence path and redaction rules; no evidence folder is created by this task. | **PENDING** |
+| O-8 | Confirm D-09 evidence destination, retention period, deletion/archive and redaction rules, including C8-R2 handling; no evidence folder is created by this task. | **RESOLVED — owner approved final D-09 policy (§4.4)**; policy only, with no directory/file creation or evidence capture. |
 | O-9 | D-16 decision ID, effective UTC time, signature, and final confirmation. | **PENDING** — nothing fabricated by this document. |
 | O-10 | D-11 execution window, backup responsibility, and §5.5 / W1 readiness. | **PENDING** — §5.5 NOT PASSED; W1 Gate Out NOT MET. |
+| O-11 | Approve the separate one-time C8-R2 endpoint scope. | **RESOLVED — owner approved** (§4.3): exact endpoint, targets `176`/`177`/`179`, strict `requirePlatformAdmin()`, exact response fields, SELECT-only read path, existing session only, and expiry after the one-time preflight. Endpoint scope only; no evidence collection or Live execution authority. |
+| O-12 | Fix D-09 destination, retention and deletion/archive rules, including C8-R2 evidence handling. | **RESOLVED — owner approved (§4.4)**: exact destination, 90-day retention from the formally recorded C8-R2 closure date, deletion, D-10-chain access, content limits and integrity rules. No evidence capture authorized. |
 
-The owner's test-data confirmation is **already recorded** and is **not** among the outstanding decisions. The endpoint-selection decisions O-1…O-5 are resolved; all execution prerequisites O-6…O-10 remain open.
+The owner's test-data confirmation is **already recorded** and is **not** among the outstanding decisions. The endpoint-scope decisions O-1…O-5 and O-11 and the D-09 policy decisions O-8/O-12 are resolved; execution prerequisites O-6, O-7, O-9 and O-10 remain open.
 
 ---
 
@@ -289,16 +321,17 @@ Line references are to the working tree at the expected HEAD `f1fc4d60518b63e688
 
 ## 9. Final decision and limitations
 
-**Final decision (owner-approved 2026-11-19).** The exact allowlist is fixed in §4: **`GET /admin/dashboard` (E-01) — INCLUDE** as the only deliberate evidence endpoint; **`GET /admin/dashboard/trends` (E-02) — INCLUDE as an automatic request**, recording **HTTP Status and Request ID only** with the **Response Body not retained, stored, copied into logs/evidence, or otherwise collected**; **`GET /auth/me` (E-03) — EXCLUDE**; **`GET /my/permissions` (E-04) and `GET /my/scopes` (E-05) — EXCLUDED from this wave**; **`GET /users/:userId/roles` (E-06) — EXCLUDE**. Identity and role/expiry/global-scope are established through the owner-controlled D-04/D-05 methods, not the excluded endpoints. The earlier CONDITIONAL suggestions for E-02/E-04/E-05 are superseded. This decision covers endpoint selection only and grants **no execution authorization**.
+**Final decision (owner-approved).** The exact allowlist is fixed in §4: **`GET /admin/dashboard` (E-01) — INCLUDE** as the deliberate evidence endpoint for the future read-only wave; **`GET /admin/dashboard/trends` (E-02) — INCLUDE as an automatic request**, recording **HTTP Status and Request ID only** with the **Response Body not retained, stored, copied into logs/evidence, or otherwise collected**; **`GET /auth/me` (E-03) — EXCLUDE**; **`GET /my/permissions` (E-04) and `GET /my/scopes` (E-05) — EXCLUDED from this wave**; **`GET /users/:userId/roles` (E-06) — EXCLUDE**. The **separate one-time C8-R2 addition in §4.3 is APPROVED** within its exact target, authorization, response-field, read-only and expiry limits; it does not reclassify E-03…E-06 and is separate from A-13. C8-R2 output is technical evidence only and does not promote D-04 to VERIFIED. The earlier CONDITIONAL suggestions for E-02/E-04/E-05 are superseded. The **D-09 evidence policy is separately OWNER-APPROVED in §4.4**. These decisions grant **no evidence-collection, directory/file creation, or Live execution authorization**.
 
 **Limitations.**
 
 - This is a **source-code review only**. No endpoint was called and no scenario was executed. Runtime behavior of the deployed Live bundle is **NOT VERIFIED**, and deployment to Live is **NOT AUTHORIZED** (D-12).
+- The approved C8-R2 endpoint scope is **NOT EXECUTED**. The D-09 evidence policy is approved, but evidence capture and Live execution remain blocked by all other execution prerequisites and the absence of explicit execution authorization. Targets `176`/`177`/`179` remain UNVERIFIED; Org `1001130` vs Org `25` remains unresolved; Org `35` is prohibited as a substitute.
 - D-04 attributes for user 126 (availability, active roles, expiry, global scope) and availability of `qa.acc@courtzon.test` are **NOT VERIFIED**.
 - The exact expansion of `ur.*` for E-06 is **NOT VERIFIED**; the frontend API base URL and the deployed route registration were **NOT VERIFIED**.
 - E-05 returns no explicit global-scope flag; an empty scope array is **not** positive proof of Platform/Global scope.
 - UR-03 Quick Actions / Action Center filtering remains **BLOCKED for Live**; this proposal does not supply the missing partial-permission actor.
 - All data displayed in the test environment is **owner-confirmed TEST DATA**. That confirmation is recorded and not re-opened; D-08 field minimization for the approved endpoints is **fixed by the owner's 2026-11-19 decision** (§4), with no Response Body retention for E-02 and no evidence from the excluded endpoints.
-- All governance states in §2 remain unchanged: **D-16 PENDING**, **§5.5 NOT PASSED**, **W1 Gate Out NOT MET**, **D-04 NOT VERIFIED**, **D-09 PENDING**, backup person **PENDING**, **D-11 PENDING**, **Option A+ NOT AUTHORIZED**, **write-enabled UAT NOT AUTHORIZED**. The document remains **ENDPOINT SELECTION APPROVED BY OWNER (2026-11-19) — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED**.
+- Governance states in §2 remain as follows: **D-16 PENDING**, **§5.5 NOT PASSED**, **W1 Gate Out NOT MET**, **D-04 NOT VERIFIED**, **D-09 POLICY APPROVED**, backup person **PENDING**, **D-11 PENDING**, **Option A+ NOT AUTHORIZED**, **write-enabled UAT NOT AUTHORIZED**. The document remains **ENDPOINT SELECTION AND D-09 POLICY APPROVED BY OWNER — DRAFT — NOT SIGNED — NO LIVE EXECUTION AUTHORIZED**.
 
 **STOP.** No endpoint is to be executed and no scenario is to be run on the basis of this document.

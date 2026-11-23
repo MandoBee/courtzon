@@ -71,14 +71,15 @@ Evidence grades carried from source registers: `[CONFIRMED]` observed with recor
 
 | Decision | State recorded in this charter | Consequence |
 |---|---|---|
-| **D-04 Evidence Strategy — Option A** | **ADOPTED — OWNER DECISION CLOSED.** Extract and merge existing documented evidence; no new endpoint, no new Live verification. | Source S-08 is the basis. All D-04 attributes remain **NOT VERIFIED** under D-08; do not re-run or expand. |
-| **D-08 allowlist** | **KEEP CURRENT ALLOWLIST UNCHANGED.** E-01 INCLUDE; E-02 automatic/status-only with no Response Body; E-03/E-04/E-05/E-06 EXCLUDED. | No expansion; no new verification endpoint. |
+| **D-04 Evidence Strategy — Option A** | **ADOPTED — OWNER DECISION CLOSED.** Extract and merge existing documented evidence; no new endpoint or new Live verification under Option A. **The owner has separately approved a one-time C8-R2 D-08 endpoint exception** under decision record §3.3; it is not an expansion of Option A. | Source S-08 remains the basis. All D-04 attributes remain **NOT VERIFIED**; C8-R2 output is technical evidence only and does not promote D-04 to VERIFIED. No C8-R2 endpoint use, evidence capture or Live verification is authorized by this exception alone. |
+| **D-08 allowlist** | **CURRENT ALLOWLIST UNCHANGED:** E-01 INCLUDE; E-02 automatic/status-only with no Response Body; E-03/E-04/E-05/E-06 EXCLUDED. **APPROVED ONE-TIME C8-R2 EXCEPTION:** `GET /admin/identity-verification/users/:userId` for target IDs exactly `176`/`177`/`179`, authentication plus strict `requirePlatformAdmin()` only, exact response-field allowlist (`data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`), no query/body, SELECT-only, no DB writes, no `audit_logs` INSERT, existing owner-controlled session only with no session inspection, and expiry after the one-time preflight. | No expansion beyond this explicitly approved one-time exception. E-03/E-04/E-05/E-06 remain EXCLUDED and are not reclassified or repurposed. No other endpoint, user or permission is authorized. Targets `176`/`177`/`179` remain **UNVERIFIED**; Org `1001130` vs Org `25` remains **UNRESOLVED**; Org `35` is prohibited as a substitute. See decision record §3.3. |
 | **Option B** | **DEFERRED — DESIGN REFERENCE ONLY.** | Not an implementation path; source S-10 only. |
-| **A-13** | **DESIGN ONLY — FROZEN.** | Source S-11 only; no endpoint may be created from it. |
+| **A-13** | **DESIGN ONLY — FROZEN.** | Source S-11 only; no endpoint may be created from it. The approved C8-R2 endpoint is a separate one-time D-08 exception, not an A-13 implementation, and does not approve or thaw A-13. |
 | **F-002 owner decision (2026-11-14)** | Retain all 16 QA accounts **active/unchanged** pending authorization matrix; exposure documented. | W1-F-002 stays **OPEN** despite the decision. |
 | **D-16** | **PENDING final owner signature.** | No Live execution, no phase closure. |
 | **D-01** | Conditional approval in principle only; §5.5 **NOT PASSED**. | No immediate Live access. |
-| **D-09 / Backup / D-11** | **PENDING.** | Execution prerequisites unmet. |
+| **D-09 evidence policy** | **OWNER-APPROVED (2026-11-22).** Destination `docs/evidence/live-readonly-2026-11-19/`; retention 90 days from the formally recorded C8-R2 closure date; deletion after 90 days or immediately on owner instruction, whichever occurs first; access restricted to the approved D-10 decision/authorization chain only; approved C8-R2 minimum 11 fields plus HTTP status class, requestId and timestamp only; no raw API response dumps, unrelated PII, credentials, passwords, tokens, cookies, OTPs, authorization headers, request bodies, query strings, session data, permissions arrays, `user_role_scopes`, or unrelated business/financial data; UTC, requestId, status classification, target ID and traceability preserved; corrections recorded as new artifacts, never silent alteration. | Policy only — no directory or file created, no evidence captured, and no Live execution authorized. See decision record §3.4. |
+| **Backup / D-11** | **PENDING — unchanged.** | Independent execution prerequisites remain unmet; no Live execution authorized. |
 
 ---
 
@@ -167,11 +168,11 @@ These are **not product bugs**. They block execution but are closed only by owne
 | **CZ-G02** · Constitution §5.5 | §5.5 transition gate NOT PASSED | GOV | Governance / Test | S-14 §246–258; S-07 §33 | Document review | **BLOCKED** | Test-isolation and data-boundary conditions unmet | Satisfy §5.5 conditions | N/A — governance | Gate recorded PASS | Owner + constitution change process | Test constitution |
 | **CZ-G03** · D-16 | Final owner signature pending | GOV | Governance | S-06 §82–91; S-07 §34 | Document review | **PENDING** | Owner decision set D-01…D-15 not signed | Sign D-16 with D-04/D-09/Backup/D-11 outcomes | N/A — governance | Signed record exists | Owner only | Decision record |
 | **CZ-G04** · D-04 | Identity verification of actors NOT VERIFIED | GOV | Governance / Live | S-06 §69, §126–138; S-08; S-09 | Document review | **NOT VERIFIED** | Historical `TEST_SUPERADMIN` id `126` needs re-confirmation; `qa.acc@courtzon.test` User ID NOT VERIFIED; UAT Availability has no reference field; attestation ≠ VERIFIED | Owner-controlled verification under Option A only | N/A — governance | VERIFIED evidence under D-08 allowlist | Owner-controlled; **Option A already adopted** | D-04 reconciliation |
-| **CZ-G05** · D-09 | Evidence storage path pending | GOV | Governance / Evidence | S-06 §74; S-07 §8 | Document review | **PENDING** | Path not decided | Decide and record path | N/A — governance | Path recorded in gate record | Owner decision | Closure plan |
+| **CZ-G05** · D-09 | Evidence policy owner-approved; capture remains blocked | GOV | Governance / Evidence | S-06 §74; S-07 §8; decision record §3.4 | Document review | **CLOSED (DECISION) — POLICY ONLY** | Path and handling rules were undecided | Record the owner-approved path, 90-day retention, deletion, D-10-chain access, content and integrity rules | N/A — governance | Decision recorded; no folder/file created and no capture authorized | Evidence collection and Live execution remain independently blocked | Closure plan; decision record §3.4 |
 | **CZ-G06** · D-11 | D-11 prerequisite pending | GOV | Governance | S-07 §8; S-02 | Document review | **PENDING** | Prerequisite not satisfied | Satisfy and record | N/A — governance | Recorded satisfied | Owner decision | Closure plan |
 | **CZ-G07** · Backup | Backup prerequisite pending | GOV | Governance / DR | S-07 §8 | Document review | **PENDING** | Backup not confirmed | Confirm backup with evidence | N/A — governance | Backup evidence recorded | Owner/ops approval | Closure plan |
 | **CZ-G08** · D-01 | Conditional Live read-only approval; no immediate access | GOV | Governance / Live | S-06 §66 | Document review | **BLOCKED** | §5.5 NOT PASSED; identity not verified | Complete prerequisites | N/A — governance | Conditions met + D-16 signed | Owner decision | Decision record |
-| **CZ-G09** · D-08 / B-08 | Endpoint allowlist selection approved; no expansion | GOV | Governance / Evidence | S-06 §93–118; S-08 §192–212 | Document review | **CLOSED (DECISION)** | N/A — decision | KEEP ALLOWLIST UNCHANGED | N/A — governance | No expansion occurred; decision recorded | Reopen only with new evidence + explicit owner decision | S-08 |
+| **CZ-G09** · D-08 / B-08 | Endpoint allowlist selection approved; one-time C8-R2 exception approved | GOV | Governance / Evidence | S-06 §93–118 and §3.3; S-08 §192–212; this charter §3 | Document review | **CLOSED (DECISION) for E-01…E-06; C8-R2 SCOPE APPROVED — EXECUTION STILL BLOCKED** | N/A — decision | Keep E-01/E-02 allowlist unchanged; apply the explicit C8-R2 one-time exception only | N/A — governance | No expansion beyond the recorded owner exception; decision recorded | No further endpoint expansion without explicit owner decision; D-09 policy is OWNER-APPROVED under §3.4, but remaining independent execution prerequisites and explicit execution authorization are still open | S-08; decision record §3.3 and §3.4 |
 | **CZ-G10** · Option B / A-13 | Deferred design references | GOV | Governance / Design | S-10; S-11 | Document review | **DEFERRED / FROZEN** | N/A | Do not implement | N/A — governance | Remains reference-only | Owner decision | Design docs |
 
 ---
@@ -280,10 +281,10 @@ Honourable mention: **CZ-048/CZ-049** (D4 settlement accuracy and data-level iso
 | # | Blocker / decision | Current state | Effect |
 |---:|---|---|---|
 | 1 | **D-16 final owner signature** | PENDING | No phase closure, no Live execution |
-| 2 | **D-04 identity verification (Option A)** | NOT VERIFIED | Actor identity/attribution unproven; no new verification allowed beyond adopted Option A |
+| 2 | **D-04 identity verification (Option A)** | NOT VERIFIED | Actor identity/attribution unproven; the approved one-time C8-R2 endpoint scope is technical evidence only and does not verify D-04 or authorize Live use |
 | 3 | **§5.5 Transition Gate** | NOT PASSED | Blocks D-01 conditional Live read-only wave |
 | 4 | **W1 Gate** | NOT MET | 22 hard + 7 partial Live failures outstanding |
-| 5 | **D-09 evidence path** | PENDING | Evidence cannot be stored authoritatively |
+| 5 | **D-09 evidence policy** | **APPROVED — POLICY ONLY** | Destination, 90-day retention, deletion, access, content and integrity rules are OWNER-APPROVED (§3.4); no folder/file created and evidence capture/Live execution remain unauthorized pending remaining independent gates and explicit execution authorization |
 | 6 | **Backup prerequisite** | PENDING | No safe pre-execution restore point recorded |
 | 7 | **D-11 prerequisite** | PENDING | Gate unmet |
 | 8 | **F-002 QA accounts** | Owner decision: retain active/unchanged | W1-F-002 stays OPEN; exposure documented |
@@ -316,6 +317,8 @@ Honourable mention: **CZ-048/CZ-049** (D4 settlement accuracy and data-level iso
 | Date | Change | Authority |
 |---|---|---|
 | 2026-11-19 | Charter created; 72 canonical issues extracted and merged from 14 source documents; Option A, D-08, Option B, A-13 decisions recorded as binding | This document — documentation only |
-| — | No status, percentage, phase, governance decision, code, database, Docker, or Git state changed | None |
+| 2026-11-22 | One-time C8-R2 D-08 endpoint exception recorded in §3, §5 and §10; no execution authorized | Owner approval for governance-document edits only; OpenCode documentation update |
+| 2026-11-22 | Final D-09 evidence policy recorded in §3, §5 and §10; D-08 scope unchanged; D-04, target identities, organisational conflict, D-16, D-11, backup, W1 and §5.5 states unchanged; no evidence or execution authorized | Owner approval for governance-document edits only; OpenCode documentation update |
+| — | No status, percentage, phase, code, database, Docker, or Git state changed by these amendments | None |
 
 > **End of charter.** No launch-readiness claim is made. All gates remain at the states recorded in Section 1 and Section 10.

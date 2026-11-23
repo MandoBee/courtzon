@@ -106,6 +106,7 @@ Do not implement features in isolation. Every implementation must be production-
 - The **production (Live) database** is the MySQL service managed by Coolify (`courtzon-db`), database name `courtzon_v3`; destroying it or writing to it without explicit approval is NOT acceptable.
 - `docker compose down mysql` also destroys data — do NOT run it without approval.
 - The **local development database** is also named `courtzon_v3` (Docker MySQL container, host port 3307) — a separate instance from Live, same name only. Do not treat any local MySQL/XAMPP schema (including `courtzon_v2`) as the production database.
+- **Authorized UAT exception (owner policy):** The permanent `COURTZON LIVE UAT — OWNER AUTHORIZATION` policy below is explicit owner approval for database writes (create/update/delete of test records) required by approved UAT scenarios on the owner-designated Hostinger Live testing environment. It does not authorize destructive schema changes, migrations, seeds, backups, or writes to genuine customer data, real financial records, or unrelated operational data — those remain protected.
 
 ## Toast System
 
@@ -449,6 +450,9 @@ Checks: mobile routes inside AppLayout, BottomNav z-index, notification template
 - Name pattern: `*.spec.ts` (unit), `*.integration.spec.ts` (integration)
 - DB tests clean up after themselves using transactions or explicit deletes
 
+### Live UAT
+- Authorized Live UAT — including database writes and Paymob Sandbox financial testing — is governed by the permanent `COURTZON LIVE UAT — OWNER AUTHORIZATION` policy below. Generic GET-only / NO-DB-WRITES / NO-PAYMENT-TESTS restrictions do not apply to approved UAT scenarios; scenario-specific safeguards apply instead.
+
 ## Monitoring & Observability
 
 ### Metrics
@@ -674,6 +678,40 @@ A feature is **NOT COMPLETE** until it has passed all of the following:
 | Upcoming booking visibility | Manual UAT | Unit tests |
 | Upcoming match filtering | Manual UAT | Integration tests |
 | Profile editing gaps | Manual UAT | Code review |
+
+## ⚠️ PERMANENT: CourtZon Live UAT — Owner Authorization
+
+**Effective immediately.** This is the explicit owner policy for authorized CourtZon Live UAT. It takes precedence over any generic GET-only, NO-DB-WRITES, or NO-PAYMENT-TESTS restriction found in task prompts or generic testing guidance. Apply scenario-specific safeguards instead of blanket read-only restrictions.
+
+### COURTZON LIVE UAT — OWNER AUTHORIZATION
+
+1. All operational records used within the authorized CourtZon UAT scope are test data. Do not assume they are real customer/business records.
+
+2. OpenCode is authorized to perform database writes required by approved UAT scenarios, including creating, updating, and deleting test records when the scenario requires it.
+
+3. Financial testing is authorized:
+   - Cash payment flows.
+   - Paymob Sandbox payment flows.
+   - Sandbox success/failure scenarios.
+   - Authorized webhook, refund, and settlement testing.
+
+4. Paymob Sandbox and its designated test account are authorized for testing. Use official sandbox test credentials/cards only. Never expose secrets or use real payment credentials or live financial transactions.
+
+5. Execute tests on the owner-designated Hostinger Live testing environment. Do not create additional environments, databases, backups, or test infrastructure unless separately authorized.
+
+6. Database writes are permitted within the approved test scope. Preserve evidence of created/modified test records and test outcomes. Do not confuse test-data cleanup with schema changes.
+
+7. Database schema, migrations, and seeds remain protected: do not modify them unless a major issue requires it and the owner explicitly approves the change.
+
+8. Do not modify genuine customer data, real financial records, or unrelated operational data. If a record cannot be established as test data, stop that specific operation and report the uncertainty.
+
+9. Do not impose generic GET-only, NO-DB-WRITES, or NO-PAYMENT-TESTS restrictions on authorized UAT scenarios. Apply scenario-specific safeguards instead.
+
+10. Every test report must distinguish:
+    PASS / FAIL / BLOCKED / NOT RUN,
+    and identify any database writes and financial sandbox transactions performed.
+
+11. These permissions authorize testing operations, not arbitrary production changes, schema modifications, deployments, or unrelated financial operations.
 
 ## ⚠️ PERMANENT: Notification Strategy — Mandatory per Feature
 

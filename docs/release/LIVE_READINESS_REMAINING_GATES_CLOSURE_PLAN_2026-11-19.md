@@ -20,7 +20,7 @@
 
 ### 1.1 Current readiness state
 
-The project has a **conditional owner decision in principle** for a future Live read-only wave (D-01), and the **D-08 / B-08 six-endpoint selection is APPROVED** (2026-11-19). Neither fact authorizes execution. Every execution prerequisite remains open, and every governance gate remains at its recorded state.
+The project has a **conditional owner decision in principle** for a future Live read-only wave (D-01), the **D-08 / B-08 six-endpoint selection is APPROVED** (2026-11-19), the **separate one-time C8-R2 D-08 endpoint scope is APPROVED**, and the **final D-09 evidence policy is OWNER-APPROVED**. None of these facts authorizes evidence collection or execution. The remaining execution prerequisites and every governance gate stay at their recorded states.
 
 | Item | Current state (unchanged) | Governing source |
 |---|---|---|
@@ -33,8 +33,8 @@ The project has a **conditional owner decision in principle** for a future Live 
 | Constitution §5.5 Transition Gate | **NOT PASSED** | Revision §1 `:33`, §5 `:165–196`; Constitution §5.5 `:246–258`; W1 report §10 `:197` |
 | D-16 final owner decision | **PENDING** | Revision §3.1 `:82–91`; Checklist §8 `:221–224` |
 | D-04 identity verification | **NOT VERIFIED** | Revision §3 `:69`, §4 `:126–138`; Checklist §7 `:203–213`; Reconciliation §3/§4 `:84–110` |
-| D-08 endpoint selection / B-08 allowlist | **APPROVED** (selection only) | Revision §3.2 `:93–118`; Allowlist §4 `:192–212`, §9 `:292` |
-| D-09 evidence storage path | **PENDING** | Revision §3 `:74`; Checklist §4 `:140–157`, §8 `:230` |
+| D-08 endpoint scope / B-08 allowlist | **APPROVED** — E-01/E-02 selection plus separate one-time C8-R2 exception; endpoint scope only | Revision §3.2 and new §3.3; Allowlist §4 and new §4.3; Checklist §2.1.1 |
+| D-09 evidence policy | **OWNER-APPROVED — POLICY ONLY** — destination, 90-day retention from the formally recorded C8-R2 closure date, deletion, D-10-chain access, content limits and integrity rules fixed; filename convention remains unconfirmed | Decision record §3.4; Revision §3 D-09; Checklist §2.1.2, §4 and §8 B-10 |
 | Backup person | **PENDING** | Revision §3 `:75`; Checklist §5 `:161–167`, §8 `:231` |
 | D-11 execution window | **PENDING** | Revision §3 `:76`; Checklist §6.1 `:172–180`, §8 `:232` |
 | Option A+ Live deployment | **NOT AUTHORIZED** (D-12) | Revision §2 `:46`, §3 `:77`; Checklist §1 `:50` |
@@ -42,19 +42,48 @@ The project has a **conditional owner decision in principle** for a future Live 
 
 ### 1.2 Explicit non-authorization statement
 
-**Live execution is not authorized.** This plan neither grants nor implies authorization to access Hostinger Live, navigate the Live website, authenticate, call any endpoint, collect evidence, query a database, change an account/role/permission, run a test, deploy, or execute any scenario in the revision document §6. The owner's preference for eventual Hostinger Live UAT and the confirmed presence of the candidate QA accounts on Hostinger Live are **context and preference only — not authorization**.
+**Live execution is not authorized.** This plan neither grants nor implies authorization to access Hostinger Live, navigate the Live website, authenticate, call any endpoint — including the approved C8-R2 endpoint — collect evidence, query a database, change an account/role/permission, run a test, deploy, or execute any scenario in the revision document §6. The owner's preference for eventual Hostinger Live UAT and the confirmed presence of the candidate QA accounts on Hostinger Live are **context and preference only — not authorization**.
 
 The following remain true and are not changed by this plan:
 
 - D-01 is a **conditional** approval of a future wave, not immediate access (`revision §2 :41–56`, `§3 :66`).
-- Approval of the D-08 endpoint selection grants **no** execution authorization (`allowlist §4 :212`, `§9 :292`; `revision §3.2 :106–118`).
+- Approval of the D-08 endpoint selection, one-time C8-R2 endpoint scope and D-09 evidence policy grants **no** evidence-collection, directory/file-creation or execution authorization (`revision §3.2`–§3.4; `allowlist §4`, §4.3 and §4.4; `checklist §2.1.1`–§2.1.2).
 - Constitution §5.5 is **NOT PASSED**; W1 Gate Out is **NOT MET**; F-002 remains **OPEN** by explicit owner decision (`progress §33.7.6 :4894–4913`).
 - D-05 remains in force: if human authentication or OTP is required, **OpenCode stops and requests the owner's intervention**; credentials, cookies, tokens, OTPs and secrets are never discovered, extracted, stored or bypassed.
 - Historical credentials must never be reproduced, exposed, or handled. The fact that OpenCode historically created most QA accounts is historical context only and proves no current account state.
 
 ### 1.3 Documented drift observed (not changed in this task)
 
-Several existing documents record the "expected HEAD" as `f1fc4d60518b63e68834de42071982427913575c` (e.g. revision `:16`; checklist `:14`; allowlist `:15`). The owner identifies the latest known commit as `4b8c29a3`. This plan does **not** edit those documents and does **not** run Git commands. Whether a separate documentation-synchronisation task is needed is an **OWNER DECISION REQUIRED** item in §5.
+Several existing documents record the "expected HEAD" as `f1fc4d60518b63e68834de42071982427913575c` (e.g. revision `:16`; checklist `:14`; allowlist `:15`). The owner identifies the latest known commit as `4b8c29a3`. The original plan did **not** edit those HEAD values and did **not** run Git commands; the later governance amendments edited only C8-R2 and D-09 wording in the six specified documents and still run no Git commands. Whether a separate documentation-synchronisation task is needed is an **OWNER DECISION REQUIRED** item in §5.
+
+### 1.4 Approved one-time C8-R2 endpoint scope — recorded, not executable
+
+The owner approved a one-time C8-R2 exception to the D-08 allowlist. It is recorded in decision record §3.3, allowlist §4.3 and checklist §2.1.1. The exact approved scope is:
+
+| Item | Approved record |
+|---|---|
+| Endpoint | `GET /admin/identity-verification/users/:userId` only. |
+| Targets | Exactly `176`, `177`, `179`; no other user ID. All remain **UNVERIFIED**. |
+| Authorization | Authentication plus strict `requirePlatformAdmin()` only; no other guard/permission form and no permission change. |
+| Request shape | One canonical positive integer path segment; no query parameters or request body. |
+| Response fields | `data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp` only. |
+| Read-only boundary | SELECT-only; no DB write, account/role/permission mutation, `audit_logs` INSERT, `recordAudit` call, EventBus event, notification, or schema/migration/seed/permission change. Existing owner-controlled authorized session only; no credential/OTP/token handling and no session creation, refresh, or inspection. |
+| Expiry | One successful GET per allowlisted target in a single preflight; expires at preflight completion or immediate owner stop/withdrawal. |
+| Separate scope | Not an E-03/E-04/E-05/E-06 reclassification, not A-13, and not a D-04 verification by itself. Org `1001130` vs Org `25` remains **UNRESOLVED**; Org `35` must not be substituted. |
+| Still blocked | D-09 policy is **OWNER-APPROVED**, but no evidence folder/file and no Live call; D-16, D-11, backup, W1 and §5.5 unchanged. |
+
+### 1.5 Final D-09 evidence policy — OWNER-APPROVED, NOT EXECUTION AUTHORIZATION
+
+| Item | Owner-approved record |
+|---|---|
+| Status | **OWNER-APPROVED — POLICY ONLY.** This fixes evidence rules; it does not authorize evidence capture or Live execution. |
+| Destination | `docs/evidence/live-readonly-2026-11-19/`. **Not created by this governance task.** |
+| Retention | **90 days from the formally recorded C8-R2 closure date.** The start is not invented, assumed, or backdated. |
+| Deletion | Delete after the 90-day retention period, or immediately upon the owner's explicit deletion instruction, whichever occurs first. |
+| Access | Restricted to the approved D-10 decision/authorization chain only. |
+| Evidence contents | Only the approved C8-R2 minimum 11 fields (`data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`), HTTP status class, requestId and timestamp. No raw API response dumps, unrelated PII, credentials, passwords, tokens, cookies, OTPs, authorization headers, request bodies, query strings, session data, permissions arrays, `user_role_scopes`, or unrelated business/financial data. |
+| Integrity | Preserve UTC timestamps, requestId, status classification, target ID and traceability. Any correction must be recorded as a new artifact; captured evidence is never silently altered. |
+| Execution boundary | No directory or file was created, no evidence was captured, and no Live or C8-R2 endpoint call is authorized by this policy. |
 
 ---
 
@@ -62,21 +91,22 @@ Several existing documents record the "expected HEAD" as `f1fc4d60518b63e68834de
 
 Status vocabulary used below: **PENDING** (owner decision/confirmation required), **NOT VERIFIED** (no current evidence), **NOT MET / NOT PASSED** (gate not achieved), **APPROVED** (decision recorded; not execution authorization), **SOURCE NOT FOUND** (no governing repository section located).
 
-### A. D-09 — evidence storage path and handling rules
+### A. D-09 — OWNER-APPROVED evidence policy (including C8-R2)
 
 | Field | Detail |
 |---|---|
-| **Current status** | **PENDING** — evidence method approved in principle; exact path not confirmed; no evidence folder or evidence file created. |
-| **Governing document and section** | Revision §3 D-09 `:74` and §5.1 `:189`; Checklist §4 `:140–157` and §8 B-10 `:230`; Allowlist §2.1 `:46`, §4 `:198–201`; W1 report Appendix B `:225–229`. |
-| **Missing evidence / decision** | Owner confirmation or replacement of the recommended repository-relative path `docs/evidence/live-readonly-2026-11-19/`; final access restriction; retention period; confirmation of file-naming and UTC timestamp rules; confirmation that redaction rules apply to every artifact. No such folder currently exists locally (local glob check found no `docs/evidence/` directory). |
-| **Exact action needed** | Owner issues a written decision fixing: (1) the exact evidence directory; (2) the naming convention `<scenario-id>__<actor-short-label>__<UTC-timestamp>__<artifact-type>.<ext>` (short actor labels only, never emails or real names); (3) ISO-8601 UTC timestamps; (4) permitted capture methods — screenshots, accessibility snapshots, HTTP status classification, request IDs only; (5) redaction of personal data, credentials, cookies, tokens and secrets before storage; (6) access scope limited to the authorization/decision chain; (7) retention period. **No folder or file may be created in this planning task.** |
-| **Who performs** | **Project owner** — decides and records. **OpenCode** — may prepare a separate, later documentation update recording the decision, only in a separately authorized task. **Designated backup person** — not involved until nominated. |
-| **Owner approval required?** | **YES** — path and handling rules cannot be assumed. |
-| **Live access?** | **NO** for this closure action. Any later evidence collection would require the final execution authorization (§3 step 7). |
-| **Credentials / OTP / API / DB / writes?** | **NO** for closure. The D-09 redaction rule prohibits capturing credentials, cookies, tokens or secrets in evidence. E-02 response body is never retained. |
-| **Acceptance criteria** | A recorded owner decision states the exact path and all seven rules above; the decision is cross-referenced from the final gate record; no evidence artifact exists before final authorization. |
-| **Stop conditions** | Stop if a proposed path would store unredacted real personal data or secrets; if E-02 response body retention is proposed; if capture extends beyond D-09 methods; if any folder/file is created before authorization; if credentials or OTP become necessary to define the path. |
-| **Dependencies / blocking gates** | Independent of D-04, W1 and §5.5 as a documentation decision, but it **does not pass** any of them. Blocks any later evidence collection and the final readiness checklist (§6). |
+| **Current status** | **OWNER-APPROVED — POLICY ONLY.** Destination, retention, deletion, access, evidence contents and integrity rules are fixed in §1.5 and decision record §3.4. No evidence folder or evidence file was created, and no evidence was captured. Evidence collection remains blocked by the remaining independent gates and explicit execution authorization. |
+| **Governing document and section** | Decision record §3.4 and §3 D-09; Revision §3 D-09, §3.3; Checklist §2.1.2, §4 and §8 B-10; Allowlist §2.1, §4.3 and §4.4; D-04 §1.2–§1.3; W1 report Appendix B `:225–229`. |
+| **Approved decision** | Destination `docs/evidence/live-readonly-2026-11-19/`; retention **90 days from the formally recorded C8-R2 closure date**; deletion after 90 days or immediately on the owner's explicit instruction, whichever occurs first; D-10-chain-only access; only the approved C8-R2 minimum 11 fields plus HTTP status class, requestId and timestamp; no raw dumps, unrelated PII, credentials, passwords, tokens, cookies, OTPs, authorization headers, request bodies, query strings, session data, permissions arrays, `user_role_scopes`, or unrelated business/financial data; UTC timestamps, requestId, status classification, target ID and traceability preserved; corrections only as new artifacts. |
+| **Still unconfirmed** | The artifact filename convention and exact filename timestamp format remain **PENDING**; neither was fixed by the final D-09 policy. UTC preservation, however, is approved. |
+| **Exact action needed** | No additional owner decision is required for the approved D-09 policy itself. A later, separately authorized evidence task may fix the filename convention before capture; it must not create a folder/file or collect evidence on the basis of this plan. |
+| **Who performs** | **Project owner** — decision already recorded. **OpenCode** — records policy only in this authorized governance edit. **Designated backup person** — not involved until nominated. |
+| **Owner approval required?** | **NO for the approved policy**; **YES only for the still-pending filename/format convention**. |
+| **Live access?** | **NO** for this closure action. Any later evidence collection requires the final execution authorization (§3 step 7). |
+| **Credentials / OTP / API / DB / writes?** | **NO** for closure. The approved policy prohibits capturing credentials, cookies, tokens or secrets in evidence. E-02 response body is never retained. |
+| **Acceptance criteria** | Approved policy is cross-referenced from the final gate record; no evidence artifact exists before final authorization; filename convention is separately fixed if required. |
+| **Stop conditions** | Stop if a proposed path would store prohibited data; if E-02 response body retention is proposed; if capture extends beyond approved contents; if C8-R2 evidence is captured before all remaining gates and explicit execution authorization; if any folder/file is created before authorization; if credentials or OTP become necessary. |
+| **Dependencies / blocking gates** | Independent of D-04, W1 and §5.5 as a documentation decision, but it **does not pass** any of them. It no longer blocks by itself, but evidence collection still requires all remaining gates and explicit execution authorization. |
 
 ### B. Backup person — nomination, availability, responsibility boundaries
 
@@ -164,13 +194,13 @@ Status vocabulary used below: **PENDING** (owner decision/confirmation required)
 |---|---|
 | **Current status** | **NOT VERIFIED** for both candidates; **no current account attribute verified**. |
 | **Governing document and section** | Revision §3 D-04 `:69`, D-05 `:70`, §4 `:122–138`; Checklist §7 `:203–213`, §8 B-06/B-07 `:226–227`; Reconciliation §3 `:84–95`, §4 `:99–110`, §6 `:137–151`, §8 `:165–171`; Preparation §4 `:103–114`, §5 `:118–135`, §7 `:151–162`; Method §1 `:18–38`, §3 `:110–123`, §4 `:127–140`, §5 `:144–156`. |
-| **Missing evidence / decision** | All six attributes for user 126 and `qa.acc@courtzon.test`: current availability/active status, active role names, role expiry, Global/Platform scope, effective `platform.admin`, and actor identity — all **NOT VERIFIED**. Additional gaps from Reconciliation §6: **M1** user ID for `qa.acc@courtzon.test`; **M2** email-to-`QA Accountant` mapping; **M3** current `account_status`; **M4** current active roles; **M5** `expires_at`/`is_active`; **M6** current Global/Platform scope; **M7** current effective `platform.admin` (no endpoint returns a boolean); **M8** current availability; **M9** owner attestation values. **Owner Attestation approach is the approved method; neither candidate is verified.** |
-| **Exact action needed** | **Path (a), currently approved:** owner supplies, from the owner's own authorized access, the five minimum **non-secret** statements per actor listed in Preparation §5 `:120–128` — identity (including the missing user ID), current active role names, expiry state, Global/Platform scope (and `platform.admin` state for the negative actor), current availability. OpenCode records each as an **owner-supplied attestation** and marks **only** the explicitly covered attributes as verified; all others remain **NOT VERIFIED**. **Path (b), alternative:** owner approves a **separate D-08 amendment** authorizing specific additional read-only endpoints/UI with explicit evidence rules, before any UI inspection. No excluded endpoint may be repurposed. **Any Live verification step requires its own separate authorization.** |
-| **Who performs** | **Project owner** — supplies attestations, controls identity and all authentication, decides method (a) or (b). **OpenCode** — records attested statements and prepares documentation only; no independent verification, no Live access. **Designated backup person** — no identity authority unless owner decides. |
-| **Owner approval required?** | **YES** — method choice, attestation values, and any future Live verification step. |
+| **Missing evidence / decision** | All six attributes for user 126 and `qa.acc@courtzon.test`: current availability/active status, active role names, role expiry, Global/Platform scope, effective `platform.admin`, and actor identity — all **NOT VERIFIED**. Additional gaps from Reconciliation §6: **M1** user ID for `qa.acc@courtzon.test`; **M2** email-to-`QA Accountant` mapping; **M3** current `account_status`; **M4** current active roles; **M5** `expires_at`/`is_active`; **M6** current Global/Platform scope; **M7** current effective `platform.admin` (no endpoint returns a boolean); **M8** current availability; **M9** owner-supplied statements. **D-04 route is CLOSED under Charter §3** `:74` — Option A: extract and merge existing documented evidence only. No new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection as a substitute for independent evidence. Neither candidate is verified. Owner-supplied statements already present in existing records may be recorded only as **OWNER ATTESTED — NOT VERIFIED**; **VERIFIED requires independently corroborating evidence**. |
+| **Exact action needed** | **Closed route (Charter §3 Option A):** extract, reconcile and merge existing documented evidence only. Owner-supplied statements, if already present in existing records, may be recorded only as **OWNER ATTESTED — NOT VERIFIED**; they do not promote any attribute and are not independent evidence. **VERIFIED requires independently corroborating evidence**, which is not currently available for any D-04 attribute. No new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection. No excluded endpoint may be repurposed. **Any Live verification step requires its own separate authorization.** |
+| **Who performs** | **Project owner** — controls identity and all authentication; no new method-selection decision is required because the route is closed under Charter §3. **OpenCode** — extracts, reconciles and merges existing documented evidence and prepares documentation only; no independent verification, no Live access. **Designated backup person** — no identity authority unless owner decides. |
+| **Owner approval required?** | **NO** — method choice is closed under Charter §3 and no new attestation is collected. **YES** — only for any future Live verification step, which requires its own separate authorization. |
 | **Live access?** | **NO** for attestation itself. A future Live verification would be separately authorized; the mere preference for Hostinger Live UAT is not authorization. |
 | **Credentials / OTP / API / DB / writes?** | **NO** credentials, OTPs, cookies, tokens or secrets may be sent to, inspected by, or stored by OpenCode. **NO** API use of E-03/E-04/E-05/E-06 as workarounds; **NO** direct DB/SQL, migration, seed, backup, developer-tools extraction, hidden APIs, account/role/permission change, password reset or status change. Owner enters credentials/OTP personally if ever required; **OpenCode stops and asks (D-05)**. |
-| **Acceptance criteria** | Owner-supplied non-secret values recorded for each in-scope attribute; `qa.acc@courtzon.test` mapped to a user ID or explicitly left NOT VERIFIED; only attested attributes marked VERIFIED; D-04 marked verified **only** if sufficient evidence exists, otherwise remains NOT VERIFIED; no excluded endpoint or DB used; no credential handled. |
+| **Acceptance criteria** | Existing documented evidence extracted, reconciled and merged; owner-supplied statements, if already present in existing records, recorded only as **OWNER ATTESTED — NOT VERIFIED**; no attribute labeled VERIFIED without independently corroborating evidence; `qa.acc@courtzon.test` mapped to a user ID only where existing documented evidence supports it, otherwise left **NOT VERIFIED**; no identity fact inferred; no excluded endpoint or DB used; no credential handled. |
 | **Stop conditions** | Stop immediately if authentication or OTP is required; if any credential/secret is offered; if a historical record is promoted to current proof; if E-03…E-06, DB/SQL, devtools or an unapproved endpoint is proposed; if an account/role/permission is created or changed to "fix" a gap; if the positive filtering actor is manufactured; if the backend guard `requireRole(['super_admin','super-admin'])` would need weakening (`rbac.routes.ts:66`). |
 | **Dependencies / blocking gates** | Blocks §5.5 item 3 (target test accounts) and therefore the §5.5 gate; contributes to UR-03/UR-07 unblock but does **not** by itself unblock them — the missing dashboard-capable partial-permission actor remains **BLOCKED for Live** (Revision §4.1 `:155–161`; Allowlist §6 `:242`). Does **not** pass W1, D-09, backup, D-11 or D-16. |
 
@@ -183,15 +213,15 @@ The order below is derived from the governing documents. No step is automatic. E
 | Step | Action | Governing basis | Why it must precede the next step |
 |---|---|---|---|
 | **0** | **Remain in local planning only.** No Live access, no execution, no gate promotion. | Revision §7 `:218–233`; Checklist §10 `:264–268`; Allowlist §9 `:304`. | All later steps are conditional on readiness that does not yet exist. |
-| **1** | **D-04 owner-controlled verification** (§G): owner chooses attestation or a separate D-08 amendment and supplies/records the non-secret values. Optional path (b) requires a new D-08 decision before any UI inspection. | Revision D-04 `:69`, D-05 `:70`; Preparation §4–§5; Method §5 `:144–156`; Reconciliation §8. | §5.5 item 3 (freeze target test accounts) cannot be satisfied while both actors are NOT VERIFIED. |
+| **1** | **D-04 evidence reconciliation under the closed Option A route** (§G): extract, reconcile and merge existing documented evidence only. No method selection, no new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection; owner-supplied statements already in existing records are recorded only as **OWNER ATTESTED — NOT VERIFIED**, and **VERIFIED requires independently corroborating evidence**. | Charter §3 `:74`; Revision D-04 `:69`, D-05 `:70`; Preparation §4–§5; Method §5; Reconciliation §8. | §5.5 item 3 (freeze target test accounts) cannot be satisfied while both actors are NOT VERIFIED. |
 | **2** | **W1 closure** (§F): triage the eight S2 findings, restate F‑002, complete/accept role matrix and RT‑1…RT‑6, perform a second read-only pass only if separately authorized, then obtain explicit written W1 approval. | W1 report §10 `:181–205`; Progress §33.5; Constitution §5.5 item 1 `:250`. | Satisfies §5.5 item 1. D-01 approval of a *future wave* does not substitute for W1 approval. |
 | **3** | **Assemble the §5.5 package** (§E): carry recorded items 2, 4, 5, 6 into one record; add item 3 from step 1 and item 1 from step 2; fix the target account names; record `N/A` side effects. | Constitution §5.5 `:246–258`; Revision §5 `:169–177`. | Item 7 (gate approval record) cannot truthfully be signed until items 1–6 are evidenced. |
-| **4** | **Close the independent execution prerequisites, in parallel with steps 1–3 where possible:** D-09 path (§A), backup person nomination and availability (§B), D-11 UTC window and adopted stop conditions (§C). | Revision §5.1 `:189–194`; Checklist §4/§5/§6; Allowlist §2.3 `:76`. | These are required before any execution but **do not** pass §5.5 or W1. Backup availability depends on the D-11 window; D-11 coverage depends on the backup being named. |
+| **4** | **Close the remaining independent execution prerequisites, in parallel with steps 1–3 where possible:** D-09 filename/format convention if required (core policy is already approved, §A), backup person nomination and availability (§B), D-11 UTC window and adopted stop conditions (§C). | Revision §5.1 `:189–194`; Checklist §4/§5/§6; Allowlist §2.3 `:76`. | These are required before any execution but **do not** pass §5.5 or W1. Backup availability depends on the D-11 window; D-11 coverage depends on the backup being named. |
 | **5** | **D-16 final owner signature** (§D): Decision ID, effective UTC time, signature/initials, final confirmation, plus §5.5 gate approval record (who/when/scope). Owner alone marks §5.5 PASSED if the evidence supports it. | Revision §3.1 `:82–91`, §5 item 7 `:177`; Constitution §5.5 `:256`, §12 `:495–499`. | Should follow steps 1–4 so the final confirmation is accurate. D-16 alone still does not authorize execution. |
 | **6** | **Explicit owner authorization to execute the first Live read-only wave**, stating scope, window, actors, evidence path and boundaries. | Revision §2 `:41–56`, §3.2 `:106–118`; Allowlist §4 `:212`, §9 `:292`; Constitution §3 `:59–60`. | D-01 conditional approval and D-08 endpoint approval are **not** execution authorization. A new, explicit decision is required. |
 | **7** | **Only then:** execute the first read-only wave strictly within §4 boundaries, applying D-05 stop-and-ask and all stop conditions. | Checklist §6.2 `:182–199`; Constitution §3 `:65–80`; Revision §6 `:204–214`. | No earlier step permits endpoint execution or scenario execution. |
 
-**Explicit non-assumptions:** D-09 path confirmation, backup nomination, D-11 window and D-16 signature do **not** automatically pass §5.5 or W1. §5.5 item 1 requires owner approval of W1 output; item 3 requires D-04; item 7 requires a recorded gate approval. W1 Gate requires its own nine-criterion assessment, including the still-open S2 findings and NOT RUN role matrix / Realtime dimension. D-08 endpoint approval passes none of these gates.
+**Explicit non-assumptions:** D-09 policy approval, backup nomination, D-11 window and D-16 signature do **not** automatically pass §5.5 or W1. §5.5 item 1 requires owner approval of W1 output; item 3 requires D-04; item 7 requires a recorded gate approval. W1 Gate requires its own nine-criterion assessment, including the still-open S2 findings and NOT RUN role matrix / Realtime dimension. D-08 endpoint approval and D-09 policy approval pass none of these gates.
 
 ---
 
@@ -220,18 +250,18 @@ These are the exact approved boundaries to be restated in any future execution a
 
 ## 5. Owner decision register
 
-No answer, name, timestamp, signature or approval is invented below. Every item is open.
+No answer, name, timestamp, signature or approval is invented below. Every item remains open except OD-08 (`RESOLVED`) and OD-01 (`CLOSED — OPTION A CONFIRMED under Charter §3`).
 
 | # | Decision required | Current state | Source |
 |---|---|---|---|
-| OD-01 | Choose the D-04 method: owner attestation (approved approach) **or** a separate D-08 amendment authorizing additional read-only endpoints/UI. | **OWNER DECISION REQUIRED** | Method §5 `:149–151`; Reconciliation §8 `:167–168` |
-| OD-02 | Supply the five non-secret attestations per actor (identity incl. `qa.acc@courtzon.test` user ID, active roles, expiry, scope/`platform.admin`, availability). | **OWNER DECISION REQUIRED** | Preparation §5 `:120–128`, §7 OA-1…OA-6 `:155–160` |
+| OD-01 | D-04 route selection. | **CLOSED — OPTION A CONFIRMED under Charter §3** `:74`: extract and merge existing documented evidence only; no new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection. No further method-selection decision is required. | Charter §3 `:74`; Decision record §3 D-04 `:69` |
+| OD-02 | Supply any non-secret owner-supplied statements **already present in existing records** for the two actors (identity incl. `qa.acc@courtzon.test` user ID, active roles, expiry, scope/`platform.admin`, availability), to be recorded only as **OWNER ATTESTED — NOT VERIFIED**. No new attestation collection is authorized as a substitute for independently corroborating evidence. | **OWNER DECISION REQUIRED — recording only; no D-04 promotion** | Charter §3 `:74`; Closure Plan §2.G `:197–203`; Preparation §5 `:120–128`, §7 OA-1…OA-6 `:155–160` |
 | OD-03 | Decide whether any future Live D-04 verification step occurs and in which separately authorized context. | **OWNER DECISION REQUIRED** | Preparation §7 OA-7 `:161`; Method §5 `:155–156` |
 | OD-04 | Give explicit **written approval of the W1 output** (who / when / scope). D-01 is not a substitute. | **OWNER DECISION REQUIRED** | W1 report §10 `:197–200`; Revision §5 item 1 `:171` |
 | OD-05 | Record disposition (closed or ACCEPTED_RISK) for each of the eight S2 findings; explicitly restate F‑002 status (currently retained/open). | **OWNER DECISION REQUIRED** | W1 report §10 `:193, 203`; Progress §33.7.6 `:4894–4913` |
 | OD-06 | Decide whether a second read-only pass / role-matrix / RT‑1…RT‑6 work is required and separately authorize it. | **OWNER DECISION REQUIRED** | W1 report §10 `:202–205`; Constitution §5.3 `:224–230` |
 | OD-07 | Confirm freeze of target test accounts after D-04, and decide how the missing dashboard-capable partial-permission actor is handled (not manufactured). | **OWNER DECISION REQUIRED** | Revision §5 item 3 `:173`, §4.1 `:159`; Method §4 `:146` |
-| OD-08 | Fix the D-09 exact evidence path and handling rules; confirm or replace the recommended `docs/evidence/live-readonly-2026-11-19/`. | **OWNER DECISION REQUIRED** | Checklist §4 `:144–157`; Revision §3 `:74` |
+| OD-08 | Fix the D-09 exact evidence path and handling rules; confirm or replace the recommended `docs/evidence/live-readonly-2026-11-19/`. | **RESOLVED — owner approved §1.5 / §3.4**: exact destination, 90-day retention from the formally recorded C8-R2 closure date, deletion, D-10-chain access, content limits and integrity rules. Filename convention remains separately pending. | Decision record §3.4; Checklist §2.1.2; Allowlist §4.4 |
 | OD-09 | Nominate the backup person, confirm availability and define responsibility boundaries. | **OWNER DECISION REQUIRED** | Checklist §5 `:166`; Revision §3 `:75` |
 | OD-10 | Set the D-11 UTC start/end, confirm owner availability, adopt or amend the twelve stop conditions and confirm the escalation channel. | **OWNER DECISION REQUIRED** | Checklist §6.1 `:176–177`, §6.2 `:182–199`; Constitution §3 `:75–80` |
 | OD-11 | Supply all four D-16 fields (Decision ID, effective UTC time, signature/initials, final confirmation). | **OWNER DECISION REQUIRED** | Revision §3.1 `:84–91`; Checklist §8 B-01…B-04 |
@@ -264,14 +294,14 @@ No answer, name, timestamp, signature or approval is invented below. Every item 
 
 | | Check | Item | Acceptance evidence required | Current basis |
 |---|---|---|---|---|
-| [ ] | P-01 | D-04 owner-controlled verification recorded for both actors | Owner-supplied non-secret statements; only covered attributes marked VERIFIED; no excluded endpoint/DB used | D-04 **NOT VERIFIED** — Reconciliation §3/§4 |
+| [ ] | P-01 | D-04 existing documented evidence reconciled for both actors under closed Option A | Existing documented evidence extracted/reconciled/merged; owner-supplied statements, if already in existing records, recorded only as **OWNER ATTESTED — NOT VERIFIED**; no attribute marked VERIFIED without independently corroborating evidence; no excluded endpoint/DB used | D-04 **NOT VERIFIED** — Reconciliation §3/§4 |
 | [ ] | P-02 | Target test accounts frozen after D-04 | Owner decision naming both actors; availability confirmed | §5.5 item 3 **OWNER DECISION REQUIRED** |
 | [ ] | P-03 | W1 output explicitly approved in writing (who/when/scope) | Owner-written approval entry | Absent — W1 report §10 `:197–200` |
 | [ ] | P-04 | Eight S2 findings disposed; F‑002 status restated | Owner disposition per finding | 8 S2 **open**; F‑002 open — W1 report §10 `:193` |
 | [ ] | P-05 | Role matrix and Realtime RT‑1…RT‑6 evidenced or formally accepted | Owner decision / evidence index | **NOT RUN** — W1 report §10 `:188–189` |
 | [ ] | P-06 | §5.5 items 2, 4, 5, 6 carried into the gate package | Written package with empty write-scenario list, Platform/Global scope, D-08 boundaries and `N/A` side effects | Recorded in Revision §5 items 2, 4, 5, 6 |
 | [ ] | P-07 | §5.5 item 7 gate approval record (who/when/scope) | Signed gate approval entry | Absent — Revision §5 item 7 `:177` |
-| [ ] | P-08 | D-09 evidence path and rules fixed | Owner decision with path, naming, UTC, capture, redaction, access, retention | **PENDING** — Checklist §4 |
+| [ ] | P-08 | D-09 evidence destination and rules fixed, including C8-R2 | Owner decision with destination, naming, UTC, capture, redaction, access, retention, deletion and C8-R2 handling | **POLICY APPROVED; FORMAT STILL PENDING** — destination, 90-day retention from the formally recorded C8-R2 closure date, deletion, D-10-chain access, content limits and integrity rules approved in §1.5; filename convention not fixed; no folder/file created and capture remains unauthorized |
 | [ ] | P-09 | Backup person nominated, available, boundaries defined | Named person + availability + written boundaries | **PENDING** — Checklist §5 |
 | [ ] | P-10 | D-11 UTC window and stop conditions fixed | UTC start/end, owner availability, adopted stop conditions, escalation channel | **PENDING** — Checklist §6 |
 | [ ] | P-11 | D-16 fully signed | Decision ID + effective UTC time + signature/initials + final confirmation | **PENDING** — Revision §3.1 |
@@ -293,10 +323,11 @@ No answer, name, timestamp, signature or approval is invented below. Every item 
 | [ ] | X-10 | All stop conditions active; halt and report on any trigger |
 | [ ] | X-11 | Client-side denial not claimed as backend authorization evidence |
 | [ ] | X-12 | Filtering limitation explicitly recorded as BLOCKED for Live; no actor or guard manufactured |
+| [ ] | X-13 | If a C8-R2 preflight is ever separately authorized: exact endpoint, targets `176`/`177`/`179`, strict `requirePlatformAdmin()`, minimal response fields, SELECT-only path, one-time expiry, D-09 evidence rules and all execution gates confirmed before any call |
 
 ### 6.4 Submission rule
 
-A request for Live read-only execution authorization may be submitted **only** when G-01…G-09, P-01…P-12 and X-01…X-12 have been verified with current evidence in a later task, and the owner has issued OD-13. Any unchecked item blocks submission. This document itself is **not** such a request.
+A request for Live read-only execution authorization may be submitted **only** when G-01…G-09, P-01…P-12 and X-01…X-13 have been verified with current evidence in a later task, and the owner has issued OD-13. Any unchecked item blocks submission. This document itself is **not** such a request.
 
 ---
 
@@ -304,12 +335,12 @@ A request for Live read-only execution authorization may be submitted **only** w
 
 | Source | Use in this plan |
 |---|---|
-| `docs/release/OWNER_DECISION_RECORD_LIVE_READINESS_REVISION_2026-11-19.md` | D-01…D-16, D-08 §3.2, §4 actor matrix, §5 §5.5 checklist, §7 prohibitions, §9 preservation |
-| `docs/release/LIVE_READ_ONLY_EXECUTION_READINESS_CHECKLIST_DRAFT_2026-11-19.md` | §4 D-09 evidence rules, §5 backup, §6 D-11 window/stop conditions, §7 D-04, §8 blockers B-01…B-16 |
-| `docs/release/LIVE_READONLY_GET_ENDPOINT_ALLOWLIST_PROPOSAL_2026-11-19.md` | §2.3 states, §4 approved allowlist, §7 O-1…O-10, §9 final decision and limitations |
+| `docs/release/OWNER_DECISION_RECORD_LIVE_READINESS_REVISION_2026-11-19.md` | D-01…D-16, D-08 §3.2, C8-R2 §3.3, D-09 §3.4, §4 actor matrix, §5 §5.5 checklist, §7 prohibitions, §9 preservation |
+| `docs/release/LIVE_READ_ONLY_EXECUTION_READINESS_CHECKLIST_DRAFT_2026-11-19.md` | §2.1.1 C8-R2 scope, §2.1.2 D-09 policy, §4 evidence rules, §5 backup, §6 D-11 window/stop conditions, §7 D-04, §8 blockers B-01…B-16 |
+| `docs/release/LIVE_READONLY_GET_ENDPOINT_ALLOWLIST_PROPOSAL_2026-11-19.md` | §2.3 states, §4 approved allowlist, §4.3 C8-R2 addition, §4.4 D-09 policy, §7 O-1…O-12, §9 final decision and limitations |
 | `docs/release/D04_ACCOUNT_EVIDENCE_RECONCILIATION_2026-11-19.md` | §3/§4 six-attribute matrices, §6 missing evidence M1…M9, §8 next owner-controlled step, §9 states |
 | `docs/release/D04_IDENTITY_VERIFICATION_PREPARATION_2026-11-19.md` | §4 owner-controlled procedure, §5 five non-secret confirmations, §7 OA-1…OA-8 |
-| `docs/release/D04_OWNER_CONTROLLED_VERIFICATION_METHOD_2026-11-19.md` | §1.1 allowlist, §3 verification coverage matrix, §4 gaps, §5 owner workflow, §6.2 states |
+| `docs/release/D04_OWNER_CONTROLLED_VERIFICATION_METHOD_2026-11-19.md` | §1.1 allowlist, §1.2 C8-R2 exception, §1.3 D-09 policy, §3 verification coverage matrix, §4 gaps, §5 owner workflow, §6.2 states |
 | `docs/release/COURTZON_TEST_CONSTITUTION.md` | §3 `:54–80` stop conditions; §5.2 `:201–222`; §5.3 `:224–230`; §5.5 `:246–258`; §12 `:485–516` |
 | `docs/release/W1_READONLY_DISCOVERY_REPORT_2026-11-14.md` | §10 `:181–205` exit gate and recommended actions; Appendix B `:225–229` |
 | `docs/release/COURTZON_RELEASE_PROGRESS.md` | §33.5 `:4797–4802`; §33.6 `:4804–4812`; §33.7.6 `:4894–4913`; §38.2 `:5200–5210` |
@@ -319,6 +350,8 @@ A request for Live read-only execution authorization may be submitted **only** w
 
 ## 8. Preparation confirmation
 
-This task performed local documentation and source inspection only. No Hostinger Live access, website navigation, login, authentication, credential/OTP/cookie/token handling, API call, database access or SQL, account/role/permission change, test, simulation, Playwright execution, source-code change, existing-document change, `opencode.json` change, backup creation, Docker command, Git command, staging, commit, push or deployment occurred. Exactly **one** new Markdown document was created at the path in the header; no existing file was modified, deleted, renamed or moved. No governance state was promoted. No owner decision, name, timestamp, signature, approval or account fact was invented.
+The original preparation task performed local documentation and source inspection only. No Hostinger Live access, website navigation, login, authentication, credential/OTP/cookie/token handling, API call, database access or SQL, account/role/permission change, test, simulation, Playwright execution, source-code change, existing-document change, `opencode.json` change, backup creation, Docker command, Git command, staging, commit, push or deployment occurred. Exactly **one** new Markdown document was created at the path in the header; no existing file was modified, deleted, renamed or moved. No governance state was promoted. No owner decision, name, timestamp, signature, approval or account fact was invented.
+
+The later governance amendments recorded the owner-approved C8-R2 endpoint scope and the final D-09 evidence policy in the six specified release documents. They performed no Live access, endpoint call, evidence capture, database query, test, source-code change, Docker operation, Git commit/push or deployment. D-09 destination, retention, deletion, access, content and integrity rules are OWNER-APPROVED; the filename convention remains pending; no evidence folder/file was created; no release percentage or gate state was changed.
 
 **STOP.** Awaiting owner review. No Live execution or Git operation is authorized by this document.

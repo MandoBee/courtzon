@@ -1,11 +1,11 @@
 # CourtZon Live — D-04 Owner-Controlled Verification Method Discovery — 2026-11-19
 
-> **LOCAL DISCOVERY ONLY — D-04 NOT VERIFIED — NO LIVE EXECUTION AUTHORIZED**
+> **LOCAL DISCOVERY ONLY — C8-R2 D-08 EXCEPTION AND D-09 EVIDENCE POLICY APPROVED — D-04 NOT VERIFIED — NO LIVE EXECUTION AUTHORIZED**
 
 | Field | Value |
 |---|---|
 | Document | `docs/release/D04_OWNER_CONTROLLED_VERIFICATION_METHOD_2026-11-19.md` |
-| Status | **LOCAL DISCOVERY ONLY — D-04 NOT VERIFIED — NO LIVE EXECUTION AUTHORIZED** |
+| Status | **LOCAL DISCOVERY ONLY — C8-R2 D-08 EXCEPTION AND D-09 EVIDENCE POLICY APPROVED — D-04 NOT VERIFIED — NO LIVE EXECUTION AUTHORIZED** |
 | Prepared | 2026-11-19 |
 | Prepared by | OpenCode — local frontend source, backend source and documentation inspection only |
 | Repository | `C:\Users\mniaz\Desktop\CourtZon-V2` |
@@ -22,7 +22,7 @@ This document records **local discovery only**. It does not verify either actor 
 - **D-04 remains NOT VERIFIED.** No current account attribute was established for user 126 or for `qa.acc@courtzon.test`.
 - **No Live execution is authorized.** No Live site access, browser navigation to Live, login, authentication, session creation, OTP entry, credential discovery, cookie/token inspection, database access, SQL, test, simulation, account/role/permission change, Docker operation, Git operation, deployment, or evidence-file creation was performed or is authorized here.
 - The project owner retains **exclusive control** of all authentication and all secrets. OpenCode does not request, receive, extract, store, or handle credentials, OTPs, cookies, tokens, or secrets.
-- Discovery of a UI is **not** an authorization to use it. Every candidate UI below is evaluated against the exact owner-approved D-08 selection. A UI whose API calls are outside that selection is **UNAVAILABLE FOR THIS WAVE**.
+- Discovery of a UI is **not** an authorization to use it. Every candidate UI below is evaluated against the exact owner-approved D-08 selection. A UI whose API calls are outside that selection is **UNAVAILABLE FOR THIS WAVE**. The separately approved C8-R2 endpoint in §1.2 is an API exception, not a UI approval, and remains subject to the approved D-09 policy in §1.3, all remaining execution prerequisites, explicit execution authorization and a separate D-04 verified outcome.
 
 ### 1.1 Approved D-08 GET allowlist (frozen, recorded as approved)
 
@@ -35,7 +35,32 @@ This document records **local discovery only**. It does not verify either actor 
 | E-05 | `GET /my/scopes` | **EXCLUDE from this wave** | Not to be used as a verification workaround. |
 | E-06 | `GET /users/:userId/roles` | **EXCLUDE** | Not to be used as a verification workaround. |
 
-No other endpoint is approved. Direct database access, manual SQL, hidden APIs, and browser developer-tools extraction are not recommended and are outside the approved method.
+Apart from the one-time C8-R2 endpoint in §1.2, no other endpoint is approved. Direct database access, manual SQL, hidden APIs, and browser developer-tools extraction are not recommended and are outside the approved method.
+
+### 1.2 Approved one-time C8-R2 D-08 exception — technical evidence only
+
+| Item | Recorded state |
+|---|---|
+| D-04 consistency | This is the **separate D-08 amendment** contemplated by §5 and §6.1. It is **APPROVED** as a one-time exception and does not expand the original six-endpoint selection. A-13 remains frozen and separate; E-03/E-04/E-05/E-06 remain EXCLUDED and are not workarounds. |
+| Endpoint and targets | `GET /admin/identity-verification/users/:userId`; target allowlist exactly `176`, `177`, `179`; no other user ID, endpoint or permission. |
+| Authorization and request | Authentication plus strict `requirePlatformAdmin()` only; no `adminGuard`, `requireRole`, `requirePermission`, aggregated permission logic, client-supplied scope, or role-hardcoded UI gating. One canonical positive integer path segment only; no query parameters or request body. |
+| Response fields | Only `data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`. |
+| Read-only limits | SELECT-only; no DB write, account/role/permission mutation, `audit_logs` INSERT, `recordAudit` call, EventBus event, notification, or schema/migration/seed/permission change. Existing owner-controlled session only; no credential, OTP, cookie, token, session creation/refresh/inspection, or other prohibited material. |
+| Status boundary | **D-04 remains NOT VERIFIED.** Targets `176`/`177`/`179` remain **UNVERIFIED** until a separate owner-controlled verified outcome is recorded. Org `1001130` vs Org `25` remains **UNRESOLVED**; Org `35` must not be substituted. |
+| Evidence and execution | The **D-09 evidence policy is OWNER-APPROVED under §1.3**. No folder/file is created, no endpoint was called here, no C8-R2 evidence was captured, and no Live execution is authorized by this approval. Authority expires after the one-time preflight or immediate owner stop/withdrawal. |
+
+### 1.3 D-09 — OWNER-APPROVED FINAL EVIDENCE POLICY — POLICY ONLY
+
+| Item | Owner-approved record |
+|---|---|
+| Status | **OWNER-APPROVED.** This fixes evidence rules only; it does not authorize evidence capture or Live execution. |
+| Destination | `docs/evidence/live-readonly-2026-11-19/`. **Not created by this governance task.** |
+| Retention | **90 days from the formally recorded C8-R2 closure date.** The start is not invented, assumed, or backdated. |
+| Deletion | Delete after the 90-day retention period, or immediately upon the owner's explicit deletion instruction, whichever occurs first. |
+| Access | Restricted to the approved D-10 decision/authorization chain only. |
+| Evidence contents | Only the approved C8-R2 minimum 11 fields (`data.userId`, `data.identityLabel`, `data.accountStatus`, `data.isPlatformAdmin`, `data.roles[].roleName`, `data.roles[].roleSlug`, `data.roles[].organisationId`, `data.roles[].organisationName`, `data.roles[].expiresAt`, `meta.requestId`, `meta.timestamp`), HTTP status class, requestId and timestamp. No raw API response dumps, unrelated PII, credentials, passwords, tokens, cookies, OTPs, authorization headers, request bodies, query strings, session data, permissions arrays, `user_role_scopes`, or unrelated business/financial data. |
+| Integrity | Preserve UTC timestamps, requestId, status classification, target ID and traceability. Any correction must be recorded as a new artifact; captured evidence is never silently altered. |
+| D-04 boundary | C8-R2 evidence does not verify user 126 or `qa.acc@courtzon.test`, does not promote D-04 to **VERIFIED**, and does not authorize Live access. |
 
 ---
 
@@ -109,18 +134,18 @@ No other endpoint is approved. Direct database access, manual SQL, hidden APIs, 
 
 ## 3. Verification coverage matrix
 
-Status values reflect the **approved D-08 method only**. Historical evidence never upgrades a current attribute to verified.
+Status values reflect the **approved D-08 method for user 126 and `qa.acc@courtzon.test` only**. Historical evidence never upgrades a current attribute to verified. The separately approved C8-R2 endpoint in §1.2 targets **only `176`, `177`, `179`**; it does not supply evidence for either candidate in this matrix and does not change any status below.
 
 | Attribute | User 126 | qa.acc account | Existing approved method | Status |
 |---|---|---|---|---|
-| Current active/inactive account status | Historical creation-time record only (`48_TEST_IDENTITIES_CREATED.md` §6–§8); current value **NOT VERIFIED**. | Historical 2026-11-14 `active` observation (`COURTZON_RELEASE_PROGRESS.md` §33.7.1:4824-4837); current value **NOT VERIFIED**. | None. E-01 returns aggregates; E-02 body is not retained. `account_status` is available only via `GET /admin/users` / `/admin/users/:id` (not approved) or CRM detail (not approved). | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
-| Current assigned role names | Historical `player` + `super_admin`; current value **NOT VERIFIED**. | Historical `player` + `accountant`; current value **NOT VERIFIED**. | None. `role_names` via `GET /admin/users` and `role_name` via `GET /admin/users/:id` are unapproved; `GET /auth/me` is E-03 EXCLUDE. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
-| Role expiry dates / absence of expiry | **NOT VERIFIED**. | **NOT VERIFIED**; no user ID documented for this email. | None. `expires_at` is returned only by `/admin/users/:id` and `/users/:userId/roles` (E-06 EXCLUDE); neither is approved. No frontend screen displays role expiry. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
+| Current active/inactive account status | Historical creation-time record only (`48_TEST_IDENTITIES_CREATED.md` §6–§8); current value **NOT VERIFIED**. | Historical 2026-11-14 `active` observation (`COURTZON_RELEASE_PROGRESS.md` §33.7.1:4824-4837); current value **NOT VERIFIED**. | None for either candidate. E-01 returns aggregates; E-02 body is not retained. `account_status` is available for these candidates only via `GET /admin/users` / `/admin/users/:id` (not approved) or CRM detail (not approved). The C8-R2 exception in §1.2 returns `accountStatus` only for `176`/`177`/`179`. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
+| Current assigned role names | Historical `player` + `super_admin`; current value **NOT VERIFIED**. | Historical `player` + `accountant`; current value **NOT VERIFIED**. | None for either candidate. `role_names` via `GET /admin/users` and `role_name` via `GET /admin/users/:id` are unapproved; `GET /auth/me` is E-03 EXCLUDE. The C8-R2 exception in §1.2 returns role names only for `176`/`177`/`179`. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
+| Role expiry dates / absence of expiry | **NOT VERIFIED**. | **NOT VERIFIED**; no user ID documented for this email. | None for either candidate. `expires_at` is returned by `/admin/users/:id` and `/users/:userId/roles` (E-06 EXCLUDE); neither is approved. The C8-R2 exception in §1.2 returns role `expiresAt` only for `176`/`177`/`179`, not for these candidates. No frontend screen displays role expiry. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
 | Global / Platform scope | Historical **Global** (no scope row); current value **NOT VERIFIED**. | Historical `platform.admin=false`, non-platform; current value **NOT VERIFIED**. | None. `/admin/users/:id` exposes role `organisation_id` but is unapproved; `GET /my/scopes` is E-05 EXCLUDE and returns organisation rows only; `GET /users/:userId/roles` is E-06 EXCLUDE. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
-| Effective `platform.admin` status | **NOT VERIFIED**. | **NOT VERIFIED**. | None. No backend endpoint returns a `platform.admin` boolean; the frontend derives it from the `/auth/me` permissions array (E-03 EXCLUDE) via `platformAccess.ts:13-17`. `GET /my/permissions` is E-04 EXCLUDE. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
+| Effective `platform.admin` status | **NOT VERIFIED**. | **NOT VERIFIED**. | None for either candidate. For these candidates, no approved endpoint returns a platform-admin boolean; the frontend derives it from the `/auth/me` permissions array (E-03 EXCLUDE) via `platformAccess.ts:13-17`. `GET /my/permissions` is E-04 EXCLUDE. The C8-R2 exception in §1.2 returns `isPlatformAdmin` only for `176`/`177`/`179`. | **NOT VERIFIABLE THROUGH THE APPROVED METHOD** |
 | Current availability of the actor for owner-controlled use | **NOT VERIFIED**. | **NOT VERIFIED**. | None in the approved method. Availability requires current account status plus owner-controlled authentication; credentials and OTP are outside OpenCode's boundary (D-05). | **NOT VERIFIABLE THROUGH THE APPROVED METHOD — OWNER ACTION REQUIRED** |
 
-No attribute in the matrix is **VERIFIED**. The only endpoints approved for this wave return platform aggregates and do not identify either nominated actor; E-02 permits no Response Body retention at all.
+No attribute in the matrix is **VERIFIED**. The only original endpoints approved for this wave return platform aggregates and do not identify either nominated actor; E-02 permits no Response Body retention at all. The separately approved one-time C8-R2 endpoint in §1.2 targets different users (`176`/`177`/`179`), does not supply any attribute for the two candidates in this matrix, and remains technical evidence only.
 
 ---
 
@@ -128,32 +153,30 @@ No attribute in the matrix is **VERIFIED**. The only endpoints approved for this
 
 Every attribute requested in §3 is a gap under the approved method:
 
-1. **Account status** — available in code only through `GET /admin/users` (`rbac.repository.ts:395`) and `GET /admin/users/:id`; both are outside E-01…E-06.
-2. **Role names** — same endpoints; `GET /auth/me` (E-03) also carries roles but is excluded.
-3. **Role expiry** — returned only by `GET /admin/users/:id` and `GET /users/:userId/roles` (E-06) via `rbac.repository.ts:274-281`; no UI displays it. Additionally, the `/admin/users` list join at `rbac.repository.ts:404` omits the expiry filter, so that list cannot prove assignments are unexpired even if approved.
-4. **Global/Platform scope** — no approved endpoint returns a global/platform flag. `GET /my/scopes` (E-05) emits only `scope_type='organisation'` (`rbac.repository.ts:322`). Global scope is modelled as `r.organisation_id IS NULL` (`backend/src/shared/middleware/org-access.ts:10-24`), which is not surfaced by E-01/E-02.
-5. **`platform.admin`** — no endpoint returns it as a field; it is a guard predicate (`auth.middleware.ts:79-80`) or a client-side derivation from the excluded `/auth/me` permissions array.
+1. **Account status** — for the two candidates in this matrix, available in code only through `GET /admin/users` (`rbac.repository.ts:395`) and `GET /admin/users/:id`; both are outside E-01…E-06. The C8-R2 exception covers different users only.
+2. **Role names** — same endpoints for these candidates; `GET /auth/me` (E-03) also carries roles but is excluded.
+3. **Role expiry** — for the two candidates in this matrix, returned only by `GET /admin/users/:id` and `GET /users/:userId/roles` (E-06) via `rbac.repository.ts:274-281`; no UI displays it. The C8-R2 exception returns role `expiresAt` only for `176`/`177`/`179`. Additionally, the `/admin/users` list join at `rbac.repository.ts:404` omits the expiry filter, so that list cannot prove assignments are unexpired even if approved.
+4. **Global/Platform scope** — for the two candidates in this matrix, no approved endpoint returns a global/platform flag. `GET /my/scopes` (E-05) emits only `scope_type='organisation'` (`rbac.repository.ts:322`). Global scope is modelled as `r.organisation_id IS NULL` (`backend/src/shared/middleware/org-access.ts:10-24`), which is not surfaced by E-01/E-02.
+5. **`platform.admin`** — for the two candidates in this matrix, no endpoint returns it as a field; it is a guard predicate (`auth.middleware.ts:79-80`) or a client-side derivation from the excluded `/auth/me` permissions array. The C8-R2 exception returns `isPlatformAdmin` only for `176`/`177`/`179`.
 6. **Availability** — cannot be established without current account status and an owner-controlled authentication decision; authentication is explicitly outside OpenCode's boundary.
 7. **qa.acc identity** — no user ID is documented for `qa.acc@courtzon.test`, and the email-to-“QA Accountant” display-name mapping is **NOT VERIFIED** (`COURTZON_RELEASE_PROGRESS.md` §33.7.1 records display names only). Locating the correct user record would require an unapproved endpoint.
 8. **No single screen** in `frontend/src` presents all six attributes for one target user; the closest (`/admin/users` + `UserEditModal`) omits expiry, detailed assigned scopes, and `platform.admin`, and is itself unapproved.
 
-**Conclusion:** the existing UI cannot provide any required D-04 attribute without using an endpoint outside the approved allowlist. All six attributes are therefore **NOT VERIFIABLE THROUGH THE APPROVED METHOD**. Closing these gaps requires an owner decision — either owner-supplied non-secret attestations (as prepared in `D04_IDENTITY_VERIFICATION_PREPARATION_2026-11-19.md`) or a **separate D-08 amendment** authorizing additional read-only endpoints/UI.
+**Conclusion:** the existing UI cannot provide any required D-04 attribute for the two candidates in this matrix without using an endpoint outside the original approved allowlist. All six attributes are therefore **NOT VERIFIABLE THROUGH THE APPROVED METHOD** for those candidates. The owner has separately approved the one-time C8-R2 D-08 exception in §1.2 for users `176`/`177`/`179`, but it supplies no evidence for these two candidates, does not promote D-04 to VERIFIED, and is not a workaround through E-03/E-04/E-05/E-06.
 
 ---
 
-## 5. Recommended owner-controlled workflow (future, separately authorized)
+## 5. Approved Option A workflow — existing documented evidence only
 
-The following is a proposal for the owner, **not** a step performed here and **not** an authorization.
+The D-04 route is **already adopted and closed under Charter §3** `:74`: extract and merge existing documented evidence only. This section records that closed route; it is **not** a new authorization and **not** a step performed here.
 
 1. **No action in this session.** Remain at LOCAL DISCOVERY ONLY; D-04 stays NOT VERIFIED.
-2. **Owner decides the method first.** Choose one of:
-   - (a) owner supplies non-secret attestations for the five minimum fields (identity, active roles, expiry state, Global/Platform scope, availability), as prepared in the D-04 preparation document; or
-   - (b) owner approves a **separate D-08 amendment** adding specific read-only endpoints/UI, with explicit evidence rules, before any UI inspection occurs.
-3. **Owner controls authentication personally.** The owner enters all credentials and OTPs personally; the owner may use an existing authorized session of their choosing. **OpenCode must stop and wait for the owner whenever authentication or OTP is needed (D-05).** OpenCode never asks the owner to send secrets, OTPs, tokens, cookies, or screenshots containing them.
-4. **Read-only observation only.** If method (b) is later authorized, the owner may view the approved screen and report only non-secret observations (role names, status, expiry state, scope label, platform-admin state). No account, role, permission, password, or status change; no database access; no developer-tools extraction of tokens or hidden APIs.
-5. **No use of excluded endpoints.** E-03, E-04, E-05 and E-06 are not to be used as workarounds. If an attribute cannot be observed within the amended allowlist, record **NOT VERIFIED** rather than inferring it.
-6. **Separate authorization for Live.** Any future Live step requires all then-applicable gates: D-16 signature, D-11 execution window, §5.5 passage, W1 approval, and an explicit owner decision. None is recorded as complete here.
-7. **Stop.** After the owner's attestations or approved observation, record D-04 as verified **only** for the attributes actually covered; leave all others NOT VERIFIED.
+2. **No method selection.** No choice between owner attestation and a separate D-08 amendment is requested: Charter §3 records Option A as **ADOPTED — OWNER DECISION CLOSED**. No new endpoint, no new Live verification, no new account inspection, and no new Owner-attestation collection is authorized.
+3. **Existing records only.** Owner-supplied statements, if already present in existing records, may be recorded only as **OWNER ATTESTED — NOT VERIFIED**. They do not promote any attribute and are not independent evidence. **VERIFIED requires independently corroborating evidence**, which is not currently available for any D-04 attribute.
+4. **No UI inspection, endpoint use, or account action.** No new UI inspection, endpoint call, E-03/E-04/E-05/E-06 use, direct DB/SQL, developer-tools extraction of tokens or hidden APIs, or account/role/permission/password/status change is authorized. If an attribute cannot be established from existing documented evidence, record **NOT VERIFIED** rather than inferring it.
+5. **Separate authorization for Live.** Any future Live step requires all then-applicable gates: D-16 signature, D-11 execution window, §5.5 passage, W1 approval, and an explicit owner decision. None is recorded as complete here. The approved C8-R2 exception in §1.2 targets only `176`/`177`/`179`, is not authority for either candidate in this matrix, and is not an A-13 implementation.
+6. **Preserved stop conditions.** Stop immediately if authentication or OTP is required; if any credential, secret, token, cookie or screenshot containing one is offered or requested; if a historical record is promoted to current proof; if E-03/E-04/E-05/E-06, DB/SQL, devtools or an unapproved endpoint is proposed; if an account, role, permission, password or status is created or changed to "fix" a gap; if the positive filtering actor is manufactured; or if the backend guard `requireRole(['super_admin','super-admin'])` would need weakening (`rbac.routes.ts:66`). **OpenCode must stop and wait for the owner whenever authentication or OTP is needed (D-05).**
+7. **Stop.** Record only what existing documented evidence supports. Owner-supplied statements remain **OWNER ATTESTED — NOT VERIFIED**; all other unverified attributes remain **NOT VERIFIED**. No D-04 promotion occurs in this route.
 
 ---
 
@@ -165,7 +188,7 @@ The following is a proposal for the owner, **not** a step performed here and **n
 |---|---|
 | Local discovery | **COMPLETED** — source and documentation inspected; no route or API executed. |
 | Owner verification | **NOT PERFORMED** — D-04 **NOT VERIFIED** for either actor. |
-| Additional endpoint or UI method | **REQUIRES A SEPARATE D-08 AMENDMENT.** No excluded endpoint may be repurposed. |
+| Additional endpoint or UI method | **REQUIRES A SEPARATE D-08 AMENDMENT.** The one-time C8-R2 exception in §1.2 is now separately approved for users `176`/`177`/`179` only. No excluded endpoint may be repurposed. |
 | Any future Live access | **REQUIRES SEPARATE AUTHORIZATION.** Not granted by this document. |
 | D-16 / §5.5 / W1 Gate Out | **PENDING** / **NOT PASSED** / **NOT MET** — unchanged. |
 
@@ -182,8 +205,8 @@ The following is a proposal for the owner, **not** a step performed here and **n
 | Constitution §5.5 | **NOT PASSED** |
 | D-16 | **PENDING** |
 | D-04 | **NOT VERIFIED** |
-| D-08 endpoint selection | **APPROVED** |
-| D-09 evidence path | **PENDING** |
+| D-08 endpoint selection and one-time C8-R2 exception | **APPROVED** — endpoint scope only (§1.2) |
+| D-09 evidence policy | **OWNER-APPROVED — POLICY ONLY** (§1.3); no folder/file created, no evidence captured, and no Live execution authorized |
 | Backup person | **PENDING** |
 | D-11 execution window | **PENDING** |
 | Option A+ Live deployment | **NOT AUTHORIZED** |

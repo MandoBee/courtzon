@@ -9,7 +9,7 @@
 | Repository | `C:\Users\mniaz\Desktop\CourtZon-V2` |
 | Branch / expected HEAD | `fix/courtzon-live-phase1` · `f1fc4d60518b63e68834de42071982427913575c` (recorded as expected; not re-checked because Git commands are prohibited in this task) |
 | Method | Read-only inspection of existing local files. No route, endpoint, API request, scenario, database query, test, or authentication was performed. |
-| Governing method | Owner Attestation approach previously approved for D-04 (`OWNER_DECISION_RECORD_LIVE_READINESS_REVISION_2026-11-19.md` D-04 `:69`, D-05 `:70`) |
+| Governing method | D-04 Option A — **CLOSED under Charter §3** `:74`: extract and merge existing documented evidence only. Owner-supplied statements already present in existing records are recorded only as **OWNER ATTESTED — NOT VERIFIED**; **VERIFIED requires independently corroborating evidence**. No new endpoint, Live verification, account inspection or Owner-attestation collection. (`COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md` §3 `:74`; decision record §3 D-04 `:69`.) |
 
 ---
 
@@ -164,11 +164,11 @@ Additional governance blockers remain: D-16 **PENDING**, D-09 evidence path **PE
 
 ## 8. Recommended next owner-controlled step
 
-1. **Continue with the approved Owner Attestation method.** The owner supplies, from their own authorized access and without sending any secret, the five minimum non-secret statements prepared in `D04_IDENTITY_VERIFICATION_PREPARATION_2026-11-19.md` §5 for each actor: identity (including the missing user ID for `qa.acc@courtzon.test`), current active role names, expiry state, Global/Platform scope, and current availability.
+1. **Apply the closed Option A route.** Extract, reconcile and merge existing documented evidence only (Charter §3 `:74`). No new endpoint, new Live verification, new account inspection, or new collection of owner attestations is authorized. Owner-supplied statements already present in existing records may be recorded only as **OWNER ATTESTED — NOT VERIFIED**; any missing identity fact — including the user ID for `qa.acc@courtzon.test` — remains **NOT VERIFIED** and is not inferred.
 2. **No endpoint workaround.** Do not use E-03, E-04, E-05, or E-06, and do not use direct database access, manual SQL, hidden APIs, or browser developer-tools extraction.
 3. **Authentication boundary.** The owner enters credentials and OTPs personally if any future method requires them. If authentication or OTP is required, **OpenCode stops and requests the owner's direct participation (D-05)**. No secret, cookie, token, OTP, or screenshot containing a secret is sent to OpenCode.
 4. **Separate authorization.** Any Live verification, additional endpoint, or evidence-storage step requires its own explicit decision (D-08 amendment where applicable), plus D-16, D-11, D-09 path, §5.5, and W1 gates.
-5. **Record only what is attested.** After owner attestation, mark as VERIFIED only the attributes explicitly covered; leave every other attribute NOT VERIFIED. Do not mark D-04 complete until sufficient evidence exists.
+5. **Record only what existing evidence supports.** Owner-supplied statements, if already present in existing records, are recorded only as **OWNER ATTESTED — NOT VERIFIED** and never promote an attribute. **VERIFIED requires independently corroborating evidence**, which is not currently available for any D-04 attribute; leave all attributes NOT VERIFIED and do not mark D-04 complete.
 
 ---
 
