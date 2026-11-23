@@ -46,5 +46,20 @@ export const CreatePermissionSchema = z.object({
 
 export const UpdatePermissionSchema = CreatePermissionSchema.partial();
 
+/**
+ * C8-R2 one-time identity verification — canonical single-target path parameter.
+ *
+ * The target allowlist is enforced by the route guard before any target lookup.
+ * This schema only guarantees one canonical positive integer path segment.
+ */
+export const IdentityVerificationParamsSchema = z.object({
+  userId: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .refine((value) => Number.isSafeInteger(Number(value)), {
+      message: 'userId must be a safe positive integer',
+    }),
+}).strict();
+
 export type CreateRoleInput = z.infer<typeof CreateRoleSchema>;
 export type AssignRoleInput = z.infer<typeof AssignRoleSchema>;

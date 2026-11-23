@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { authMiddleware, requireRole, adminGuard, requirePermission } from '../../../shared/middleware/auth.middleware.js';
+import { authMiddleware, requireRole, adminGuard, requirePermission, requirePlatformAdmin } from '../../../shared/middleware/auth.middleware.js';
+import { requireIdentityVerificationTarget } from './identity-verification.guard.js';
 import * as ctrl from './rbac.controller.js';
 
 const superAdminGuard = requireRole(['super_admin', 'super-admin']);
@@ -25,6 +26,17 @@ export async function rbacRoutes(app: FastifyInstance): Promise<void> {
   // Users — admin can list, super admin can manage
   app.get('/admin/users', { preHandler: [adminGuard] }, ctrl.listUsersHandler);
   app.get('/admin/users/:id', { preHandler: [adminGuard] }, ctrl.getUserHandler);
+
+  // C8-R2 one-time verification — strict platform-admin only, opaque allowlisted targets.
+  app.get(
+    '/admin/identity-verification/users/:userId',
+    {
+      preHandler: [requirePlatformAdmin(), requireIdentityVerificationTarget],
+      config: { rateLimit: { max: 10, timeWindow: '15 minutes' } },
+    },
+    ctrl.getIdentityVerificationHandler,
+  );
+
   app.put('/admin/users/:id', { preHandler: [superAdminGuard] }, ctrl.updateUserHandler);
   app.delete('/admin/users/:id', { preHandler: [adminGuard, requirePermission(['users.delete'])] }, ctrl.deleteUserHandler);
   app.get('/admin/users/:id/bookings', { preHandler: [adminGuard] }, ctrl.getUserBookingsHandler);

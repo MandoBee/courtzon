@@ -3,7 +3,8 @@ import type mysql from 'mysql2/promise';
 import { rbacRepository } from '../infrastructure/repositories/rbac.repository.js';
 import { permissionMatchesTemplate, TEMPLATE_SLUGS } from './role-permission-templates.js';
 import { ratingService } from '../../match-result/application/rating/rating.service.js';
-import { NotFoundError, ConflictError, ValidationError, ForbiddenError } from '../../../shared/errors/app-error.js';
+import { AppError, NotFoundError, ConflictError, ValidationError, ForbiddenError } from '../../../shared/errors/app-error.js';
+import { isPlatformAdmin, hasGlobalPermission } from '../../../shared/middleware/org-access.js';
 import { canOrgRoleReceivePermission } from '../domain/org-permission-policy.js';
 import { withTransaction } from '../../../database/database.transaction.js';
 import { recordAudit } from '../../audit-log/index.js';
@@ -338,6 +339,57 @@ export class RBACService {
     // Fail-closed: admin user payloads are returned by GET and PUT /admin/users/:id,
     // so credential columns must be removed even if a query ever selects them again.
     return stripCredentialFields({ ...user, avatar_url: sanitizeUploadUrl(user.avatar_url), roles });
+  }
+
+  /**
+   * C8-R2 one-time verification DTO.
+   *
+   * Read-only: no audit write, no session inspection, no role/permission/membership
+   * mutation. The target is treated as opaque and UNVERIFIED until separately
+   * confirmed through the approved owner-controlled process.
+   */
+  async getIdentityVerification(userId: number) {
+    const targetRows = await rbacRepository.getIdentityVerificationUser(userId);
+    if (targetRows.length !== 1) {
+      throw new AppError('Verification target not available', 404, 'NOT_FOUND');
+    }
+
+    const target = targetRows[0] as any;
+    if (!target.identityLabel || !target.accountStatus) {
+      throw new AppError('Verification target not available', 404, 'NOT_FOUND');
+    }
+
+    const roleRows = await rbacRepository.getIdentityVerificationRoles(userId);
+
+    // Same strict semantics as requirePlatformAdmin(): global super_admin or a
+    // global role carrying platform.admin. No generic cross-role aggregation.
+    const effectivePlatformAdmin =
+      (await isPlatformAdmin(userId)) || (await hasGlobalPermission(userId, 'platform.admin'));
+
+    const roles = roleRows.map((row: any) => {
+      const expiresAt = row.expiresAt ? new Date(row.expiresAt) : null;
+      return {
+        roleName: String(row.roleName),
+        roleSlug: String(row.roleSlug),
+        organisationId:
+          row.organisationId === null || row.organisationId === undefined
+            ? null
+            : Number(row.organisationId),
+        organisationName:
+          row.organisationName === null || row.organisationName === undefined
+            ? null
+            : String(row.organisationName),
+        expiresAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt.toISOString() : null,
+      };
+    });
+
+    return {
+      userId: Number(target.userId),
+      identityLabel: String(target.identityLabel),
+      accountStatus: String(target.accountStatus),
+      isPlatformAdmin: effectivePlatformAdmin,
+      roles,
+    };
   }
 
   async updateUser(userId: number, data: any) {

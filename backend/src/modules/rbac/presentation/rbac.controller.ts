@@ -4,7 +4,14 @@ import type mysql from 'mysql2/promise';
 import { rbacService } from '../application/rbac.service.js';
 import { getUserCountryScope } from '../application/user-country-scope.js';
 import { getPool } from '../../../database/mysql.js';
-import { CreateRoleSchema, UpdateRoleSchema, AssignRoleSchema, CreatePermissionSchema, SetRolePermissionsSchema } from './rbac.dto.js';
+import {
+  CreateRoleSchema,
+  UpdateRoleSchema,
+  AssignRoleSchema,
+  CreatePermissionSchema,
+  SetRolePermissionsSchema,
+  IdentityVerificationParamsSchema,
+} from './rbac.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 
 type RowData = mysql.RowDataPacket[];
@@ -146,6 +153,18 @@ export async function getUserHandler(request: FastifyRequest, reply: FastifyRepl
     return reply.status(404).send({ error: 'NOT_FOUND', message: 'User not found' });
   }
   return reply.send({ data: user });
+}
+
+export async function getIdentityVerificationHandler(request: FastifyRequest, reply: FastifyReply) {
+  const { userId } = IdentityVerificationParamsSchema.parse(request.params);
+  const data = await rbacService.getIdentityVerification(Number(userId));
+  return reply.send({
+    data,
+    meta: {
+      requestId: request.id,
+      timestamp: new Date().toISOString(),
+    },
+  });
 }
 
 export async function deleteUserHandler(request: FastifyRequest, reply: FastifyReply) {

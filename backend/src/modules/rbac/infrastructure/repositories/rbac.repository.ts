@@ -284,6 +284,46 @@ export class RBACRepository {
     return rows;
   }
 
+  /**
+   * C8-R2 minimal target lookup. Deliberately selects only the three approved
+   * non-secret identity fields. LIMIT 2 lets the service fail closed on an
+   * ambiguous row set without exposing existence details.
+   */
+  async getIdentityVerificationUser(userId: number): Promise<RowData> {
+    const [rows] = await this.pool.execute<RowData>(
+      `SELECT u.id AS userId, u.full_name AS identityLabel, u.account_status AS accountStatus
+       FROM users u
+       WHERE u.id = ? AND u.deleted_at IS NULL
+       LIMIT 2`,
+      [userId],
+    );
+    return rows;
+  }
+
+  /**
+   * C8-R2 minimal active/unexpired role lookup.
+   *
+   * `organisationId` is authoritative on roles.organisation_id; the display
+   * name is joined from organisations. This preserves the verified getUserRoles()
+   * relationship and active/unexpired filters without using user_role_scopes.
+   */
+  async getIdentityVerificationRoles(userId: number): Promise<RowData> {
+    const [rows] = await this.pool.execute<RowData>(
+      `SELECT r.name AS roleName, r.slug AS roleSlug,
+              r.organisation_id AS organisationId,
+              o.name AS organisationName,
+              ur.expires_at AS expiresAt
+       FROM user_roles ur
+       JOIN roles r ON r.id = ur.role_id
+       LEFT JOIN organisations o ON o.id = r.organisation_id
+       WHERE ur.user_id = ? AND ur.is_active = TRUE
+       AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+       AND r.is_active = TRUE AND r.deleted_at IS NULL`,
+      [userId],
+    );
+    return rows;
+  }
+
   async assignRole(userId: number, roleId: number, assignedBy: number): Promise<number> {
     await this.pool.execute(
       `INSERT INTO user_roles (user_id, role_id, assigned_by)
