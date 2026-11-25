@@ -337,14 +337,16 @@ export default function BookingFormPage() {
             </p>
           )}
 
-          <Button
-            type="submit"
-            disabled={!startTime}
-            loading={coachId ? coachBookingMutation.isPending : bookingMutation.isPending}
-            className="w-full"
-          >
-            {coachId ? `Confirm Booking with Coach` : 'Confirm Booking'}
-          </Button>
+          <Can permission="bookings.create">
+            <Button
+              type="submit"
+              disabled={!startTime}
+              loading={coachId ? coachBookingMutation.isPending : bookingMutation.isPending}
+              className="w-full"
+            >
+              {coachId ? `Confirm Booking with Coach` : 'Confirm Booking'}
+            </Button>
+          </Can>
         </form>
       </Card>
     </div>

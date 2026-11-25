@@ -6,12 +6,23 @@ import BookingFormPage from './BookingFormPage';
 import api from '../../services/api';
 import { ToastProvider } from '../../components/ui/Toast';
 
+const mockPermissions = vi.hoisted(() => ({ value: [] as string[] }));
+
+const AUTHORIZED_PERMISSIONS = [
+  'bookings.create',
+  'bookings.create.date',
+  'bookings.create.start-time',
+  'bookings.create.notes',
+  'coaches.book',
+];
+
 vi.mock('../../services/api', () => ({
   default: { get: vi.fn(), put: vi.fn(), post: vi.fn(), delete: vi.fn() },
 }));
 
 vi.mock('../../permissions/Can', () => ({
-  Can: ({ children }: any) => <>{children}</>,
+  Can: ({ permission, children }: any) =>
+    mockPermissions.value.includes(permission) ? <>{children}</> : null,
 }));
 
 vi.mock('../../realtime/useResourceRoom', () => ({
@@ -37,6 +48,14 @@ const COACH_CANDIDATES = (coachIds: number[]) => [
     })),
   },
 ];
+
+function futureDate(daysAhead = 1): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${month}-${day}`;
+}
 
 vi.mocked(api.get).mockImplementation((url: string) => {
   if (url.includes('/slots')) return Promise.resolve({ data: { data: [{ slot_start: '10:00', slot_end: '11:00', status: 'available' }] } });
@@ -68,6 +87,7 @@ function renderWithParams(params: string) {
 
 describe('BookingFormPage — coach branch eligibility in the unified booking flow', () => {
   beforeEach(() => {
+    mockPermissions.value = [...AUTHORIZED_PERMISSIONS];
     vi.mocked(api.get).mockClear();
     vi.mocked(api.post).mockClear();
     (api.get as any).mockImplementation(vi.mocked(api.get).getMockImplementation()!);
@@ -108,5 +128,32 @@ describe('BookingFormPage — coach branch eligibility in the unified booking fl
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Confirm Booking with Coach' })).toBeTruthy();
     });
+  });
+
+  it('renders a functional Confirm Booking button for users with bookings.create', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+
+    const submit = screen.getByRole('button', { name: 'Confirm Booking' });
+    expect(submit).toBeTruthy();
+
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/bookings', expect.objectContaining({ resourceId: 5 }));
+    });
+  });
+
+  it('does not render Confirm Booking without bookings.create', async () => {
+    mockPermissions.value = [
+      'bookings.create.date',
+      'bookings.create.start-time',
+      'bookings.create.notes',
+      'coaches.book',
+    ];
+
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+
+    expect(screen.queryByRole('button', { name: 'Confirm Booking' })).toBeNull();
   });
 });
