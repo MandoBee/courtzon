@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import {
@@ -108,5 +108,109 @@ describe('global rate-limit wiring (public reads vs authenticated API)', () => {
     }
     expect(last).toBe(429);
     await app.close();
+  });
+});
+
+/**
+ * CZ-034 Phase 2 additions. Everything below stays inside this test file:
+ * production `app.ts` / `rate-limit-policy.ts` are untouched. The proxied
+ * harness mirrors `app.ts:132` (`trustProxy: true`) without changing it.
+ */
+describe('CZ-034 rate-limit — client identity under proxy config', () => {
+  async function buildProxiedApp() {
+    const app = Fastify({ logger: false, trustProxy: true });
+    await app.register(rateLimit, {
+      max: 1,
+      timeWindow: '1 minute',
+      keyGenerator: (request) => resolveRateLimitKey(request.ip, request.url),
+    });
+    app.get('/auth/me', async (request) => ({ ip: request.ip }));
+    app.get('/public/countries', async () => ({ ok: true }));
+    app.get('/public/translations', async () => ({ ok: true }));
+    await app.ready();
+    return app;
+  }
+
+  it('separates clients by forwarded IP and by public/API bucket', async () => {
+    const app = await buildProxiedApp();
+    const send = (ip: string, url: string) => app.inject({
+      method: 'GET', url, headers: { 'x-forwarded-for': ip },
+    });
+
+    const a1 = await send('203.0.113.10', '/auth/me');
+    const a2 = await send('203.0.113.10', '/auth/me');
+    const b1 = await send('203.0.113.11', '/auth/me');
+    const aPublic = await send('203.0.113.10', '/public/countries');
+
+    expect(a1.statusCode).toBe(200);
+    expect(a1.json()).toMatchObject({ ip: '203.0.113.10' });
+    expect(a2.statusCode).toBe(429);
+    expect(b1.statusCode).toBe(200);
+    expect(aPublic.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('ignores the query string when classifying a public reference path', async () => {
+    const app = await buildProxiedApp();
+    const first = await app.inject({
+      method: 'GET', url: '/public/translations?locale=en', headers: { 'x-forwarded-for': '198.51.100.7' },
+    });
+    const second = await app.inject({
+      method: 'GET', url: '/public/translations?locale=ar', headers: { 'x-forwarded-for': '198.51.100.7' },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(429);
+    await app.close();
+  });
+});
+
+describe('CZ-034 rate-limit — actual 429 response through Fastify injection', () => {
+  it('returns the plugin 429 status/body and exposes rate-limit headers', async () => {
+    const app = Fastify({ logger: false });
+    await app.register(rateLimit, {
+      max: 1,
+      timeWindow: '1 minute',
+      keyGenerator: (request) => resolveRateLimitKey(request.ip, request.url),
+    });
+    app.get('/auth/me', async () => ({ ok: true }));
+    await app.ready();
+
+    const first = await app.inject({ method: 'GET', url: '/auth/me' });
+    const limited = await app.inject({ method: 'GET', url: '/auth/me' });
+
+    expect(first.statusCode).toBe(200);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({ statusCode: 429, error: 'Too Many Requests' });
+    expect(String(limited.json().message ?? '')).toMatch(/rate limit/i);
+    expect(String(limited.headers['x-ratelimit-limit'] ?? '')).toBe('1');
+    expect(String(limited.headers['x-ratelimit-remaining'] ?? '')).toBe('0');
+    expect(limited.headers['retry-after']).toBeDefined();
+    await app.close();
+  });
+});
+
+describe('CZ-034 rate-limit — window reset (deterministic clock)', () => {
+  it('refills the bucket after the configured time window elapses', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const app = Fastify({ logger: false });
+      await app.register(rateLimit, {
+        max: 1,
+        timeWindow: '1 minute',
+        keyGenerator: (request) => resolveRateLimitKey(request.ip, request.url),
+      });
+      app.get('/bookings', async () => ({ ok: true }));
+      await app.ready();
+
+      expect((await app.inject({ method: 'GET', url: '/bookings' })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: '/bookings' })).statusCode).toBe(429);
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:01.000Z'));
+      expect((await app.inject({ method: 'GET', url: '/bookings' })).statusCode).toBe(200);
+      await app.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

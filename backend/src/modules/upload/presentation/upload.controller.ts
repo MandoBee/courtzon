@@ -19,6 +19,12 @@ async function readFileBody(request: FastifyRequest): Promise<{ buffer: Buffer; 
   for await (const chunk of file.file) {
     chunks.push(chunk);
   }
+  // @fastify/multipart truncates at the configured 6MB ceiling but does not
+  // throw while the stream is drained. Reject explicitly so a truncated file
+  // can never reach storage, repository creation or success auditing.
+  if (file.file.truncated) {
+    throw Object.assign(new Error('Uploaded file exceeds the maximum allowed size'), { statusCode: 400 });
+  }
   const buffer = Buffer.concat(chunks);
   return { buffer, mimeType: file.mimetype, originalName: file.filename };
 }

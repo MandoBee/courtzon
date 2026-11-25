@@ -77,7 +77,10 @@ class BruteForceService {
   async getLockoutTTL(identifier: string): Promise<number> {
     const redis = getRedisClient();
     const lockoutKey = this.getLockoutKey(identifier);
-    return (await redis.ttl(lockoutKey)) || 0;
+    const ttl = await redis.ttl(lockoutKey);
+    // Redis: -2 = key missing/expired, -1 = key exists with no expiry.
+    // Normalize only the expired/missing sentinel; preserve -1 deliberately.
+    return ttl === -2 ? 0 : ttl;
   }
 }
 

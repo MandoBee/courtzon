@@ -25,6 +25,22 @@ const BLOCKED_EXTENSIONS = [
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB
 
+// A valid raster prefix does not prove the payload is raster data. Detect
+// SVG/XML markers inside the uploaded bytes so a forged signature cannot smuggle
+// markup past the magic-byte check. Non-image formats (e.g. PDF) keep their
+// existing validation contract and are intentionally not scanned here.
+const SVG_XML_PATTERNS = [
+  /<\s*svg[\s/>]/i,
+  /<\?xml/i,
+  /<!\s*doctype\s+svg/i,
+];
+
+function containsSvgXmlContent(buffer: Buffer, mimeType: string): boolean {
+  if (!mimeType.startsWith('image/')) return false;
+  const sample = buffer.subarray(0, Math.min(buffer.length, 8192)).toString('latin1');
+  return SVG_XML_PATTERNS.some((pattern) => pattern.test(sample));
+}
+
 class UploadService {
   private processor: SharpProcessor;
   private storage: StorageProvider;
@@ -45,7 +61,7 @@ class UploadService {
 
     const ext = extname(originalName).toLowerCase();
     if (BLOCKED_EXTENSIONS.includes(ext)) {
-      throw Object.assign(new Error(`File extension .${ext} is not allowed`), { statusCode: 400 });
+      throw Object.assign(new Error(`File extension ${ext} is not allowed`), { statusCode: 400 });
     }
 
     if (mimeType === 'image/svg+xml' || ext === '.svg' || ext === '.svgz') {
@@ -53,6 +69,10 @@ class UploadService {
     }
 
     this.validateMagicBytes(buffer, mimeType);
+
+    if (containsSvgXmlContent(buffer, mimeType)) {
+      throw Object.assign(new Error('SVG/XML content is not allowed for image uploads'), { statusCode: 400 });
+    }
   }
 
   private validateMagicBytes(buffer: Buffer, mimeType: string): void {
