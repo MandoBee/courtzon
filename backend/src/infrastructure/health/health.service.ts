@@ -13,6 +13,37 @@ import { join } from 'node:path';
 const log = createModuleLogger('health');
 const startTime = Date.now();
 
+/**
+ * Public health responses expose stable codes instead of raw driver errors.
+ * Keep a safe, bounded internal record of each component failure transition so
+ * the original error class is still observable without logging credentials,
+ * hosts, ports or filesystem paths embedded in `err.message`.
+ */
+type HealthComponent = 'database' | 'redis' | 'storage';
+const lastObservedFailure = new Map<HealthComponent, string>();
+
+function safeDiagnosticToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const token = value.trim();
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(token) ? token : undefined;
+}
+
+function observeComponentFailure(component: HealthComponent, error?: unknown): void {
+  const errorName = safeDiagnosticToken((error as { name?: unknown } | undefined)?.name);
+  const errorCode = safeDiagnosticToken((error as { code?: unknown } | undefined)?.code);
+  const signature = `${errorName ?? ''}|${errorCode ?? ''}`;
+  if (lastObservedFailure.get(component) === signature) return;
+  lastObservedFailure.set(component, signature);
+  log.warn(
+    { component, errorName, errorCode },
+    'Health component failure; detailed error withheld from public responses',
+  );
+}
+
+function observeComponentRecovery(component: HealthComponent): void {
+  lastObservedFailure.delete(component);
+}
+
 export interface HealthStatus {
   status: 'ok' | 'degraded' | 'down';
   service: string;
@@ -37,9 +68,14 @@ async function checkDatabase(): Promise<{ status: string; latencyMs?: number; er
   try {
     const pool = getPool();
     const [rows] = await pool.execute<any[]>('SELECT 1 AS ok');
-    if (rows?.[0]?.ok !== 1) return { status: 'error', error: 'Unexpected response', latencyMs: Date.now() - start };
+    if (rows?.[0]?.ok !== 1) {
+      observeComponentFailure('database');
+      return { status: 'error', error: 'Unexpected response', latencyMs: Date.now() - start };
+    }
+    observeComponentRecovery('database');
     return { status: 'ok', latencyMs: Date.now() - start };
   } catch (err: any) {
+    observeComponentFailure('database', err);
     return { status: 'down', error: err.message, latencyMs: Date.now() - start };
   }
 }
@@ -49,9 +85,14 @@ async function checkRedis(): Promise<{ status: string; latencyMs?: number; error
   try {
     const redis = getRedisClient();
     const result = await redis.ping();
-    if (result !== 'PONG') return { status: 'error', error: 'Unexpected response', latencyMs: Date.now() - start };
+    if (result !== 'PONG') {
+      observeComponentFailure('redis');
+      return { status: 'error', error: 'Unexpected response', latencyMs: Date.now() - start };
+    }
+    observeComponentRecovery('redis');
     return { status: 'ok', latencyMs: Date.now() - start };
   } catch (err: any) {
+    observeComponentFailure('redis', err);
     return { status: 'down', error: err.message, latencyMs: Date.now() - start };
   }
 }
@@ -110,12 +151,15 @@ export async function healthDatabase(): Promise<{
     const pool = getPool();
     const [rows] = await pool.execute<any[]>('SELECT 1 AS ok');
     if (rows?.[0]?.ok !== 1) {
+      observeComponentFailure('database');
       return { status: 'error', database: 'disconnected', tables: 0, latencyMs: Date.now() - start, error: 'Unexpected response' };
     }
     const [tables] = await pool.execute<any[]>('SHOW TABLES');
     const dbName = process.env.DB_NAME || 'courtzon_v3';
+    observeComponentRecovery('database');
     return { status: 'ok', database: 'connected', tables: tables.length, latencyMs: Date.now() - start };
   } catch (err: any) {
+    observeComponentFailure('database', err);
     return { status: 'down', database: 'disconnected', tables: 0, latencyMs: Date.now() - start, error: err.message };
   }
 }
@@ -127,9 +171,14 @@ export async function healthRedis(): Promise<{
   try {
     const redis = getRedisClient();
     const result = await redis.ping();
-    if (result !== 'PONG') return { status: 'error', connected: false, latencyMs: Date.now() - start, error: 'Unexpected response' };
+    if (result !== 'PONG') {
+      observeComponentFailure('redis');
+      return { status: 'error', connected: false, latencyMs: Date.now() - start, error: 'Unexpected response' };
+    }
+    observeComponentRecovery('redis');
     return { status: 'ok', connected: true, latencyMs: Date.now() - start };
   } catch (err: any) {
+    observeComponentFailure('redis', err);
     return { status: 'down', connected: false, latencyMs: Date.now() - start, error: err.message };
   }
 }
@@ -152,6 +201,7 @@ export async function healthStorage(): Promise<{
       const s = statfsSync(uploadDir);
       freeDiskMb = Math.round((s.bsize * s.bavail) / (1024 * 1024));
     } catch { /* statfs may not be available */ }
+    observeComponentRecovery('storage');
     return {
       status: writable ? 'ok' : 'degraded',
       uploadDir,
@@ -159,6 +209,7 @@ export async function healthStorage(): Promise<{
       freeDiskMb,
     };
   } catch (err: any) {
+    observeComponentFailure('storage', err);
     return {
       status: 'down',
       uploadDir: '',

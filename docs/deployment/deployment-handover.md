@@ -370,8 +370,9 @@ MAIL_USER=<smtp-user>
 MAIL_PASS=<smtp-password>
 MAIL_FROM=CourtZon <noreply@courtzon.cloud>
 
-# Monitoring
-METRICS_TOKEN=<random-token>
+# Observability / docs tokens (separate, no fallback)
+METRICS_TOKEN=<replace-with-strong-metrics-token>   # /metrics only
+# API_DOCS_TOKEN=<replace-with-strong-api-docs-token> # required only if ENABLE_API_DOCS=true
 ```
 
 ### Frontend Build Arguments (place in Coolify build args for `courtzon-frontend`)
@@ -678,7 +679,8 @@ curl -X POST https://api.courtzon.cloud/auth/login \
 - [ ] Backend uploads volume persisted
 - [ ] SSL certificates active for all 4 domains
 - [ ] DNS propagated for all domains
-- [ ] Monitoring endpoint accessible with `METRICS_TOKEN`
+- [ ] Monitoring endpoint `/metrics` accessible only with Bearer `METRICS_TOKEN`
+- [ ] If docs enabled, `/docs` and `/openapi.json` accessible only with Bearer `API_DOCS_TOKEN` (never `METRICS_TOKEN`)
 
 ### Data Integrity
 

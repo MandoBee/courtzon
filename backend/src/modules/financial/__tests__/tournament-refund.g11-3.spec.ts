@@ -119,9 +119,11 @@ describe('G11.3 — tournament FULL refund accounting contract', () => {
 
 describe('G11.3 — refund service contract (guard order, no partial refunds, no re-pricing)', () => {
   const svc = be('src/modules/tournaments/application/tournament-refund.service.ts');
+  const drawRepository = be('src/modules/tournaments/infrastructure/repositories/participant-draw.repository.ts');
+  const settlementRepository = be('src/modules/settlement/infrastructure/repositories/gateway-settlement.repository.ts');
 
   it('execution performs the AUTHORITATIVE draw-lock check under a row lock', () => {
-    expect(svc).toContain('FROM tournament_draws WHERE tournament_id = ? AND is_current = 1 FOR UPDATE');
+    expect(drawRepository).toContain('FROM tournament_draws WHERE tournament_id = ? AND is_current = 1 FOR UPDATE');
     // G11.8 refactor: the check lives in the shared execution core used by BOTH
     // the organisation approval and the player self-service paths.
     expect(svc).toContain('assertDrawNotLockedAtExecution(tournamentId, conn)');
@@ -130,8 +132,7 @@ describe('G11.3 — refund service contract (guard order, no partial refunds, no
 
   it('payment-scoped settlement detach is used, never batch reversal', () => {
     expect(svc).toContain('gatewaySettlementService.detachPaymentTransaction(paymentId, conn)');
-    const settlementService = be('src/modules/settlement/application/gateway-settlement.service.ts');
-    expect(settlementService).toContain('gateway_settlement_id IS NOT NULL');
+    expect(settlementRepository).toContain('gateway_settlement_id IS NOT NULL');
     expect(svc).not.toContain('gatewaySettlementService.reverse');
   });
 

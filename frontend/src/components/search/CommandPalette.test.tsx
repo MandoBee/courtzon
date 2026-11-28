@@ -42,13 +42,17 @@ const storeState = {
   clearRecent: vi.fn(),
 };
 
+const mockUseGlobalSearch = vi.fn(() => storeState);
+
 vi.mock('./SearchProvider', () => ({
+  useGlobalSearch: () => mockUseGlobalSearch(),
   useSearchStore: (selector?: any) => (selector ? selector(storeState) : storeState),
 }));
 
 describe('CommandPalette adminCommands effect', () => {
   beforeEach(() => {
     buildAdminCommandsSpy.mockClear();
+    mockUseGlobalSearch.mockClear();
     storeState.isOpen = true;
     storeState.query = '';
     mockUser.permissions = ['marketplace.view'];
@@ -66,6 +70,7 @@ describe('CommandPalette adminCommands effect', () => {
     });
 
     expect(buildAdminCommandsSpy).toHaveBeenCalledTimes(1);
+    expect(mockUseGlobalSearch, 'palette must mount the global Ctrl+K handler').toHaveBeenCalled();
   });
 
   it('does not regenerate commands on rerender with stable permissions', async () => {

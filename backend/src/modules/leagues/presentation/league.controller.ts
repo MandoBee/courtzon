@@ -8,6 +8,7 @@ import { statisticsService } from '../application/statistics.service.js';
 import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
 import { fixtureRepository } from '../infrastructure/repositories/fixture.repository.js';
 import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
+import { leaguePresentationRepository } from '../infrastructure/repositories/league-presentation.repository.js';
 import {
   CreateSeasonSchema, UpdateSeasonSchema, ListSeasonsQuerySchema,
   CreateLeagueSchema, UpdateLeagueSchema, ListLeaguesQuerySchema,
@@ -15,9 +16,6 @@ import {
   RegisterTeamSchema, RecordResultSchema, AssignCourtSchema, AssignRefereeSchema,
 } from './league.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
-import { getPool } from '../../../database/mysql.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 function getUserId(request: FastifyRequest): number { return (request as any).userId; }
 function getUserAgent(request: FastifyRequest): string | undefined {
@@ -391,11 +389,7 @@ export async function getStandingsHandler(request: FastifyRequest, reply: Fastif
     const data = await standingService.getStandings(Number(division_id));
     return reply.send({ data });
   }
-  const pool = getPool();
-  const [divisions] = await pool.query<RowData>(
-    'SELECT id FROM league_divisions WHERE league_id = ? ORDER BY tier',
-    [Number(id)],
-  );
+  const divisions = await leaguePresentationRepository.findDivisionIdsForStandings(Number(id));
   const result: Record<number, any> = {};
   for (const d of divisions) {
     result[d.id] = await standingService.getStandings(d.id);
@@ -406,11 +400,7 @@ export async function getStandingsHandler(request: FastifyRequest, reply: Fastif
 export async function recalculateStandingsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { id } = request.params as any;
-  const pool = getPool();
-  const [divisions] = await pool.query<RowData>(
-    'SELECT id FROM league_divisions WHERE league_id = ?',
-    [Number(id)],
-  );
+  const divisions = await leaguePresentationRepository.findDivisionIdsForRecalculation(Number(id));
   for (const d of divisions) {
     await standingService.recalculate(d.id);
   }
@@ -440,11 +430,7 @@ export async function getPlayerStatsHandler(request: FastifyRequest, reply: Fast
 export async function recalculateStatsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { id } = request.params as any;
-  const pool = getPool();
-  const [divisions] = await pool.query<RowData>(
-    'SELECT id FROM league_divisions WHERE league_id = ?',
-    [Number(id)],
-  );
+  const divisions = await leaguePresentationRepository.findDivisionIdsForRecalculation(Number(id));
   for (const d of divisions) {
     await statisticsService.recalculatePlayerStats(d.id);
     await statisticsService.recalculateTeamStats(d.id);
@@ -458,16 +444,7 @@ export async function recalculateStatsHandler(request: FastifyRequest, reply: Fa
 
 export async function getMyLeaguesHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = getPool();
-  const [rows] = await pool.query<RowData>(
-    `SELECT lt.*, ld.name AS division_name, l.name AS league_name, l.code AS league_code
-     FROM league_teams lt
-     JOIN league_divisions ld ON ld.id = lt.division_id
-     JOIN leagues l ON l.id = ld.league_id
-     WHERE lt.captain_id = ? OR JSON_CONTAINS(lt.player_ids, CAST(? AS JSON), '$')
-     ORDER BY l.created_at DESC`,
-    [userId, JSON.stringify(userId)],
-  );
+  const rows = await leaguePresentationRepository.findMyLeagues(userId);
   return reply.send(rows);
 }
 

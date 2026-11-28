@@ -109,6 +109,50 @@ describe('Organisation accounting reports — org scoping & isolation', () => {
     expect(revenue.balance).toBe(100);
   });
 
+  it('platform trial balance includes org-owned accounts and stays balanced (CZ-P6-001)', async () => {
+    // Regression for the +400.00 hierarchy artefact: the unscoped report reads
+    // every GL row but previously built its COA tree from global accounts only.
+    // An org-owned credit was therefore dropped from the tree while its global
+    // counterpart remained, and the imbalance was repeated at each level.
+    // chart_of_accounts.code is varchar(20); keep the unique suffix short.
+    const uniqueCode = `CZP6${Date.now().toString().slice(-8)}`;
+    const entryDate = '2099-01-15';
+    const [l3] = await pool.execute<RowData>(`SELECT id FROM chart_of_accounts WHERE code = 'LIABILITIES-TAX' AND organisation_id IS NULL LIMIT 1`);
+    const [created] = await pool.execute<RowData>(
+      `INSERT INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active)
+       VALUES (?, ?, 'CZ-P6-001 org tax liability', 'liability', 'credit', ?, 0, 1)`,
+      [orgB, uniqueCode, (l3 as any[])[0].id],
+    );
+    const orgAccountId = (created as any).insertId;
+    const glIds: number[] = [];
+    try {
+      // Balanced three-legged posting: 300 global DR / 200 global CR / 100 org CR.
+      for (const [accountId, debit, credit] of [[cashId, 300, 0], [revenueId, 0, 200], [orgAccountId, 0, 100]]) {
+        const [gl] = await pool.execute<RowData>(
+          `INSERT INTO general_ledger (period_id, organisation_id, account_id, entry_date, debit, credit, balance, created_by, reference_type, reference_id, description)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 1, 'journal', 99003, 'CZ-P6-001 regression')`,
+          [periodId, orgB, accountId, entryDate, debit, credit],
+        );
+        glIds.push((gl as any).insertId);
+      }
+
+      const global: any = await runReport('getTrialBalanceHandler', orgA, { from: entryDate, to: entryDate });
+      const rows = global.data as any[];
+      const orgRow = rows.find((r) => r.code === uniqueCode);
+      expect(orgRow, 'platform report must contain the org-owned account').toBeDefined();
+      expect(Number(orgRow.total_credits)).toBe(100);
+      const totalDebits = rows.reduce((s, r) => s + Number(r.total_debits), 0);
+      const totalCredits = rows.reduce((s, r) => s + Number(r.total_credits), 0);
+      expect(totalDebits, 'platform trial balance must be balanced').toBe(totalCredits);
+
+      const scoped: any = await runReport('orgTrialBalanceHandler', orgA, { from: entryDate, to: entryDate });
+      expect(scoped.data.some((r: any) => r.code === uniqueCode), 'org A must never see org B account').toBe(false);
+    } finally {
+      if (glIds.length) await pool.execute(`DELETE FROM general_ledger WHERE id IN (${glIds.map(() => '?').join(',')})`, glIds);
+      await pool.execute(`DELETE FROM chart_of_accounts WHERE id = ?`, [orgAccountId]);
+    }
+  });
+
   it('income statement excludes another organisation ledger and accounts', async () => {
     const res: any = await runReport('orgIncomeStatementHandler', orgA, { from: '2026-01-01', to: '2026-12-31' });
     // Org B owned account never appears in org A's income statement.

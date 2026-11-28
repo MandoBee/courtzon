@@ -1,6 +1,6 @@
-import { getPool } from '../../../database/mysql.js';
 import type mysql from 'mysql2/promise';
 import { rbacRepository } from '../infrastructure/repositories/rbac.repository.js';
+import { rbacApplicationRepository } from '../infrastructure/repositories/rbac-application.repository.js';
 import { permissionMatchesTemplate, TEMPLATE_SLUGS } from './role-permission-templates.js';
 import { ratingService } from '../../match-result/application/rating/rating.service.js';
 import { AppError, NotFoundError, ConflictError, ValidationError, ForbiddenError } from '../../../shared/errors/app-error.js';
@@ -36,8 +36,6 @@ function withEventFields(data: Record<string, unknown>): Record<string, unknown>
     timestamp: (data.timestamp as string) || new Date().toISOString(),
   };
 }
-
-type RowData = mysql.RowDataPacket[];
 
 /**
  * Strict permission-id normalisation for the platform role editor.
@@ -129,22 +127,9 @@ export class RBACService {
     const role = await rbacRepository.getRole(id);
     if (!role) throw new NotFoundError('Role');
     if (role.is_system) throw new Error('Cannot delete system roles');
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.execute(`DELETE FROM user_roles WHERE role_id = ?`, [id]);
-      await conn.execute(
-        'UPDATE roles SET deleted_at = NOW() WHERE id = ? AND is_system = FALSE',
-        [id],
-      );
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    await rbacApplicationRepository.withTransaction(async (tx) => {
+      await tx.deleteRoleAssignmentsAndSoftDelete(id);
+    });
   }
 
   /**
@@ -287,12 +272,7 @@ export class RBACService {
     // Referee is an independent actor — provision its identity row so the
     // Referee module never depends on another actor's profile table.
     if (role.slug === 'referee') {
-      const pool = getPool();
-      await pool.execute(
-        `INSERT INTO referees (user_id, status) VALUES (?, 'approved')
-         ON DUPLICATE KEY UPDATE status = 'approved', deleted_at = NULL`,
-        [userId],
-      );
+      await rbacApplicationRepository.provisionReferee(userId);
     }
     // Publication is fire-and-forget: it must never fail the assignment, but
     // the returned promise is handled explicitly so a publish failure can never
@@ -444,14 +424,8 @@ export class RBACService {
     if (isSuperAdmin) {
       throw new ConflictError('Cannot delete super admin users');
     }
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      const [userBookings] = await conn.execute(
-        `SELECT id FROM bookings WHERE user_id = ? AND booking_status IN (${CANCELLABLE_BOOKING_STATUSES.map(() => '?').join(',')})`,
-        [userId, ...CANCELLABLE_BOOKING_STATUSES],
-      );
+    await rbacApplicationRepository.withTransaction(async (tx) => {
+      const userBookings = await tx.findCancellableBookingIds(userId, CANCELLABLE_BOOKING_STATUSES);
       for (const b of userBookings as any[]) {
         const cancelCommand: Command = {
           commandId: `CancelBooking-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -468,29 +442,20 @@ export class RBACService {
         });
         if (cancelResult.status === 'error') throw new Error(`CancelBooking failed: ${cancelResult.message}`);
       }
-      await this.#cascadeDeleteUser(userId, conn);
-      const [result] = await conn.execute(
-        'UPDATE users SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
-        [userId],
-      );
-      if (!(result as { affectedRows: number }).affectedRows) {
+      await tx.cascadeDeleteUser(userId);
+      const affectedRows = await tx.softDeleteUser(userId);
+      if (!affectedRows) {
         throw new NotFoundError('User');
       }
-      await conn.commit();
-      // Post-commit only: the deletion is already durable, so publication is
-      // fire-and-forget and its rejection is logged, never rethrown into the
-      // transaction catch below (which would wrongly roll back a committed delete).
-      eventBusV2.emit(
-        'user:deleted',
-        withEventFields({ userId, actorId }),
-        { aggregateType: 'user', aggregateId: String(userId), aggregateVersion: 1 },
-      ).catch((err) => log.error({ err, eventName: 'user:deleted', userId }, 'rbac.event.publish_failed'));
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
+    // Post-commit only: the deletion is already durable, so publication is
+    // fire-and-forget and its rejection is logged, never rethrown into the
+    // transaction (which would wrongly roll back a committed delete).
+    eventBusV2.emit(
+      'user:deleted',
+      withEventFields({ userId, actorId }),
+      { aggregateType: 'user', aggregateId: String(userId), aggregateVersion: 1 },
+    ).catch((err) => log.error({ err, eventName: 'user:deleted', userId }, 'rbac.event.publish_failed'));
     return { id: userId, email: user.email, fullName: user.full_name };
   }
 
@@ -705,19 +670,13 @@ export class RBACService {
     pruned: number;
     roles: { slug: string; organisationId: number | null; target: number; granted: number; pruned: number }[];
   }> {
-    const pool = getPool();
-    const [permissions] = await pool.execute<RowData>(
-      'SELECT id, permission_key FROM permissions ORDER BY permission_key',
-    );
+    const permissions = await rbacApplicationRepository.listTemplatePermissions();
     const permByKey = new Map<string, number>();
     for (const p of permissions as any[]) {
       permByKey.set(p.permission_key as string, p.id as number);
     }
 
-    const [roles] = await pool.execute<RowData>(
-      `SELECT id, slug, name, organisation_id, is_system
-       FROM roles WHERE organisation_id IS NULL AND deleted_at IS NULL ORDER BY id`,
-    );
+    const roles = await rbacApplicationRepository.listGlobalRolesForTemplates();
 
     let totalGranted = 0;
     let totalPruned = 0;
@@ -739,19 +698,13 @@ export class RBACService {
         }
       }
 
-      const [existing] = await pool.execute<RowData>(
-        'SELECT permission_id FROM role_permissions WHERE role_id = ?',
-        [role.id],
-      );
+      const existing = await rbacApplicationRepository.listRolePermissionIds(role.id);
       const existingIds = new Set<number>((existing as any[]).map((r) => r.permission_id as number));
 
       let granted = 0;
       for (const permId of targetPermIds) {
         if (!existingIds.has(permId)) {
-          await pool.execute(
-            'INSERT IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)',
-            [role.id, permId],
-          );
+          await rbacApplicationRepository.grantRolePermission(role.id, permId);
           granted++;
         }
       }
@@ -760,10 +713,7 @@ export class RBACService {
       if (prune && !isSuperAdmin) {
         for (const permId of existingIds) {
           if (!targetPermIds.has(permId)) {
-            await pool.execute(
-              'DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?',
-              [role.id, permId],
-            );
+            await rbacApplicationRepository.revokeRolePermission(role.id, permId);
             pruned++;
           }
         }
@@ -783,79 +733,15 @@ export class RBACService {
     // Ensure platform.admin on super_admin (API adminGuard fallback)
     const platformAdminId = permByKey.get('platform.admin');
     if (platformAdminId) {
-      const [superRoles] = await pool.execute<RowData>(
-        `SELECT id FROM roles
-          WHERE slug IN ('super_admin', 'super-admin')
-            AND organisation_id IS NULL
-            AND deleted_at IS NULL`,
-      );
+      const superRoles = await rbacApplicationRepository.listSuperAdminRoleIds();
       for (const r of superRoles as any[]) {
-        await pool.execute(
-          'INSERT IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)',
-          [r.id, platformAdminId],
-        );
+        await rbacApplicationRepository.grantRolePermission(r.id, platformAdminId);
       }
     }
 
     return { granted: totalGranted, pruned: totalPruned, roles: summary };
   }
 
-  async #cascadeDeleteUser(userId: number, conn: any): Promise<void> {
-    await conn.execute(
-      `UPDATE user_sessions SET is_revoked = TRUE WHERE user_id = ? AND is_revoked = FALSE`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE coach_sessions cs LEFT JOIN coach_profiles cp ON cp.id = cs.coach_id
-       SET cs.status = 'cancelled'
-       WHERE (cp.user_id = ? OR cs.player_id = ?) AND cs.status IN ('scheduled', 'confirmed', 'in_progress')`,
-      [userId, userId],
-    );
-    await conn.execute(
-      `UPDATE coach_org_agreements coa INNER JOIN coach_profiles cp ON cp.id = coa.coach_id
-       SET coa.status = 'rejected', coa.is_active = 0
-       WHERE cp.user_id = ? AND coa.status = 'pending'`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE coach_profiles SET deleted_at = NOW(), status = 'rejected'
-       WHERE user_id = ? AND deleted_at IS NULL`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE professional_profiles SET is_available = 0 WHERE user_id = ?`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE seller_profiles SET deleted_at = NOW() WHERE user_id = ? AND deleted_at IS NULL`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE referees SET deleted_at = NOW(), status = 'inactive'
-       WHERE user_id = ? AND deleted_at IS NULL`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE branch_player_access SET status = 'rejected', review_note = 'User deleted'
-       WHERE player_id = ? AND status = 'pending'`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE organisation_upgrade_requests
-       SET status = 'rejected', notes = CONCAT(COALESCE(notes, ''), ' | Requester deleted')
-       WHERE requested_by = ? AND status = 'pending'`,
-      [userId],
-    );
-    await conn.execute(
-      `UPDATE withdrawal_requests SET status = 'cancelled' WHERE user_id = ? AND status = 'pending'`,
-      [userId],
-    );
-    await conn.execute(`DELETE FROM user_roles WHERE user_id = ?`, [userId]);
-    await conn.execute(
-      `UPDATE users SET account_status = 'deleted' WHERE id = ? AND deleted_at IS NULL`,
-      [userId],
-    );
-  }
 }
 
 export const rbacService = new RBACService();

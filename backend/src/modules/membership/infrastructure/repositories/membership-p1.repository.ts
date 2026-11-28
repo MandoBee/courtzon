@@ -53,6 +53,17 @@ class MembershipP1Repository {
     );
   }
 
+  /** Count branches that exist, belong to the org and are not soft-deleted. */
+  async countBranchesOwnedByOrg(orgId: number, branchIds: number[]): Promise<number> {
+    const pool = getPool();
+    const placeholders = branchIds.map(() => '?').join(', ');
+    const [rows] = await pool.execute<Row[]>(
+      `SELECT COUNT(*) AS c FROM branches WHERE id IN (${placeholders}) AND organisation_id = ? AND deleted_at IS NULL`,
+      [...branchIds, orgId],
+    );
+    return Number((rows[0] as { c: number }).c);
+  }
+
   // ── Plans ────────────────────────────────────────────────────────────────
   async findPlanById(planId: number): Promise<MembershipPlanRow | null> {
     const pool = getPool();
@@ -507,6 +518,18 @@ class MembershipP1Repository {
       `UPDATE payment_transactions SET payment_status = 'paid', paid_at = NOW() WHERE id = ? AND payment_status != 'paid'`,
       [paymentId],
     );
+  }
+
+  async findPendingPayment(subscriptionId: number, method: string, userId: number): Promise<Row | null> {
+    const pool = getPool();
+    const [rows] = await pool.execute<Row[]>(
+      `SELECT id, amount FROM payment_transactions
+       WHERE reference_type = 'membership_subscription' AND reference_id = ? AND payment_method = ?
+         AND user_id = ? AND payment_status = 'pending'
+       ORDER BY id DESC LIMIT 1`,
+      [subscriptionId, method, userId],
+    );
+    return rows[0] || null;
   }
 
   // ── Invoice (reuse invoices + invoice_items) ─────────────────────────────

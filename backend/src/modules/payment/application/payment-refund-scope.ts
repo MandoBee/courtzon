@@ -1,4 +1,4 @@
-import { getPool } from '../../../database/mysql.js';
+import { paymentRefundScopeRepository } from '../infrastructure/repositories/payment-refund-scope.repository.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
 
 /**
@@ -74,7 +74,6 @@ export async function resolvePaymentRefundScope(
 ): Promise<PaymentRefundScope> {
   const paymentId = Number(payment.id);
   const referenceType = String(payment.reference_type || '').trim();
-  const pool = getPool();
 
   if (!referenceType) {
     throw new ConflictError(
@@ -103,20 +102,12 @@ export async function resolvePaymentRefundScope(
       if (!id) {
         throw new ConflictError(`Payment ${paymentId} has no booking reference — refusing to refund`);
       }
-      const [found] = await pool.execute<any[]>(
-        'SELECT id, organisation_id FROM bookings WHERE id = ? LIMIT 1',
-        [id],
-      );
-      rows = found as any[];
+      rows = await paymentRefundScopeRepository.findBookingById(id);
     } else {
       if (!seriesId) {
         throw new ConflictError(`Payment ${paymentId} has no booking-series reference — refusing to refund`);
       }
-      const [found] = await pool.execute<any[]>(
-        'SELECT id, organisation_id FROM bookings WHERE series_id = ? ORDER BY id',
-        [seriesId],
-      );
-      rows = found as any[];
+      rows = await paymentRefundScopeRepository.findBookingsBySeriesId(seriesId);
     }
 
     if (!rows.length) {
@@ -149,19 +140,7 @@ export async function resolvePaymentRefundScope(
 
     // One card payment can cover a whole multi-seller checkout group. Every
     // sibling order's items belong to the same money movement.
-    const [items] = await pool.execute<any[]>(
-      `SELECT oi.id AS item_id, oi.seller_id AS organisation_id
-         FROM order_items oi
-         JOIN orders o ON o.id = oi.order_id
-        WHERE o.id = ?
-           OR (
-             o.checkout_group_id IS NOT NULL
-             AND o.checkout_group_id = (SELECT checkout_group_id FROM orders WHERE id = ?)
-           )
-        ORDER BY oi.id`,
-      [orderId, orderId],
-    );
-    const rows = items as any[];
+    const rows = await paymentRefundScopeRepository.findOrderItemsByOrderId(orderId);
     if (!rows.length) {
       throw new ConflictError(
         `Payment ${paymentId} order ${orderId} has no order items — refusing to refund an unresolvable composition`,
@@ -187,15 +166,8 @@ export async function resolvePaymentRefundScope(
     if (!enrollmentId) {
       throw new ConflictError(`Payment ${paymentId} has no academy enrollment reference — refusing to refund`);
     }
-    const [rows] = await pool.execute<any[]>(
-      `SELECT p.organisation_id
-         FROM academy_enrollments e
-         JOIN academy_programs p ON p.id = e.program_id
-        WHERE e.id = ?
-        LIMIT 1`,
-      [enrollmentId],
-    );
-    const organisationId = toInt((rows as any[])[0]?.organisation_id);
+    const rows = await paymentRefundScopeRepository.findAcademyProgramOrganisation(enrollmentId);
+    const organisationId = toInt(rows[0]?.organisation_id);
     if (!organisationId) {
       throw new ConflictError(
         `Payment ${paymentId} academy enrollment ${enrollmentId} has no resolvable organisation — refusing to refund`,
@@ -215,15 +187,8 @@ export async function resolvePaymentRefundScope(
     if (!registrationId) {
       throw new ConflictError(`Payment ${paymentId} has no tournament registration reference — refusing to refund`);
     }
-    const [rows] = await pool.execute<any[]>(
-      `SELECT t.organisation_id
-         FROM tournament_registrations r
-         JOIN tournaments t ON t.id = r.tournament_id
-        WHERE r.id = ?
-        LIMIT 1`,
-      [registrationId],
-    );
-    const organisationId = toInt((rows as any[])[0]?.organisation_id);
+    const rows = await paymentRefundScopeRepository.findTournamentOrganisation(registrationId);
+    const organisationId = toInt(rows[0]?.organisation_id);
     if (!organisationId) {
       throw new ConflictError(
         `Payment ${paymentId} tournament registration ${registrationId} has no resolvable organisation — refusing to refund`,
@@ -243,21 +208,15 @@ export async function resolvePaymentRefundScope(
     if (!subscriptionId) {
       throw new ConflictError(`Payment ${paymentId} has no membership subscription reference — refusing to refund`);
     }
-    const [subs] = await pool.execute<any[]>(
-      'SELECT id, organisation_id FROM membership_subscriptions WHERE id = ? LIMIT 1',
-      [subscriptionId],
-    );
-    const organisationId = toInt((subs as any[])[0]?.organisation_id);
+    const subs = await paymentRefundScopeRepository.findMembershipSubscription(subscriptionId);
+    const organisationId = toInt(subs[0]?.organisation_id);
     if (!organisationId) {
       throw new ConflictError(
         `Payment ${paymentId} membership subscription ${subscriptionId} has no resolvable organisation — refusing to refund`,
       );
     }
-    const [installments] = await pool.execute<any[]>(
-      'SELECT id FROM membership_installments WHERE payment_transaction_id = ? ORDER BY id',
-      [paymentId],
-    );
-    const installmentIds = (installments as any[]).map((r) => Number(r.id));
+    const installments = await paymentRefundScopeRepository.findMembershipInstallmentsByPayment(paymentId);
+    const installmentIds = installments.map((r) => Number(r.id));
     return {
       paymentId,
       referenceType,

@@ -58,8 +58,12 @@ describe('P1-4 — Referee assignment notification wiring', () => {
       path.resolve(process.cwd(), 'src/modules/leagues/application/fixture.service.ts'),
       'utf8',
     );
-    // Emitter wiring: resolves referee user_id and emits the typed event.
-    expect(leagueSource).toContain(`SELECT user_id FROM referees`);
+    // Emitter wiring: resolves referee user_id through the repository and emits the typed event.
+    const fixtureRepositorySource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/modules/leagues/infrastructure/repositories/fixture.repository.ts'),
+      'utf8',
+    );
+    expect(fixtureRepositorySource).toContain(`SELECT user_id FROM referees`);
     expect(leagueSource).toContain(`emit('referee:assigned'`);
     expect(leagueSource).toContain(`matchType: 'league'`);
   });
@@ -71,7 +75,11 @@ describe('P1-4 — Referee assignment notification wiring', () => {
       path.resolve(process.cwd(), 'src/modules/tournaments/application/tournament.service.ts'),
       'utf8',
     );
-    expect(tournamentSource).toContain(`SELECT user_id FROM referees`);
+    const tournamentRefereeRepositorySource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/modules/tournaments/infrastructure/repositories/tournament-referee.repository.ts'),
+      'utf8',
+    );
+    expect(tournamentRefereeRepositorySource).toContain(`SELECT user_id FROM referees`);
     expect(tournamentSource).toContain(`emit('referee:assigned'`);
     expect(tournamentSource).toContain(`emitRefereeAssigned(match, refereeId, 'tournament')`);
   });

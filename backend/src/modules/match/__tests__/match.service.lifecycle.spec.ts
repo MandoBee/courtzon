@@ -22,11 +22,35 @@ const matchmaking = vi.hoisted(() => ({ sendInvitations: vi.fn() }));
 const invitations = vi.hoisted(() => ({ expireByMatchId: vi.fn(), autoRejectPendingByMatchId: vi.fn() }));
 const joinRequests = vi.hoisted(() => ({ autoRejectPendingByMatchId: vi.fn() }));
 
+const dbConn = vi.hoisted(() => ({
+  beginTransaction: vi.fn(async () => undefined),
+  commit: vi.fn(async () => undefined),
+  rollback: vi.fn(async () => undefined),
+  release: vi.fn(() => undefined),
+}));
+const lifecycleRepo = vi.hoisted(() => ({
+  findMatchIdByBooking: vi.fn(),
+  findBookingForMatch: vi.fn(),
+  insertPublicMatch: vi.fn(),
+  findBookingMatchmakingRequest: vi.fn(),
+  insertPublicDetails: vi.fn(),
+  insertTournamentMatch: vi.fn(),
+}));
+const participantRepo = vi.hoisted(() => ({ insertHost: vi.fn(), insertSeeds: vi.fn() }));
+const matchResultRepo = vi.hoisted(() => ({
+  findFormatById: vi.fn(),
+  resolveDefaultFormatForSport: vi.fn(),
+  findActiveRuleSetForFormat: vi.fn(),
+}));
+
 const poolExecute = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../database/mysql.js', () => ({
-  getPool: () => ({ execute: poolExecute, getConnection: async () => ({}) }),
+  getPool: () => ({ execute: poolExecute, getConnection: async () => dbConn }),
 }));
+vi.mock('../infrastructure/repositories/match-lifecycle.repository.js', () => ({ matchLifecycleRepository: lifecycleRepo }));
+vi.mock('../infrastructure/repositories/participant.repository.js', () => ({ participantRepository: participantRepo }));
+vi.mock('../../match-result/infrastructure/match-result.repository.js', () => ({ matchResultRepository: matchResultRepo }));
 vi.mock('../application/events/match-event-publisher.js', () => ({ matchEventPublisher: publisher }));
 vi.mock('../infrastructure/repositories/match.repository.js', () => ({ matchRepository: repo }));
 vi.mock('../application/services/matchmaking.service.js', () => ({ matchmakingService: matchmaking }));
@@ -121,5 +145,60 @@ describe('MatchService lifecycle', () => {
       expect(publisher.publish).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'match:updated', payload: expect.objectContaining({ matchId: 1 }) }));
       expect(publisher.publish).toHaveBeenCalledWith(expect.objectContaining({ type: 'match:updated', payload: expect.objectContaining({ matchId: 2 }) }));
     });
+  });
+});
+
+describe('MatchService — transaction lifecycle after COMMIT', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function armCreateFromBooking() {
+    lifecycleRepo.findMatchIdByBooking.mockResolvedValue([]);
+    lifecycleRepo.findBookingForMatch.mockResolvedValue([{ id: 501, user_id: 42, sport_id: 7 }]);
+    matchResultRepo.resolveDefaultFormatForSport.mockResolvedValue(null);
+    lifecycleRepo.insertPublicMatch.mockResolvedValue(777);
+    lifecycleRepo.findBookingMatchmakingRequest.mockResolvedValue({});
+    lifecycleRepo.insertPublicDetails.mockResolvedValue(undefined);
+    participantRepo.insertHost.mockResolvedValue(undefined);
+    repo.findById.mockResolvedValue({ id: 777 });
+  }
+
+  it('does not roll back a committed public match when post-commit publish fails', async () => {
+    armCreateFromBooking();
+    publisher.publish.mockRejectedValueOnce(new Error('publish failed'));
+
+    await expect(matchService.createFromBooking(501, 'public_match')).rejects.toThrow('publish failed');
+
+    expect(dbConn.commit).toHaveBeenCalledTimes(1);
+    expect(dbConn.rollback).not.toHaveBeenCalled();
+    expect(dbConn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back exactly once on a pre-commit write failure', async () => {
+    armCreateFromBooking();
+    lifecycleRepo.insertPublicMatch.mockRejectedValueOnce(new Error('insert failed'));
+
+    await expect(matchService.createFromBooking(501, 'public_match')).rejects.toThrow('insert failed');
+
+    expect(dbConn.commit).not.toHaveBeenCalled();
+    expect(dbConn.rollback).toHaveBeenCalledTimes(1);
+    expect(dbConn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not roll back a committed tournament match when post-commit publish fails', async () => {
+    lifecycleRepo.insertTournamentMatch.mockResolvedValue(888);
+    participantRepo.insertSeeds.mockResolvedValue(undefined);
+    repo.findById.mockResolvedValue({ id: 888 });
+    publisher.publish.mockRejectedValueOnce(new Error('publish failed'));
+
+    await expect(matchService.createForTournament({
+      sportId: 7, tournamentId: 9, formatId: null, formatSnapshot: null,
+      ruleSetId: null, ruleSnapshot: null, participants: [{ userId: 42 }],
+    } as any)).rejects.toThrow('publish failed');
+
+    expect(dbConn.commit).toHaveBeenCalledTimes(1);
+    expect(dbConn.rollback).not.toHaveBeenCalled();
+    expect(dbConn.release).toHaveBeenCalledTimes(1);
   });
 });

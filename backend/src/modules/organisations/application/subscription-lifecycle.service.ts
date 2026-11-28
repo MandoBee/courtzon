@@ -1,11 +1,10 @@
-import type mysql from 'mysql2/promise';
 import { withTransaction } from '../../../database/database.transaction.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { subscriptionLifecycleRepository } from '../infrastructure/repositories/subscription-lifecycle.repository.js';
 
 const log = createModuleLogger('subscription-lifecycle');
-type RowData = mysql.RowDataPacket[];
 
 const REMINDER_INTERVALS = [30, 14, 7, 5, 3, 1] as const;
 
@@ -22,31 +21,15 @@ const REMINDER_INTERVALS = [30, 14, 7, 5, 3, 1] as const;
 export async function activateDueRenewals(): Promise<{ promoted: number }> {
   let promoted = 0;
   await withTransaction(async (conn) => {
-    const [rows] = await conn.execute<RowData>(
-      `SELECT s.id, s.organisation_id, s.plan_id, s.start_date, s.end_date,
-              o.owner_id,
-              COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.plan_snapshot, '$.planName')), 'Unknown') as plan_name
-       FROM organisation_subscriptions s
-       JOIN organisations o ON o.id = s.organisation_id
-       WHERE s.subscription_status = 'pending' AND s.start_date IS NOT NULL AND s.start_date <= CURDATE()
-       FOR UPDATE`,
-    );
+    const rows = await subscriptionLifecycleRepository.findDueRenewals(conn);
 
     for (const sub of rows as any[]) {
-      await conn.execute(
-        `UPDATE organisation_subscriptions SET subscription_status = 'active', updated_at = NOW() WHERE id = ?`,
-        [sub.id],
-      );
+      await subscriptionLifecycleRepository.activateRenewal(conn, sub.id);
       // Exactly one effective subscription: close every other live row this
       // promotion supersedes. Unconditional (not just end_date < start) so an
       // admin plan reassignment made inside the overlap window cannot survive
       // alongside the promoted renewal — never two simultaneous actives.
-      await conn.execute(
-        `UPDATE organisation_subscriptions SET subscription_status = 'expired', updated_at = NOW()
-         WHERE organisation_id = ? AND id <> ?
-           AND subscription_status IN ('active', 'suspended', 'pending')`,
-        [sub.organisation_id, sub.id],
-      );
+      await subscriptionLifecycleRepository.expireSupersededSubscriptions(conn, sub.organisation_id, sub.id);
 
       eventBusV2.emit('organisation:subscription-status-changed', {
         organisationId: sub.organisation_id,
@@ -81,20 +64,10 @@ export async function activateDueRenewals(): Promise<{ promoted: number }> {
 export async function expireSubscriptions(): Promise<{ expired: number }> {
   let expired = 0;
   await withTransaction(async (conn) => {
-    const [rows] = await conn.execute<RowData>(
-      `SELECT s.id, s.organisation_id, s.plan_id, s.end_date,
-              COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.plan_snapshot, '$.planName')), sp.plan_name, 'Unknown') as plan_name
-       FROM organisation_subscriptions s
-       LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
-       WHERE s.subscription_status = 'active' AND s.end_date IS NOT NULL AND s.end_date < CURDATE()
-       FOR UPDATE`,
-    );
+    const rows = await subscriptionLifecycleRepository.findExpiringSubscriptions(conn);
 
     for (const sub of rows as any[]) {
-      await conn.execute(
-        `UPDATE organisation_subscriptions SET subscription_status = 'expired', updated_at = NOW() WHERE id = ?`,
-        [sub.id],
-      );
+      await subscriptionLifecycleRepository.expireSubscription(conn, sub.id);
 
       eventBusV2.emit('organisation:subscription-expired', {
         organisationId: sub.organisation_id,
@@ -131,23 +104,7 @@ export async function sendExpirationReminders(): Promise<{ notified: number }> {
   const today = new Date();
 
   await withTransaction(async (conn) => {
-    const [rows] = await conn.execute<RowData>(
-      `SELECT s.id, s.organisation_id, s.end_date,
-              COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.plan_snapshot, '$.planName')), sp.plan_name, 'Unknown') as plan_name
-       FROM organisation_subscriptions s
-       LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
-       WHERE s.subscription_status = 'active' AND s.end_date IS NOT NULL AND s.end_date > CURDATE()
-         -- A scheduled renewal already secures the next period: the expiry
-         -- reminders for the current period are no longer actionable.
-         AND NOT EXISTS (
-           SELECT 1 FROM organisation_subscriptions f
-           WHERE f.organisation_id = s.organisation_id
-             AND f.id <> s.id
-             AND f.subscription_status IN ('pending', 'active')
-             AND f.start_date IS NOT NULL AND f.start_date > s.end_date
-         )
-       FOR UPDATE`,
-    );
+    const rows = await subscriptionLifecycleRepository.findExpiringSubscriptionReminders(conn);
 
     for (const sub of rows as any[]) {
       const daysLeft = Math.ceil(
@@ -160,14 +117,11 @@ export async function sendExpirationReminders(): Promise<{ notified: number }> {
         // Atomic UPDATE: only marks interval as sent if not already marked
         // Prevents duplicate notifications even if two workers run concurrently
         const likePattern = `%${interval}%`;
-        const [result] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE organisation_subscriptions
-           SET last_reminder_sent = CONCAT(
-             COALESCE(last_reminder_sent, ''), 
-             CASE WHEN last_reminder_sent IS NULL OR last_reminder_sent = '' THEN ? ELSE CONCAT(',', ?) END
-           ), updated_at = NOW()
-           WHERE id = ? AND (last_reminder_sent IS NULL OR last_reminder_sent NOT LIKE ?)`,
-          [String(interval), String(interval), sub.id, likePattern],
+        const result = await subscriptionLifecycleRepository.markExpiryReminder(
+          conn,
+          interval,
+          sub.id,
+          likePattern,
         );
 
         if (result.affectedRows === 0) continue; // Already sent — skip

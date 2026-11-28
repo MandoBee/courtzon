@@ -11,7 +11,7 @@ import { test, expect, request, type Browser } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const ENV_PATH = fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
+const ENV_PATH = process.env.C7_ENV_PATH || fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
 const API = 'http://localhost:3000';
 const FRONT = 'http://localhost:5173';
 const ORG_ID = '1001130';
@@ -25,7 +25,7 @@ const INVENTORY_CHILDREN = [
 // Each full page load consumes the /auth/refresh + /auth/me per-IP bucket
 // (30/min). Seven back-to-back journeys otherwise trip the limiter on the last
 // role, so leave a small gap between roles. Harness-only; no product change.
-const INTER_TEST_DELAY_MS = 6_000;
+const INTER_TEST_DELAY_MS = 20_000;
 
 function credentials(): Record<string, string> {
   const values: Record<string, string> = {};

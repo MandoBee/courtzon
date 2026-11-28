@@ -1,10 +1,8 @@
-import { getPool } from '../../../database/mysql.js';
 import { NotFoundError, ForbiddenError, ConflictError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { canAccessOrganisation, canAccessBranch, isPlatformAdmin, findAccessibleOrgIds, findAccessibleBranchIds } from '../../../shared/middleware/org-access.js';
+import { academyScopeDataRepository } from '../infrastructure/repositories/academy-scope-data.repository.js';
 import type { AcademyLifecycleState } from '../domain/academy.types.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export interface AcademyScope {
   programId: number;
@@ -20,11 +18,7 @@ export interface AcademyScope {
  * program record is authoritative.
  */
 export async function resolveProgramScope(programId: number): Promise<AcademyScope | null> {
-  const [rows] = await getPool().query<RowData>(
-    `SELECT id AS program_id, organisation_id, branch_id, sport_id, lifecycle_state
-     FROM academy_programs WHERE id = ? LIMIT 1`,
-    [programId],
-  );
+  const rows = await academyScopeDataRepository.findProgramScopeRows(programId);
   if (!rows.length) return null;
   const r = rows[0] as any;
   return {
@@ -58,17 +52,14 @@ export async function assertCanManageAcademy(actorId: number, scope: AcademyScop
  * (used to compare against the supplied organisation id).
  */
 export async function validateAcademyScopeInput(organisationId: number, branchId: number | null, sportId: number | null): Promise<void> {
-  const pool = getPool();
-  const [orgRows] = await pool.query<RowData>('SELECT id FROM organisations WHERE id = ?', [organisationId]);
+  const orgRows = await academyScopeDataRepository.findOrganisationRows(organisationId);
   if (!orgRows.length) throw new ConflictError('Invalid organisation', ErrorCodes.ACADEMY_INVALID_SCOPE);
   if (branchId != null) {
-    const [branchRows] = await pool.query<RowData>(
-      'SELECT id FROM branches WHERE id = ? AND organisation_id = ?', [branchId, organisationId],
-    );
+    const branchRows = await academyScopeDataRepository.findBranchInOrganisationRows(branchId, organisationId);
     if (!branchRows.length) throw new ConflictError('Branch does not belong to the organisation', ErrorCodes.ACADEMY_INVALID_SCOPE);
   }
   if (sportId != null) {
-    const [sportRows] = await pool.query<RowData>('SELECT id FROM sports WHERE id = ?', [sportId]);
+    const sportRows = await academyScopeDataRepository.findSportRows(sportId);
     if (!sportRows.length) throw new ConflictError('Invalid sport', ErrorCodes.ACADEMY_INVALID_SCOPE);
   }
 }
@@ -78,10 +69,7 @@ export async function validateAcademyScopeInput(organisationId: number, branchId
  * coach profile that has not been deleted.
  */
 export async function isApprovedCoach(userId: number): Promise<boolean> {
-  const [rows] = await getPool().query<RowData>(
-    `SELECT 1 FROM coach_profiles WHERE user_id = ? AND status = 'approved' AND deleted_at IS NULL LIMIT 1`,
-    [userId],
-  );
+  const rows = await academyScopeDataRepository.findApprovedCoachRows(userId);
   return rows.length > 0;
 }
 
@@ -94,13 +82,7 @@ export type CoachRelation = 'contracted' | 'external';
  * allowed by the Academy business rule.
  */
 export async function getCoachOrgRelation(userId: number, organisationId: number): Promise<CoachRelation | null> {
-  const [rows] = await getPool().query<RowData>(
-    `SELECT 1 FROM coach_org_agreements coa
-     JOIN coach_profiles cp ON cp.id = coa.coach_id
-     WHERE cp.user_id = ? AND coa.organisation_id = ? AND coa.status IN ('accepted','active')
-     LIMIT 1`,
-    [userId, organisationId],
-  );
+  const rows = await academyScopeDataRepository.findCoachAgreementRows(userId, organisationId);
   return rows.length ? 'contracted' : 'external';
 }
 

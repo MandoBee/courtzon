@@ -117,8 +117,8 @@ function def(opts: Record<string, any> = {}) {
 function create(defObj: Record<string, any>, operator = ADMIN, player = PLAYER) {
   return bookingService.createRecurringSeries({ ...defObj, playerUserId: player }, operator);
 }
-function preview(defObj: Record<string, any>) {
-  return bookingService.previewRecurringSeries(defObj);
+function preview(defObj: Record<string, any>, actor: number = ADMIN) {
+  return bookingService.previewRecurringSeries(defObj, actor);
 }
 
 // ── Derived expectations (from the canonical weekday, never hardcoded counts) ─

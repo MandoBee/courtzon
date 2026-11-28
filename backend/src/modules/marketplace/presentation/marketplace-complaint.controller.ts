@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { marketplaceComplaintService as svc } from '../application/marketplace-complaint.service.js';
 import { marketplaceRepository } from '../infrastructure/repositories/marketplace.repository.js';
+import { isSuperAdmin } from '../infrastructure/repositories/marketplace-complaint.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
 import type { ComplaintStatus, ComplaintType } from '../domain/complaint-aggregate.js';
 import {
@@ -41,17 +42,6 @@ export async function getComplaintHandler(request: FastifyRequest, reply: Fastif
   // CourtZon admins may view any complaint.
   if (await isSuperAdmin(userId)) return reply.send(enriched);
   return reply.status(403).send({ error: 'FORBIDDEN', message: 'Access denied' });
-}
-
-async function isSuperAdmin(userId: number): Promise<boolean> {
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute<any[]>(
-    `SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-     WHERE ur.user_id = ? AND r.slug IN ('super_admin','super-admin','admin') AND ur.is_active = TRUE LIMIT 1`,
-    [userId],
-  );
-  return (rows as any[]).length > 0;
 }
 
 export async function confirmReceiptHandler(request: FastifyRequest, reply: FastifyReply) {

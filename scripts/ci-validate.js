@@ -4,7 +4,7 @@
 
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
@@ -20,22 +20,96 @@ function pass(msg) { console.log(`  PASS  ${msg}`); }
 // ─── 1. Verify AppLayout wraps all mobile pages ───
 console.log('\n1. Mobile Layout Architecture');
 const appTsx = readFileSync(join(root, 'frontend', 'src', 'App.tsx'), 'utf-8');
+
+// React Router v6 layout routes are declared as
+// `<Route element={<AppLayout />}>…</Route>`, not as a wrapping
+// `<AppLayout>…</AppLayout>` JSX pair. Counting Route open/close tags is the
+// only way to establish containment; the previous check compared against a
+// non-existent `<AppLayout>` string and always passed.
+export function findAppLayoutRouteLines(source) {
+  const lines = source.split(/\r?\n/);
+  const startIndex = lines.findIndex((line) =>
+    /<Route\s+element=\{\s*<AppLayout\s*\/>\s*\}\s*>/.test(line),
+  );
+  if (startIndex < 0) return null;
+
+  function countRouteTags(line) {
+    let opens = 0;
+    let closes = 0;
+    let selfClosing = 0;
+    let pos = 0;
+    while (pos < line.length) {
+      const openIdx = line.indexOf('<Route', pos);
+      const closeIdx = line.indexOf('</Route>', pos);
+      if (closeIdx !== -1 && (openIdx === -1 || closeIdx < openIdx)) {
+        closes++;
+        pos = closeIdx + '</Route>'.length;
+        continue;
+      }
+      if (openIdx === -1) break;
+      const after = line[openIdx + '<Route'.length];
+      const before = line[openIdx - 1] ?? ' ';
+      if (/\w/.test(after ?? '') || !/[^\w]/.test(before)) {
+        pos = openIdx + '<Route'.length;
+        continue;
+      }
+      let i = openIdx + '<Route'.length;
+      let braces = 0;
+      let quote = null;
+      for (; i < line.length; i++) {
+        const c = line[i];
+        if (quote) {
+          if (c === '\\') { i++; continue; }
+          if (c === quote) quote = null;
+          continue;
+        }
+        if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+        if (c === '{') { braces++; continue; }
+        if (c === '}') { braces = Math.max(0, braces - 1); continue; }
+        if (c === '>' && braces === 0) break;
+      }
+      const tag = line.slice(openIdx, i + 1);
+      opens++;
+      if (/\/>\s*$/.test(tag)) selfClosing++;
+      pos = i + 1;
+    }
+    return { opens, closes, selfClosing };
+  }
+
+  let depth = 1; // the AppLayout layout route itself
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    const { opens, closes, selfClosing } = countRouteTags(lines[i]);
+    depth += opens - selfClosing - closes;
+    if (depth === 0) return { start: startIndex + 1, end: i + 1 };
+    if (depth < 0) return null;
+  }
+  return null;
+}
+
+export function findRoutePathLines(source, path) {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`path=["']${escaped}["']`);
+  return source.split(/\r?\n/).flatMap((line, i) => (re.test(line) ? [i + 1] : []));
+}
+
 const pagesInside = [
   '/app', '/bookings', '/marketplace', '/matches', '/marketplace/cart',
   '/marketplace/orders', '/profile', '/notifications', '/coaches',
   '/tournaments', '/academies', '/messages',
 ];
+const layoutRange = findAppLayoutRouteLines(appTsx);
 for (const path of pagesInside) {
-  const routeRegex = new RegExp(`path=["']${path}["']`, 'g');
-  const insideLayout = appTsx.indexOf(`<AppLayout>`) < appTsx.indexOf(routeRegex.exec(appTsx)?.[0] || '') &&
-                       appTsx.indexOf(routeRegex.exec(appTsx)?.[0] || '') < appTsx.indexOf(`</AppLayout>`);
-  if (appTsx.includes(`path="${path}"`)) {
-    pass(`Route ${path} is defined`);
-  } else {
+  const declaredLines = findRoutePathLines(appTsx, path);
+  if (declaredLines.length === 0) {
     warn(`Route ${path} not found`);
+    continue;
   }
+  const inside = layoutRange !== null && declaredLines.some((n) => n > layoutRange.start && n < layoutRange.end);
+  if (inside) pass(`Route ${path} is inside AppLayout`);
+  else fail(`Route ${path} is declared outside the AppLayout route tree`);
 }
-pass('AppLayout wraps consumer routes');
+if (layoutRange) pass(`AppLayout wraps consumer routes (lines ${layoutRange.start}-${layoutRange.end})`);
+else fail('AppLayout layout route (<Route element={<AppLayout />}>) not found in frontend/src/App.tsx');
 
 // ─── 2. Verify BottomNav is always rendered ───
 console.log('\n2. BottomNav Presence');
@@ -181,16 +255,26 @@ for (const modDir of ['modules']) {
     }
   }
 }
+// mysql2 calls are frequently generic in TypeScript:
+// `pool.query<RowData>(...)`, `this.pool.execute<ResultSetHeader>(...)`.
+// Matching only `pool.execute(` / `pool.query(` silently skipped those calls.
+export function findDirectSqlCalls(source) {
+  const re = /\bpool\s*\.\s*(?:execute|query)\s*(?:<[^<>()]*>)?\s*\(/g;
+  const lines = [];
+  source.split(/\r?\n/).forEach((line, i) => {
+    re.lastIndex = 0;
+    if (re.test(line)) lines.push(i + 1);
+  });
+  return lines;
+}
+
 let sqlOK = true;
 for (const file of appAndPresFiles) {
   const rel = file.replace(root, '');
   const content = readFileSync(file, 'utf-8');
-  const lines = content.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].match(/pool\.execute\(/) || lines[i].match(/pool\.query\(/)) {
-      fail(`SQL outside repository: ${rel}:${i + 1}`);
-      sqlOK = false;
-    }
+  for (const lineNo of findDirectSqlCalls(content)) {
+    fail(`SQL outside repository: ${rel}:${lineNo}`);
+    sqlOK = false;
   }
 }
 if (sqlOK) pass('All SQL is confined to repositories');
@@ -314,12 +398,17 @@ if (missingGuardKeys.length === 0) {
 
 // ─── 14. Role Template Parity (.ts vs .mjs) ───
 console.log('\n14. Role Template Parity (rbac .ts ↔ scripts .mjs)');
+
+// `file://${windowsPath}` is not a valid file URL (it produces
+// `file://C:\…` and emits a Vite SSR warning). Convert via the URL helper.
+export function moduleFileUrl(filePath) {
+  return pathToFileURL(filePath).href;
+}
+
 try {
   const mjsPath = join(root, 'backend', 'scripts', 'role-permission-templates.mjs');
-  const tsPath = join(root, 'backend', 'src', 'modules', 'rbac', 'application', 'role-permission-templates.js');
-  // Try the compiled .js first (post-build), fall back to dynamic .ts check
   let tsSlugs, mjsSlugs;
-  const mjsMod = await import(`file://${mjsPath}`);
+  const mjsMod = await import(moduleFileUrl(mjsPath));
   mjsSlugs = mjsMod.TEMPLATE_SLUGS || [];
 
   // Use dynamic import for .ts via vitest-compatible path, or read .ts content

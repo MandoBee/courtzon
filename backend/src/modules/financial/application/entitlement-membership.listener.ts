@@ -1,9 +1,9 @@
-import type mysql from 'mysql2/promise';
 import type { EventEnvelope } from '../../../shared/event-bus/event-envelope.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { createSubscriberWorker } from '../../../shared/event-bus/subscriber.worker.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { getPool } from '../../../database/mysql.js';
+import { entitlementMembershipRepository } from '../infrastructure/repositories/entitlement-membership.repository.js';
 import { financialEntitlementService } from './financial-entitlement.service.js';
 import { entitlementOwnsSource } from '../domain/financial-entitlement-aggregate.js';
 import { membershipP1Repository } from '../../membership/infrastructure/repositories/membership-p1.repository.js';
@@ -11,8 +11,6 @@ import { membershipP2Repository } from '../../membership/infrastructure/reposito
 import type { Worker } from 'bullmq';
 
 const log = createModuleLogger('entitlement-membership-listener');
-
-type RowData = mysql.RowDataPacket[];
 
 const SUBSCRIBER_ID_PAID = 'entitlement-membership-installment-paid';
 const SUBSCRIBER_ID_REFUNDED = 'entitlement-membership-refunded';
@@ -395,9 +393,6 @@ export async function handleMembershipPaymentRefunded(envelope: EventEnvelope): 
 }
 
 async function paymentMethodOf(paymentId: number): Promise<string | null> {
-  const [rows] = await getPool().execute<RowData>(
-    'SELECT payment_method FROM payment_transactions WHERE id = ? LIMIT 1',
-    [paymentId],
-  );
+  const rows = await entitlementMembershipRepository.findPaymentMethodById(paymentId);
   return rows.length ? String((rows[0] as any).payment_method) : null;
 }

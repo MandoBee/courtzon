@@ -1,10 +1,10 @@
-import { getPool } from '../../../database/mysql.js';
 import type { PoolConnection } from 'mysql2/promise';
 import { recordAudit } from '../../audit-log/index.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { matchResultRepository } from '../infrastructure/match-result.repository.js';
 import type { MatchContext } from '../infrastructure/match-result.repository.js';
+import { matchResultRatingDataRepository } from '../infrastructure/repositories/match-result-rating-data.repository.js';
 import { ratingService } from './rating/rating.service.js';
 import { validateAndComputeFinal, RulesValidationError, outcomeCountsForRating } from './rules/rules-engine.js';
 import type { MatchResultParticipant, MatchParticipantSlot, ParticipantSlot, MatchResultRecord, RawMatchResultPayload } from '../domain/match-result.types.js';
@@ -632,24 +632,21 @@ export class MatchResultService {
    * rating.
    */
   private async invalidateResultEvidence(resultId: number, matchId: number): Promise<void> {
-    const pool = getPool();
-    const conn = await pool.getConnection();
+    const tx = await matchResultRatingDataRepository.acquireTransaction();
     try {
-      await conn.beginTransaction();
+      await tx.begin();
 
-      const [rows] = await conn.execute(
-        'SELECT * FROM match_result_records WHERE id = ?',
-        [resultId],
-      ) as any;
-      const row = rows[0];
-      if (!row) return;
+      const row = await tx.findRatingRecord(resultId);
+      if (!row) {
+        // Close the just-opened transaction before releasing the pooled
+        // connection; otherwise a missing record leaks an open transaction.
+        await tx.rollback();
+        return;
+      }
 
       await ratingService.setMatchEvidenceActive('match_result', resultId, false, new Date().toISOString());
 
-      const [parts] = await conn.execute(
-        'SELECT * FROM match_result_participants WHERE result_id = ?',
-        [resultId],
-      ) as any;
+      const parts = await tx.findRatingParticipants(resultId);
       for (const p of parts) {
         const before = await ratingService.resolveOverallPercent(p.user_id, row.sport_id);
         const after = await ratingService.recalculate(
@@ -659,24 +656,16 @@ export class MatchResultService {
           'match result corrected to no_result',
           `match_result:${resultId}`,
         );
-        await conn.execute(
-          `UPDATE match_result_participants
-           SET rating_before = ?, rating_after = ?, evidence_counted = 0
-           WHERE id = ?`,
-          [before, after, p.id],
-        );
+        await tx.clearParticipantRating(p.id, before, after);
       }
 
-      await conn.execute(
-        `UPDATE match_result_records SET evidence_counted = 0, rating_applied_at = NULL WHERE id = ?`,
-        [resultId],
-      );
-      await conn.commit();
+      await tx.clearRecordEvidence(resultId);
+      await tx.commit();
     } catch (err) {
-      await conn.rollback();
+      await tx.rollback();
       throw err;
     } finally {
-      conn.release();
+      tx.release();
     }
   }
 
@@ -692,26 +681,23 @@ export class MatchResultService {
     opts: { force?: boolean; oldParticipants?: MatchResultParticipant[] } = {},
   ): Promise<void> {
     const { force = false, oldParticipants = [] } = opts;
-    const pool = getPool();
-    const conn = await pool.getConnection();
+    const tx = await matchResultRatingDataRepository.acquireTransaction();
     try {
-      await conn.beginTransaction();
+      await tx.begin();
 
-      const [rows] = await conn.execute(
-        'SELECT * FROM match_result_records WHERE id = ?',
-        [resultId],
-      ) as any;
-      const row = rows[0];
-      if (!row) return;
+      const row = await tx.findRatingRecord(resultId);
+      if (!row) {
+        // Same early-return contract as the guard below: never release a
+        // pooled connection while its transaction is still open.
+        await tx.rollback();
+        return;
+      }
       if (!force && row.evidence_counted && row.rating_applied_at) {
-        await conn.rollback();
+        await tx.rollback();
         return;
       }
 
-      const [parts] = await conn.execute(
-        'SELECT * FROM match_result_participants WHERE result_id = ?',
-        [resultId],
-      ) as any;
+      const parts = await tx.findRatingParticipants(resultId);
 
       if (row.outcome !== 'no_result' && parts.length) {
         // Round 2/3 (Item 1) — ensure evidence is active/counting (reactivates a
@@ -728,7 +714,7 @@ export class MatchResultService {
             valuePercent,
             source: 'match_result',
             sourceRefId: row.id,
-            occurredAt: row.played_at,
+            occurredAt: row.played_at as string,
             changedBy: p.user_id,
             reason: `match result ${row.outcome}`,
           });
@@ -738,25 +724,17 @@ export class MatchResultService {
           } else {
             await ratingService.recordMatchStat(p.user_id, row.sport_id, p.outcome);
           }
-          await conn.execute(
-            `UPDATE match_result_participants
-             SET rating_snapshot_percent = ?, rating_before = ?, rating_after = ?, evidence_counted = 1
-             WHERE id = ?`,
-            [snapshot, before, after, p.id],
-          );
+          await tx.applyParticipantRating(p.id, snapshot, before, after);
         }
       }
 
-      await conn.execute(
-        `UPDATE match_result_records SET evidence_counted = 1, rating_applied_at = NOW() WHERE id = ?`,
-        [resultId],
-      );
-      await conn.commit();
+      await tx.applyRecordEvidence(resultId);
+      await tx.commit();
     } catch (err) {
-      await conn.rollback();
+      await tx.rollback();
       throw err;
     } finally {
-      conn.release();
+      tx.release();
     }
   }
 

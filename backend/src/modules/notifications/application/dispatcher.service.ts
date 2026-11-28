@@ -1,6 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { getTemplate, resolveTemplate, type NotificationTemplate } from './template.service.js';
@@ -8,6 +5,8 @@ import { checkRateLimit, incrementRateLimit } from './rate-limiter.service.js';
 import { accumulateDigest } from './digest.service.js';
 import { isOnline, queueForReconnect } from './presence.service.js';
 import { notificationRepository } from '../infrastructure/repositories/notification.repository.js';
+import { dispatcherTargetRepository } from '../infrastructure/repositories/dispatcher-target.repository.js';
+import { notificationPreferenceRepository } from '../infrastructure/repositories/notification-preference.repository.js';
 import { isFeatureEnabled } from '../../../shared/utils/feature-flags.js';
 import { commandPipeline } from '../../../shared/command/command-pipeline.js';
 import { dispatchNotificationHandler, type DispatchNotificationPayload } from '../commands/dispatch-notification.command.js';
@@ -17,18 +16,11 @@ import type { ProcessNotificationJob, SendNotificationBatchJob } from '../../../
 
 const log = createModuleLogger('dispatcher');
 
-type RowData = RowDataPacket[];
-
 const DEFAULT_CHANNELS = ['in_app'];
 
 async function getChannelsForUser(userId: number, categorySlug: string): Promise<string[]> {
   try {
-    const { getPool } = await import('../../../database/mysql.js');
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT channels FROM user_channel_preferences WHERE user_id = ? AND category_slug = ? AND is_active = 1`,
-      [userId, categorySlug],
-    );
+    const rows = await notificationPreferenceRepository.findUserChannels(userId, categorySlug);
     if (rows.length > 0) {
       const raw = (rows[0] as any).channels;
       const parsed: string[] = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -262,14 +254,7 @@ export async function dispatchByRole(
   roleSlug: string,
   options: Omit<DispatchOptions, 'userId'>,
 ): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT DISTINCT u.id FROM users u
-     JOIN user_roles ur ON u.id = ur.user_id
-     JOIN roles r ON ur.role_id = r.id
-     WHERE r.slug = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-    [roleSlug],
-  );
+  const rows = await dispatcherTargetRepository.findUserIdsByRole(roleSlug);
   const userIds = rows.map((r: any) => r.id);
   await dispatchBulk(userIds, options);
 }
@@ -278,15 +263,7 @@ export async function dispatchByPermission(
   permissionKey: string,
   options: Omit<DispatchOptions, 'userId'>,
 ): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT DISTINCT u.id FROM users u
-     JOIN user_roles ur ON u.id = ur.user_id AND ur.is_active = TRUE
-     JOIN role_permissions rp ON ur.role_id = rp.role_id
-     JOIN permissions p ON rp.permission_id = p.id
-     WHERE p.permission_key = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-    [permissionKey],
-  );
+  const rows = await dispatcherTargetRepository.findUserIdsByPermission(permissionKey);
   const userIds = rows.map((r: any) => r.id);
   await dispatchBulk(userIds, options);
 }
@@ -295,13 +272,7 @@ export async function dispatchByOrg(
   organisationId: number,
   options: Omit<DispatchOptions, 'userId'>,
 ): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT DISTINCT u.id FROM users u
-     JOIN user_organisations uo ON u.id = uo.user_id
-     WHERE uo.organisation_id = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-    [organisationId],
-  );
+  const rows = await dispatcherTargetRepository.findUserIdsByOrganisation(organisationId);
   const userIds = rows.map((r: any) => r.id);
   await dispatchBulk(userIds, options);
 }
@@ -310,13 +281,7 @@ export async function dispatchByBranch(
   branchId: number,
   options: Omit<DispatchOptions, 'userId'>,
 ): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT DISTINCT u.id FROM users u
-     JOIN user_branches ub ON u.id = ub.user_id
-     WHERE ub.branch_id = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-    [branchId],
-  );
+  const rows = await dispatcherTargetRepository.findUserIdsByBranch(branchId);
   const userIds = rows.map((r: any) => r.id);
   await dispatchBulk(userIds, options);
 }
@@ -324,16 +289,12 @@ export async function dispatchByBranch(
 export async function dispatchToAll(
   options: Omit<DispatchOptions, 'userId'>,
 ): Promise<void> {
-  const pool = getPool();
   const batchSize = 500;
   let offset = 0;
   let hasMore = true;
 
   while (hasMore) {
-    const [rows] = await pool.query<RowData>(
-      'SELECT id FROM users WHERE account_status = \'active\' AND deleted_at IS NULL LIMIT ? OFFSET ?',
-      [batchSize, offset],
-    );
+    const rows = await dispatcherTargetRepository.listActiveUserIdsPage(batchSize, offset);
     const userIds = rows.map((r: any) => r.id);
     if (userIds.length) {
       await dispatchBulk(userIds, options);

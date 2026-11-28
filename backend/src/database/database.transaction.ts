@@ -6,18 +6,31 @@ import { acquireConnection } from './mysql.js';
 /**
  * Per-async-context transaction state. Hooks MUST live in the ALS store, never in
  * a module-global array: with overlapping transactions (two requests), a global
- * array let one transaction's commit flush — and publish — another transaction's
+ * array let one transaction's commit flush - and publish - another transaction's
  * buffered events, including events from a transaction that later rolled back.
  */
 interface TransactionContext {
   inTransaction: boolean;
   hooks: Array<() => Promise<void>>;
+  /** The connection owned by this transaction, used to bind outbox inserts. */
+  connection: PoolConnection | null;
 }
 
 const transactionAls = new AsyncLocalStorage<TransactionContext>();
 
+export interface TransactionContextHandle {
+  inTransaction: true;
+  hooks: Array<() => Promise<void>>;
+  connection: PoolConnection;
+}
+
 export function isInTransaction(): boolean {
   return transactionAls.getStore()?.inTransaction === true;
+}
+
+/** Connection of the current transaction, if any. Never falls back to the pool. */
+export function getTransactionConnection(): PoolConnection | null {
+  return transactionAls.getStore()?.connection ?? null;
 }
 
 /**
@@ -47,15 +60,40 @@ async function runHooks(hooks: Array<() => Promise<void>>, label: string): Promi
   }
 }
 
-/**
- * Flush pending hooks of the CURRENT transaction context (legacy helper).
- * Outside a transaction there is nothing to flush.
- */
+/** Legacy helper. Outside a transaction there is nothing to flush. */
 export async function flushAfterCommitHooks(): Promise<void> {
   const store = transactionAls.getStore();
   if (!store?.hooks.length) return;
   const hooks = store.hooks.splice(0);
   await runHooks(hooks, 'flush');
+}
+
+/**
+ * Explicit context handle for transaction owners that manage begin/commit/
+ * rollback themselves (e.g. withFinancialTransaction). The owner is responsible
+ * for flushing hooks only after COMMIT and discarding them on ROLLBACK/error.
+ */
+export function createTransactionContext(connection: PoolConnection): TransactionContextHandle {
+  return { inTransaction: true, hooks: [], connection };
+}
+
+export function runWithTransactionContext<T>(
+  handle: TransactionContextHandle,
+  callback: () => Promise<T>,
+): Promise<T> {
+  return transactionAls.run(handle, callback);
+}
+
+export async function flushTransactionHooks(
+  handle: TransactionContextHandle,
+  label: string,
+): Promise<void> {
+  const hooks = handle.hooks.splice(0);
+  await runHooks(hooks, label);
+}
+
+export function discardTransactionHooks(handle: TransactionContextHandle): void {
+  handle.hooks.length = 0;
 }
 
 export async function withTransaction<T>(
@@ -64,25 +102,23 @@ export async function withTransaction<T>(
   ) => Promise<T>,
 ): Promise<T> {
   const connection = await acquireConnection();
-  const context: TransactionContext = { inTransaction: true, hooks: [] };
+  const context = createTransactionContext(connection);
 
   try {
     await connection.beginTransaction();
 
-    const result = await transactionAls.run(context, () =>
+    const result = await runWithTransactionContext(context, () =>
       callback(connection),
     );
 
     await connection.commit();
 
-    // Run ONLY this transaction's hooks.
-    const hooks = context.hooks.splice(0);
-    await runHooks(hooks, 'withTransaction');
+    await flushTransactionHooks(context, 'withTransaction');
 
     return result;
   } catch (error) {
     // A failed transaction must NEVER publish its buffered domain events.
-    context.hooks.length = 0;
+    discardTransactionHooks(context);
     await connection.rollback();
 
     throw error;
@@ -92,7 +128,7 @@ export async function withTransaction<T>(
 }
 
 /**
- * Group 6 — transaction-safe publishing for MANUALLY acquired connections.
+ * Group 6 - transaction-safe publishing for MANUALLY acquired connections.
  *
  * Runs the callback inside the transaction ALS context, commits the provided
  * connection, then flushes ONLY the hooks registered by this transaction. On
@@ -104,22 +140,21 @@ export async function runProvidedTransaction<T>(
   callback: () => Promise<T>,
 ): Promise<T> {
   await connection.beginTransaction();
-  const context: TransactionContext = { inTransaction: true, hooks: [] };
+  const context = createTransactionContext(connection);
 
   try {
-    const result = await transactionAls.run(context, () =>
+    const result = await runWithTransactionContext(context, () =>
       callback(),
     );
 
     await connection.commit();
 
-    const hooks = context.hooks.splice(0);
-    await runHooks(hooks, 'runProvidedTransaction');
+    await flushTransactionHooks(context, 'runProvidedTransaction');
 
     return result;
   } catch (error) {
     // A failed transaction must NEVER publish its buffered domain events.
-    context.hooks.length = 0;
+    discardTransactionHooks(context);
     await connection.rollback();
 
     throw error;

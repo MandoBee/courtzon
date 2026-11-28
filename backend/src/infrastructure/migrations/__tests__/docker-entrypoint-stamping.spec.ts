@@ -207,7 +207,7 @@ describe('CZ-022 entrypoint stamping — executed block (mocked client)', () => 
     expect(baseline).toContain("'content_sha256'");
     expect(baseline).toContain("'up'");
     expect(baseline).not.toContain('SHA2(');
-  });
+  }, 30_000); // two spawned shell blocks exceed the 5s default on Windows
 
   it('2. baseline-covered files are distinguishable from SQL-executed migrations', () => {
     const rows = inserts(runBlock().calls).filter(
@@ -246,7 +246,7 @@ describe('CZ-022 entrypoint stamping — executed block (mocked client)', () => 
     const local = runBlock({ env: 'local' });
     expect(local.status, local.stderr).toBe(0);
     expect(inserts(local.calls).some((line) => line.includes('002_local.sql'))).toBe(true);
-  });
+  }, 30_000); // two spawned shell blocks exceed the 5s default on Windows
 
   it('5. repeated execution is idempotent — no duplicate or misleading rows', () => {
     const counts: Record<string, number> = {

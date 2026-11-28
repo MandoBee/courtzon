@@ -1,12 +1,11 @@
 import { translationsRepository } from '../infrastructure/repositories/translations.repository.js';
+import { translationLocaleRepository } from '../infrastructure/repositories/translation-locale.repository.js';
 import { translationKeysRepository } from '../infrastructure/translation-keys.repository.js';
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordAudit } from '../../audit-log/index.js';
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dockerPath = resolve('/app', 'frontend-registry.ts');
@@ -15,8 +14,6 @@ const developmentPath = resolve(__dirname, '../../../../../frontend/src/i18n/tra
 const registryPath = existsSync(artifactPath) ? artifactPath
   : existsSync(dockerPath) ? dockerPath
   : developmentPath;
-
-type RowData = mysql.RowDataPacket[];
 
 const bundleCache = new Map<string, { data: Record<string, string>; ts: number }>();
 const BUNDLE_CACHE_TTL = 300_000; // 5 minutes
@@ -40,11 +37,8 @@ export const translationsService = {
     const { rows, total, page, limit } = await translationKeysRepository.listPaginated(opts);
     const keys = rows.map((r) => r.key);
 
-    const pool = getPool();
-    const [langRows] = await pool.execute<RowData>(
-      `SELECT code FROM languages WHERE is_active = TRUE AND code != 'en' ORDER BY sort_order, code`
-    );
-    const locales = (langRows as { code: string }[]).map((r) => r.code);
+    const langRows = await translationLocaleRepository.listGridLocaleRows();
+    const locales = langRows.map((r) => r.code);
 
     const translationRows = keys.length
       ? await translationsRepository.getValuesForKeys(keys, locales)
@@ -231,11 +225,8 @@ export const translationsService = {
   },
 
   async listLocales() {
-    const pool = getPool();
-    const [langRows] = await pool.execute<RowData>(
-      `SELECT code FROM languages WHERE is_active = TRUE ORDER BY sort_order, code`
-    );
-    return (langRows as { code: string }[]).map((r) => r.code);
+    const langRows = await translationLocaleRepository.listActiveLocaleRows();
+    return langRows.map((r) => r.code);
   },
 
   async listKeys() {

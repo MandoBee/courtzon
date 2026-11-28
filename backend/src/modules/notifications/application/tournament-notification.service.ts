@@ -1,14 +1,11 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { dispatchToUser } from './dispatcher.service.js';
 import { renderRecipientNotice } from './template.service.js';
 import { notificationRepository } from '../infrastructure/repositories/notification.repository.js';
+import { tournamentRecipientsRepository } from '../infrastructure/repositories/tournament-recipients.repository.js';
 import { participantMemberRepository } from '../../tournaments/infrastructure/repositories/participant-member.repository.js';
 import { participantDrawRepository } from '../../tournaments/infrastructure/repositories/participant-draw.repository.js';
 import { tournamentRepository } from '../../tournaments/infrastructure/repositories/tournament.repository.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
-
-type RowData = RowDataPacket[];
 
 const log = createModuleLogger('tournament-notification');
 
@@ -61,10 +58,7 @@ class TournamentNotificationService {
   /** Referee user id from the authoritative tournament match referee relation. */
   private async refereeUserIds(refereeId: number): Promise<number[]> {
     if (!refereeId) return [];
-    const [rows] = await getPool().query<RowData>(
-      'SELECT user_id FROM referees WHERE id = ? AND deleted_at IS NULL LIMIT 1',
-      [refereeId],
-    );
+    const rows = await tournamentRecipientsRepository.findRefereeUserId(refereeId);
     return rows.length ? [Number((rows[0] as any).user_id)] : [];
   }
 
@@ -72,25 +66,13 @@ class TournamentNotificationService {
 
   /** Organisation staff user ids (user_organisations) — tenant-scoped. */
   private async orgStaffUserIds(organisationId: number): Promise<number[]> {
-    const [rows] = await getPool().query<RowData>(
-      `SELECT DISTINCT u.id FROM users u
-       JOIN user_organisations uo ON u.id = uo.user_id
-       WHERE uo.organisation_id = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-      [organisationId],
-    );
+    const rows = await tournamentRecipientsRepository.findOrgStaffUserIds(organisationId);
     return rows.map((r) => Number((r as any).id));
   }
 
   /** Users holding a permission key (role_permissions → permissions). */
   private async permissionUserIds(permissionKey: string): Promise<number[]> {
-    const [rows] = await getPool().query<RowData>(
-      `SELECT DISTINCT u.id FROM users u
-       JOIN user_roles ur ON u.id = ur.user_id AND ur.is_active = TRUE
-       JOIN role_permissions rp ON ur.role_id = rp.role_id
-       JOIN permissions p ON rp.permission_id = p.id
-       WHERE p.permission_key = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-      [permissionKey],
-    );
+    const rows = await tournamentRecipientsRepository.findPermissionUserIds(permissionKey);
     return rows.map((r) => Number((r as any).id));
   }
 
@@ -106,17 +88,9 @@ class TournamentNotificationService {
     tournamentId: number,
     withdrawnParticipantId: number,
   ): Promise<Array<{ id: number; participant1_id: number | null; participant2_id: number | null }>> {
-    const [rows] = await getPool().query<RowData>(
-      `SELECT tm.id, tm.participant1_id, tm.participant2_id
-       FROM tournament_matches tm
-       LEFT JOIN matches m ON m.id = tm.match_id
-       WHERE tm.tournament_id = ?
-         AND (tm.participant1_id = ? OR tm.participant2_id = ?)
-         AND tm.status = 'completed'
-         AND tm.progression_state = 'completed'
-         AND tm.winner_id IS NOT NULL
-         AND (tm.match_id IS NULL OR m.status = 'cancelled')`,
-      [tournamentId, withdrawnParticipantId, withdrawnParticipantId],
+    const rows = await tournamentRecipientsRepository.findWithdrawalAdvancedSlots(
+      tournamentId,
+      withdrawnParticipantId,
     );
     return rows as Array<{ id: number; participant1_id: number | null; participant2_id: number | null }>;
   }

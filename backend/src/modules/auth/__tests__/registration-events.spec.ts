@@ -28,6 +28,8 @@ vi.mock('../infrastructure/repositories/user.repository.js', () => ({
     findById: vi.fn(async () => ({
       id: 4242, public_id: 'pub-1', full_name: 'Test User', email: 't@t.local',
       phone_number: '01', full_phone: '+24901', gender: 'male', birth_date: null,
+      // users.account_status is NOT NULL DEFAULT 'active' in the real schema.
+      account_status: 'active', deleted_at: null,
       language_id: null, timezone: 'UTC', dark_mode: 'system', is_public: 1,
       main_sport_id: null, main_level_id: null,
     })),

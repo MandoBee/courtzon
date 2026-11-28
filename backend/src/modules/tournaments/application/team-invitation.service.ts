@@ -1,4 +1,4 @@
-import { getPool } from '../../../database/mysql.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { ConflictError, NotFoundError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
@@ -210,18 +210,10 @@ export class TeamInvitationService {
     await this.assertTeamFormat(t, competition);
     await this.assertTeamWindowOpen(t);
 
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       await participantMemberService.addMemberTransactional(tournamentId, participantId, actorId, conn);
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     await recordAudit({
       actorId,
@@ -345,10 +337,8 @@ export class TeamInvitationService {
    * the invitee is notified so their pending invite disappears across devices.
    */
   async cancelInvitation(tournamentId: number, invitationId: number, actorId: number): Promise<{ id: number; status: 'cancelled' }> {
-    const conn = await getPool().getConnection();
-    let invitation: TournamentTeamInvitation;
-    try {
-      await conn.beginTransaction();
+    let invitation!: TournamentTeamInvitation;
+    await tournamentTransactionRepository.runInTransaction(async (conn, tx) => {
       const locked = await teamInvitationRepository.lockById(Number(invitationId), conn);
       if (!locked || Number(locked.tournament_id) !== Number(tournamentId)) {
         throw new NotFoundError('Team invitation', ErrorCodes.TOURNAMENT_TEAM_INVITATION_NOT_FOUND);
@@ -363,13 +353,8 @@ export class TeamInvitationService {
         throw new ConflictError(`Invitation is already ${invitation.status}`, ErrorCodes.TOURNAMENT_TEAM_INVITATION_DUPLICATE);
       }
       await teamInvitationRepository.deleteById(Number(invitation.id), conn);
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     await recordAudit({
       actorId,
@@ -406,10 +391,8 @@ export class TeamInvitationService {
   }
 
   async acceptInvitation(tournamentId: number, invitationId: number, actorId: number): Promise<TournamentTeamInvitation> {
-    const conn = await getPool().getConnection();
-    let updated: TournamentTeamInvitation;
-    try {
-      await conn.beginTransaction();
+    let updated!: TournamentTeamInvitation;
+    return await tournamentTransactionRepository.runInTransaction(async (conn, tx) => {
       const invitation = await teamInvitationRepository.lockById(Number(invitationId), conn);
       if (!invitation || Number(invitation.tournament_id) !== Number(tournamentId)) {
         throw new NotFoundError('Team invitation', ErrorCodes.TOURNAMENT_TEAM_INVITATION_NOT_FOUND);
@@ -422,7 +405,7 @@ export class TeamInvitationService {
       }
       if (isExpired(invitation)) {
         await teamInvitationRepository.updateStatus(Number(invitation.id), 'expired', { expiredAt: true }, conn);
-        await conn.commit();
+        await tx.commit();
         throw new ConflictError('This invitation has expired', ErrorCodes.TOURNAMENT_TEAM_INVITATION_EXPIRED);
       }
 
@@ -433,12 +416,12 @@ export class TeamInvitationService {
 
       // Serialise ALL roster changes for this tournament: accepts of different
       // invitations to the same team must not race on capacity/uniqueness.
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [Number(tournamentId)]);
+      await tournamentTransactionRepository.lockRow(Number(tournamentId), conn);
 
       // Atomic membership add + invitation acceptance (same transaction).
       await participantMemberService.addMemberTransactional(Number(tournamentId), Number(invitation.participant_id), Number(actorId), conn);
       await teamInvitationRepository.updateStatus(Number(invitation.id), 'accepted', { acceptedAt: true }, conn);
-      await conn.commit();
+      await tx.commit();
 
       updated = (await teamInvitationRepository.findById(Number(invitation.id)))!;
       await recordAudit({
@@ -450,19 +433,12 @@ export class TeamInvitationService {
       });
       this.emitInvitation(t, Number(invitation.participant_id), Number(invitation.id), Number(actorId), Number(invitation.inviter_user_id), 'accepted', participant);
       this.emitMembersUpdated(t, Number(invitation.participant_id), Number(actorId), participant);
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
-    return updated;
+      return updated;
+    });
   }
 
   async rejectInvitation(tournamentId: number, invitationId: number, actorId: number): Promise<TournamentTeamInvitation> {
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
+    return await tournamentTransactionRepository.runInTransaction(async (conn, tx) => {
       const invitation = await teamInvitationRepository.lockById(Number(invitationId), conn);
       if (!invitation || Number(invitation.tournament_id) !== Number(tournamentId)) {
         throw new NotFoundError('Team invitation', ErrorCodes.TOURNAMENT_TEAM_INVITATION_NOT_FOUND);
@@ -475,11 +451,11 @@ export class TeamInvitationService {
       }
       if (isExpired(invitation)) {
         await teamInvitationRepository.updateStatus(Number(invitation.id), 'expired', { expiredAt: true }, conn);
-        await conn.commit();
+        await tx.commit();
         throw new ConflictError('This invitation has expired', ErrorCodes.TOURNAMENT_TEAM_INVITATION_EXPIRED);
       }
       await teamInvitationRepository.updateStatus(Number(invitation.id), 'rejected', { rejectedAt: true }, conn);
-      await conn.commit();
+      await tx.commit();
 
       await recordAudit({
         actorId,
@@ -495,22 +471,12 @@ export class TeamInvitationService {
       this.emitInvitation(t, Number(invitation.participant_id), Number(invitation.id), Number(invitation.invitee_user_id), Number(invitation.inviter_user_id), 'rejected');
       const updated = await teamInvitationRepository.findById(Number(invitationId));
       return updated!;
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
   }
 
   /** Explicit/lazy: mark overdue pending invitations of a team as expired. */
   async expireOverdue(participantId?: number): Promise<number> {
-    const [rows] = await getPool().query<any[]>(
-      `SELECT id FROM tournament_team_invitations
-       WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= NOW()
-       ${participantId != null ? 'AND participant_id = ?' : ''}`,
-      participantId != null ? [participantId] : [],
-    );
+    const rows = await teamInvitationRepository.listOverduePendingIds(participantId);
     for (const r of rows) {
       await teamInvitationRepository.updateStatus(Number(r.id), 'expired', { expiredAt: true });
     }

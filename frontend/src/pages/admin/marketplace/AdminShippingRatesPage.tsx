@@ -16,8 +16,8 @@ export default function AdminShippingRatesPage() {
   });
 
   const { data: ratesData, isLoading: ratesLoading } = useQuery({
-    queryKey: ['seller-shipping-rates', ratesSellerId],
-    queryFn: () => api.get('/marketplace/seller/shipping-rates', { params: { orgId: ratesSellerId, admin: 'true' } }).then((r: any) => r.data),
+    queryKey: ['admin-shipping-rates', ratesSellerId],
+    queryFn: () => api.get('/marketplace/admin/shipping-rates', { params: { orgId: ratesSellerId } }).then((r: any) => r.data),
     enabled: !!ratesSellerId,
   });
 

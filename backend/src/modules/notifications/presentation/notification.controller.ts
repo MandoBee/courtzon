@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { notificationService } from '../application/notification.service.js';
 import { notificationPlatform } from '../infrastructure/notification-platform.impl.js';
+import { notificationReconnectRepository } from '../infrastructure/repositories/notification-reconnect.repository.js';
 
 export async function getNotificationsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
@@ -88,12 +89,7 @@ export async function reconnectQueueHandler(request: FastifyRequest, reply: Fast
 
   if (!ids.length) return reply.send({ notifications: [] });
 
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    `SELECT * FROM notifications WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL`,
-    ids,
-  );
+  const rows = await notificationReconnectRepository.listReconnectNotifications(ids);
   return reply.send({ notifications: rows });
 }
 

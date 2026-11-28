@@ -1,9 +1,8 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import type mysql from 'mysql2/promise';
 import { rbacService } from '../application/rbac.service.js';
 import { getUserCountryScope } from '../application/user-country-scope.js';
-import { getPool } from '../../../database/mysql.js';
+import { rbacPresentationRepository } from '../infrastructure/repositories/rbac-presentation.repository.js';
 import {
   CreateRoleSchema,
   UpdateRoleSchema,
@@ -14,14 +13,11 @@ import {
 } from './rbac.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 
-type RowData = mysql.RowDataPacket[];
-
 async function assertUserCountryAccess(requestUserId: number, targetUserId: number, reply: FastifyReply): Promise<boolean> {
   const scope = await getUserCountryScope(requestUserId);
   if (!scope.countryId) return true;
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>('SELECT country_id FROM users WHERE id = ?', [targetUserId]);
-  if (!rows.length || rows[0].country_id !== scope.countryId) {
+  const countryId = await rbacPresentationRepository.getCountryIdForUser(targetUserId);
+  if (countryId !== scope.countryId) {
     reply.status(404).send({ error: 'NOT_FOUND', message: 'User not found' });
     return false;
   }

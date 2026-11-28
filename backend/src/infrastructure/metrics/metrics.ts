@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import client from 'prom-client';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 
@@ -35,11 +36,19 @@ export const aggregateVersionConflictsTotal = new client.Counter({
 
 const METRICS_PATH = '/metrics';
 
+function safeTokenEquals(provided: string | undefined, expected: string): boolean {
+  if (typeof provided !== 'string') return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 /**
  * Wires per-request instrumentation and the scrape endpoint into the app.
- * The /metrics route is optionally protected: if METRICS_TOKEN is set, callers
- * must present it via `Authorization: Bearer <token>` or `?token=`. When unset
- * (typical for internal-network scraping over the Docker network) it is open.
+ * SEC-001: /metrics accepts ONLY `Authorization: Bearer <METRICS_TOKEN>`.
+ * Query-string tokens are rejected. API_DOCS_TOKEN is never accepted.
+ * In production, env validation requires METRICS_TOKEN at startup.
  */
 export function registerMetrics(app: FastifyInstance): void {
   app.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -58,15 +67,27 @@ export function registerMetrics(app: FastifyInstance): void {
   });
 
   app.get(METRICS_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
-    const token = process.env.METRICS_TOKEN;
-    if (token) {
-      const header = request.headers['authorization'];
-      const bearer = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
-      const queryToken = (request.query as any)?.token;
-      if (bearer !== token && queryToken !== token) {
+    const expected = process.env.METRICS_TOKEN?.trim() ?? '';
+    if (!expected) {
+      if (process.env.NODE_ENV === 'production') {
         return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Invalid metrics token' });
       }
+      // Non-production: preserve local/internal scrape behavior when token is intentionally unset.
+      reply.header('Content-Type', registry.contentType);
+      return reply.send(await registry.metrics());
     }
+
+    const hasQueryToken = typeof (request.query as any)?.token !== 'undefined';
+    if (hasQueryToken) {
+      return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Invalid metrics token' });
+    }
+
+    const header = request.headers['authorization'];
+    const bearer = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
+    if (!safeTokenEquals(bearer, expected)) {
+      return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Invalid metrics token' });
+    }
+
     reply.header('Content-Type', registry.contentType);
     return reply.send(await registry.metrics());
   });

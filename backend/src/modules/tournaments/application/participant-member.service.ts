@@ -2,7 +2,7 @@ import { participantDrawRepository } from '../infrastructure/repositories/partic
 import { participantMemberRepository } from '../infrastructure/repositories/participant-member.repository.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
 import { matchResultRepository } from '../../match-result/infrastructure/match-result.repository.js';
-import { getPool } from '../../../database/mysql.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { tournamentRealtimeScope } from './tournament-realtime-scope.js';
 import { tournamentEligibilityService } from './tournament-eligibility.service.js';
@@ -22,8 +22,6 @@ import type {
   TournamentReplacementRequest,
   ReplacementDrawImpact,
 } from '../domain/tournament-aggregate.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 /**
  * Group 7 — Doubles / Team participant management.
@@ -332,13 +330,9 @@ export class ParticipantMemberService {
       );
     }
 
-    const conn = await getPool().getConnection();
-    let participantId: number;
+    let participantId!: number;
     let registrationId: number | null = null;
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       // Capacity checked INSIDE the tournament row lock (no race on the slot).
       // G11.18 Phase 2 — capacity is COMPETITION-scoped.
       const activeCount = competition
@@ -395,13 +389,8 @@ export class ParticipantMemberService {
       }
       await participantMemberRepository.updateParticipantName(participantId, displayName, conn);
 
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     // Payment follows the EXISTING Group 3 policy. G11.18 Phase 2 — the amount
     // and currency come from the RESOLVED COMPETITION (competition-first,
@@ -468,21 +457,13 @@ export class ParticipantMemberService {
       throw new ConflictError('Tournament has started — members cannot be added', ErrorCodes.TOURNAMENT_INVALID_TRANSITION);
     }
 
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       // Phase 3 — adding a member makes them a participant in the event; check
       // their own per-player limit under the same lock before the write.
       await enforcePlayerEventLimit(t, tournamentId, conn, [userId]);
       await this.addMemberTransactional(tournamentId, participantId, userId, conn);
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     await recordAudit({
       actorId,
@@ -592,10 +573,7 @@ export class ParticipantMemberService {
       throw new ConflictError('Tournament has started — members cannot be removed', ErrorCodes.TOURNAMENT_INVALID_TRANSITION);
     }
 
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const member = await participantMemberRepository.findMember(participantId, userId, conn);
       if (!member || member.status !== 'active') {
         throw new NotFoundError('Member', ErrorCodes.TOURNAMENT_PARTICIPANT_MEMBER_NOT_FOUND);
@@ -611,13 +589,8 @@ export class ParticipantMemberService {
       }
       await participantMemberRepository.updateMemberLeft(member.id!, conn);
       await this.syncMemberCache(participantId, conn);
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     await recordAudit({
       actorId,
@@ -675,12 +648,9 @@ export class ParticipantMemberService {
       throw new ConflictError('The replacement player cannot be the outgoing member', ErrorCodes.TOURNAMENT_PARTICIPANT_MEMBER_DUPLICATE);
     }
 
-    const conn = await getPool().getConnection();
-    let requestId: number;
+    let requestId!: number;
     const impact = await this.getReplacementDrawImpact(tournamentId, participantId);
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const existingPending = await participantMemberRepository.findPendingReplacementRequest(participantId, conn);
       if (existingPending) {
         throw new ConflictError('A replacement request is already pending for this participant', ErrorCodes.TOURNAMENT_REPLACEMENT_REQUEST_EXISTS);
@@ -700,13 +670,8 @@ export class ParticipantMemberService {
         draw_impact: impact as unknown as Record<string, unknown>,
         conn,
       });
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      await tx.commit();
+    });
 
     const request = (await participantMemberRepository.findReplacementRequest(requestId))!;
     await recordAudit({
@@ -755,10 +720,7 @@ export class ParticipantMemberService {
         ErrorCodes.TOURNAMENT_REPLACEMENT_POST_START_BLOCKED,
       );
     }
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    return await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const request = await this.lockRequest(tournamentId, requestId, conn);
       if (request.status !== 'pending') {
         throw new ConflictError(
@@ -802,7 +764,7 @@ export class ParticipantMemberService {
         draw_impact: impact as unknown as Record<string, unknown>,
         conn,
       });
-      await conn.commit();
+      await tx.commit();
 
       await recordAudit({
         actorId,
@@ -831,21 +793,13 @@ export class ParticipantMemberService {
       void this.removeStartReminder(Number(request.outgoing_member_user_id), tournamentId).catch(() => undefined);
       const updated = (await participantMemberRepository.findReplacementRequest(requestId))!;
       return { request: updated, drawImpact: impact };
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
   }
 
   /** Reject a pending replacement request (admin). */
   async rejectReplacementRequest(tournamentId: number, requestId: number, actorId: number, reason?: string): Promise<TournamentReplacementRequest> {
     const t = await this.getTournament(tournamentId);
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    return await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const request = await this.lockRequest(tournamentId, requestId, conn);
       if (request.status !== 'pending') {
         throw new ConflictError(
@@ -860,7 +814,7 @@ export class ParticipantMemberService {
         rejection_reason: reason ?? null,
         conn,
       });
-      await conn.commit();
+      await tx.commit();
       await recordAudit({
         actorId,
         action: 'TOURNAMENT.REPLACEMENT_REJECTED',
@@ -877,21 +831,13 @@ export class ParticipantMemberService {
         organisationId: t.organisation_id ?? null,
       }, t, [request.outgoing_member_user_id, request.replacement_user_id]);
       return (await participantMemberRepository.findReplacementRequest(requestId))!;
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
   }
 
   /** Cancel a pending replacement request (requester or admin). */
   async cancelReplacementRequest(tournamentId: number, requestId: number, actorId: number): Promise<TournamentReplacementRequest> {
     const t = await this.getTournament(tournamentId);
-    const conn = await getPool().getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    return await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const request = await this.lockRequest(tournamentId, requestId, conn);
       if (request.status !== 'pending') {
         throw new ConflictError(
@@ -905,7 +851,7 @@ export class ParticipantMemberService {
         reviewed_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
         conn,
       });
-      await conn.commit();
+      await tx.commit();
       await recordAudit({
         actorId,
         action: 'TOURNAMENT.REPLACEMENT_CANCELLED',
@@ -922,22 +868,14 @@ export class ParticipantMemberService {
         organisationId: t.organisation_id ?? null,
       }, t, [request.outgoing_member_user_id, request.replacement_user_id]);
       return (await participantMemberRepository.findReplacementRequest(requestId))!;
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
   }
 
   /** Lock a replacement request row inside the caller's transaction. */
   private async lockRequest(tournamentId: number, requestId: number, conn: import('mysql2/promise').PoolConnection): Promise<TournamentReplacementRequest> {
-    const [rows] = await conn.query<RowData>(
-      'SELECT * FROM tournament_replacement_requests WHERE id = ? AND tournament_id = ? FOR UPDATE',
-      [requestId, tournamentId],
-    );
-    if (!rows.length) throw new NotFoundError('Replacement request', ErrorCodes.TOURNAMENT_REPLACEMENT_REQUEST_NOT_FOUND);
-    return rows[0] as TournamentReplacementRequest;
+    const request = await participantMemberRepository.lockReplacementRequest(tournamentId, requestId, conn);
+    if (!request) throw new NotFoundError('Replacement request', ErrorCodes.TOURNAMENT_REPLACEMENT_REQUEST_NOT_FOUND);
+    return request;
   }
 
   // ── Draw impact ──

@@ -57,7 +57,7 @@ jobs:
       - name: Install truffleHog
         run: pip install truffleHog
       - name: Scan for secrets
-        run: trufflehog --regex --entropy=False file://${{ github.workspace }} || true
+        run: trufflehog --regex --entropy=False file://${{ github.workspace }}
 
   lint:
     name: Lint & Type Check

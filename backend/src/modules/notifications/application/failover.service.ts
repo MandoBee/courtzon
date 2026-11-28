@@ -1,6 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { notificationPreferenceRepository } from '../infrastructure/repositories/notification-preference.repository.js';
 
 const log = createModuleLogger('failover');
 
@@ -24,13 +23,7 @@ export async function getFailoverChain(
   userId: number,
   categorySlug: string,
 ): Promise<string[] | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT failover_enabled, failover_chain FROM user_channel_preferences
-     WHERE user_id = ? AND category_slug = ? AND is_active = TRUE
-     LIMIT 1`,
-    [userId, categorySlug],
-  );
+  const rows = await notificationPreferenceRepository.findFailoverPreference(userId, categorySlug);
 
   if (!rows.length) return null;
 
@@ -44,13 +37,7 @@ export async function getChannelPreferences(
   userId: number,
   categorySlug: string,
 ): Promise<{ channels: string[]; failoverEnabled: boolean; failoverChain: string[] | null }> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT channels, failover_enabled, failover_chain FROM user_channel_preferences
-     WHERE user_id = ? AND category_slug = ? AND is_active = TRUE
-     LIMIT 1`,
-    [userId, categorySlug],
-  );
+  const rows = await notificationPreferenceRepository.findChannelPreference(userId, categorySlug);
 
   if (!rows.length) {
     return { channels: ['in_app'], failoverEnabled: false, failoverChain: null };

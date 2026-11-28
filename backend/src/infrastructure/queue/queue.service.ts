@@ -29,7 +29,13 @@ export type JobType = 'send_email' | 'process_settlement' | 'cancel_expired_book
   // G11.22 P2 — membership subscription lifecycle sweeps.
   | 'membership_subscription_expiry'
   | 'membership_installment_overdue'
-  | 'membership_subscription_reminders';
+  | 'membership_subscription_reminders'
+  // Outbox durability: retry a published_events INSERT that failed after the
+  // originating business transaction committed, and sweep the DB-backed
+  // fallback when Redis/queue delivery is unavailable.
+  | 'process_outbox_retry'
+  | 'sweep_outbox_retry_dlq'
+  | 'sweep_subscriber_dlq';
 
 export interface EmailAttachment {
   filename: string;
@@ -136,6 +142,32 @@ export interface RetryFailedDeliveriesJob {
   maxRetries?: number;
 }
 
+/** Payload for a durable retry of a failed published_events INSERT. */
+export interface OutboxRetryJob {
+  eventId: string;
+  eventName: string;
+  schemaVersion: number;
+  occurredAt: string;
+  correlationId: string;
+  causationId: string;
+  actorId: number | null;
+  aggregateType: string;
+  aggregateId: string;
+  aggregateVersion: number;
+  payload: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  /** Set when a dead_letter_entries row backs this retry. */
+  deadLetterId?: number;
+}
+
+export interface OutboxRetryDlqSweepJob {
+  _?: undefined;
+}
+
+export interface SubscriberDlqSweepJob {
+  _?: undefined;
+}
+
 export type JobPayloadMap = {
   send_email: SendEmailJob;
   process_settlement: ProcessSettlementJob;
@@ -174,6 +206,9 @@ export type JobPayloadMap = {
   membership_subscription_expiry: Record<string, never>;
   membership_installment_overdue: Record<string, never>;
   membership_subscription_reminders: Record<string, never>;
+  process_outbox_retry: OutboxRetryJob;
+  sweep_outbox_retry_dlq: OutboxRetryDlqSweepJob;
+  sweep_subscriber_dlq: SubscriberDlqSweepJob;
 };
 
 export const DEFAULT_QUEUE_NAME = 'default';

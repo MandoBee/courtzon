@@ -2,17 +2,16 @@ import { getPool } from '../../../../database/mysql.js';
 import { runProvidedTransaction } from '../../../../database/database.transaction.js';
 import type mysql from 'mysql2/promise';
 import { matchRepository } from '../../infrastructure/repositories/match.repository.js';
+import { joinRequestRepository } from '../../infrastructure/repositories/join-request.repository.js';
+import { participantRepository } from '../../infrastructure/repositories/participant.repository.js';
+import { waitingListRepository } from '../../infrastructure/repositories/waiting-list.repository.js';
+import { matchLifecycleRepository } from '../../infrastructure/repositories/match-lifecycle.repository.js';
 import { matchEventPublisher } from '../events/match-event-publisher.js';
-import { JoinRequest } from '../../domain/join-request.entity.js';
-import { Participant } from '../../domain/participant.entity.js';
 import { assignNextParticipantSide, canOccupySide } from '../../domain/participant-side.js';
 import { eligibilityService } from './eligibility.service.js';
 import { invitationService } from './invitation.service.js';
 import { AppError } from '../../../../shared/errors/app-error.js';
-import type { MatchCriteria } from '../../domain/match-criteria.vo.js';
 import type { ParticipantSide } from '../../domain/match.types.js';
-
-type RowData = mysql.RowDataPacket[];
 
 export class JoinRequestService {
   async submit(matchId: number, userId: number, requestedSide?: ParticipantSide): Promise<{ status: string; requestId?: number }> {
@@ -55,21 +54,13 @@ export class JoinRequestService {
       // emitted (and flushed) only after the transaction commits — never before,
       // so a rollback can never deliver a phantom applicant/participant event.
       return await runProvidedTransaction(conn, async () => {
-        const [details] = await conn.execute<RowData>(
-          'SELECT auto_accept, max_players, creator_id FROM public_match_details WHERE match_id = ?', [matchId]
-        );
-        const detail = (details as any[])[0];
+        const detail = await joinRequestRepository.findDetails(matchId, conn);
         if (!detail) throw new AppError('Match details not found', 404, 'MATCH_DETAILS_NOT_FOUND');
 
         const autoAccept = detail.auto_accept === 1;
         const capacityOk = match.participantCount < detail.max_players;
 
-        const [result] = await conn.execute<mysql.ResultSetHeader>(
-          `INSERT INTO join_requests (match_id, user_id, status, requested_side, submitted_at)
-           VALUES (?, ?, 'submitted', ?, NOW())`,
-          [matchId, userId, requestedSide ?? null]
-        );
-        const requestId = result.insertId;
+        const requestId = await joinRequestRepository.insertSubmitted(matchId, userId, requestedSide, conn);
 
         await matchEventPublisher.publish({
           type: 'join_request:submitted',
@@ -82,11 +73,7 @@ export class JoinRequestService {
         }
 
         if (!capacityOk) {
-          await conn.execute(
-            `INSERT IGNORE INTO waiting_list (match_id, user_id, position)
-             VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM waiting_list w2 WHERE w2.match_id = ?))`,
-            [matchId, userId, matchId]
-          );
+          await waitingListRepository.add(matchId, userId, conn);
 
           await matchEventPublisher.publish({
             type: 'waiting_list:entry_added',
@@ -104,13 +91,8 @@ export class JoinRequestService {
   }
 
   async approve(requestId: number, responderId: number, expectedMatchId: number, conn?: mysql.PoolConnection): Promise<void> {
-    const pool = conn ?? getPool();
-
-    const [rows] = await pool.execute<RowData>(
-      'SELECT match_id, user_id, status, requested_side FROM join_requests WHERE id = ?', [requestId]
-    );
-    if (!rows.length) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
-    const req = rows[0] as any;
+    const req = await joinRequestRepository.findForApproval(requestId, conn);
+    if (!req) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
     // P1-01b — bind the request to the route's match. The route guard verifies
     // the caller owns `:id`; this guard prevents that ownership from being used
     // to approve a request that belongs to a DIFFERENT match (cross-match IDOR).
@@ -149,58 +131,38 @@ export class JoinRequestService {
     // Capacity guard: never let a participant exceed the match's total capacity.
     // public_match_details.max_players is the TOTAL including the host, so the
     // existing participant count (host + joiners) must stay strictly below it.
-    const [detailRows] = await pool.execute<RowData>(
-      'SELECT max_players FROM public_match_details WHERE match_id = ?', [req.match_id]
-    );
-    const detail = (detailRows as any[])[0];
-    if (detail) {
-      const [countRows] = await pool.execute<RowData>(
-        'SELECT COUNT(*) as cnt FROM match_participants WHERE match_id = ?', [req.match_id]
-      );
-      const count = Number((countRows[0] as any).cnt);
-      if (count >= Number(detail.max_players)) {
+    const maxPlayers = await joinRequestRepository.findMaxPlayers(req.match_id, conn);
+    if (maxPlayers !== undefined) {
+      const count = await joinRequestRepository.countParticipants(req.match_id, conn);
+      if (count >= Number(maxPlayers)) {
         throw new AppError('This match has reached its player capacity', 409, 'MATCH_FULL');
       }
     }
 
-    await pool.execute(
-      "UPDATE join_requests SET status = 'approved', responded_at = NOW(), responder_id = ? WHERE id = ?",
-      [responderId, requestId]
-    );
-
-    await pool.execute(
-      `INSERT INTO match_participants (match_id, user_id, role, side, team_index, joined_at)
-       VALUES (?, ?, 'joiner', ?, ?, NOW())`,
-      [req.match_id, req.user_id, joinerSide?.side ?? null, joinerSide?.teamIndex ?? null]
-    );
+    await joinRequestRepository.markApproved(requestId, responderId, conn);
+    await participantRepository.insertJoiner(req.match_id, req.user_id, joinerSide?.side ?? null, joinerSide?.teamIndex ?? null, conn);
 
     // The player is now a participant — any standing match invitation is no
     // longer actionable. Resolve it atomically (same executor) so the K1 badge
     // never counts an invitation the player already acted on by joining.
-    await invitationService.expireByMatch(req.match_id, req.user_id, pool);
+    await invitationService.expireByMatch(req.match_id, req.user_id, conn);
 
-    if (detail) {
-      const [countRows] = await pool.execute<RowData>(
-        'SELECT COUNT(*) as cnt FROM match_participants WHERE match_id = ?', [req.match_id]
-      );
-      const count = Number((countRows[0] as any).cnt);
-      if (count >= detail.max_players) {
-        await pool.execute(
-          "UPDATE matches SET status = 'full' WHERE id = ? AND status = 'open'",
-          [req.match_id]
-        );
+    if (maxPlayers !== undefined) {
+      const count = await joinRequestRepository.countParticipants(req.match_id, conn);
+      if (count >= maxPlayers) {
+        await matchLifecycleRepository.markFullIfOpen(req.match_id, conn);
       }
     }
 
     await matchEventPublisher.publish({
       type: 'join_request:approved',
       payload: { matchId: req.match_id, userId: req.user_id, timestamp: new Date().toISOString() },
-    }, { executor: pool });
+    }, { executor: conn });
 
     await matchEventPublisher.publish({
       type: 'participant:added',
       payload: { matchId: req.match_id, userId: req.user_id, role: 'joiner', timestamp: new Date().toISOString() },
-    }, { executor: pool });
+    }, { executor: conn });
 
     // Realtime: broadcast match:updated (subscribed by SocketPublisher) so the
     // approved player's Applied→Joined tab, the match detail and nav badge all
@@ -208,7 +170,7 @@ export class JoinRequestService {
     await matchEventPublisher.publish({
       type: 'match:updated',
       payload: { matchId: req.match_id, timestamp: new Date().toISOString() },
-    }, { executor: pool });
+    }, { executor: conn });
   }
 
   /**
@@ -243,10 +205,7 @@ export class JoinRequestService {
           throw new AppError('This side is already full', 409, 'SIDE_FULL');
         }
 
-        await conn.execute(
-          'UPDATE match_participants SET side = ?, team_index = ?, joined_at = joined_at WHERE match_id = ? AND user_id = ?',
-          [side, side === 'away' ? 1 : 0, matchId, userId]
-        );
+        await participantRepository.updateSide(matchId, userId, side, side === 'away' ? 1 : 0, conn);
 
         await matchEventPublisher.publish({
           type: 'match:updated',
@@ -259,13 +218,8 @@ export class JoinRequestService {
   }
 
   async reject(requestId: number, responderId: number, expectedMatchId: number, reason?: string): Promise<void> {
-    const pool = getPool();
-
-    const [rows] = await pool.execute<RowData>(
-      'SELECT match_id, user_id, status FROM join_requests WHERE id = ?', [requestId]
-    );
-    if (!rows.length) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
-    const req = rows[0] as any;
+    const req = await joinRequestRepository.findForResponse(requestId);
+    if (!req) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
     // P1-01b — same cross-match guard as approve(): a caller who owns match A
     // must not be able to reject a request that belongs to match B.
     if (Number(req.match_id) !== Number(expectedMatchId)) {
@@ -273,10 +227,7 @@ export class JoinRequestService {
     }
     if (req.status !== 'submitted') throw new AppError('Request is not pending', 400, 'REQUEST_NOT_PENDING');
 
-    await pool.execute(
-      'UPDATE join_requests SET status = \'rejected\', responded_at = NOW(), responder_id = ?, rejection_reason = ? WHERE id = ?',
-      [responderId, reason || null, requestId]
-    );
+    await joinRequestRepository.markRejected(requestId, responderId, reason || null);
 
     await matchEventPublisher.publish({
       type: 'join_request:rejected',
@@ -285,20 +236,12 @@ export class JoinRequestService {
   }
 
   async withdraw(requestId: number, userId: number): Promise<void> {
-    const pool = getPool();
-
-    const [rows] = await pool.execute<RowData>(
-      'SELECT match_id, user_id, status FROM join_requests WHERE id = ?', [requestId]
-    );
-    if (!rows.length) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
-    const req = rows[0] as any;
+    const req = await joinRequestRepository.findForResponse(requestId);
+    if (!req) throw new AppError('Join request not found', 404, 'REQUEST_NOT_FOUND');
     if (req.user_id !== userId) throw new AppError('Not your request', 403, 'NOT_OWNER');
     if (req.status !== 'submitted') throw new AppError('Request cannot be withdrawn', 400, 'CANNOT_WITHDRAW');
 
-    await pool.execute(
-      "UPDATE join_requests SET status = 'withdrawn', responded_at = NOW() WHERE id = ?",
-      [requestId]
-    );
+    await joinRequestRepository.markWithdrawn(requestId);
 
     await matchEventPublisher.publish({
       type: 'join_request:withdrawn',
@@ -307,16 +250,9 @@ export class JoinRequestService {
   }
 
   async autoRejectPendingByMatchId(matchId: number, conn?: mysql.PoolConnection): Promise<void> {
-    const db = conn ?? getPool();
-
-    const [pending] = await db.execute<RowData>(
-      "SELECT id, user_id FROM join_requests WHERE match_id = ? AND status = 'submitted'", [matchId]
-    );
+    const pending = await joinRequestRepository.findPendingByMatchId(matchId, conn);
     for (const req of pending as any[]) {
-      await db.execute(
-        "UPDATE join_requests SET status = 'auto_rejected', responded_at = NOW() WHERE id = ?",
-        [req.id]
-      );
+      await joinRequestRepository.markAutoRejected(req.id, conn);
       await matchEventPublisher.publish({
         type: 'join_request:auto_rejected',
         payload: { matchId, userId: req.user_id, timestamp: new Date().toISOString() },

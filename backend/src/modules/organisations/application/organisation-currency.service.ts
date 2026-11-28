@@ -1,4 +1,4 @@
-import { getPool } from '../../../database/mysql.js';
+import { organisationCurrencyRepository } from '../infrastructure/repositories/organisation-currency.repository.js';
 
 /**
  * Authoritative Tournament/Organisation currency resolution (Group 1A).
@@ -15,29 +15,13 @@ import { getPool } from '../../../database/mysql.js';
  * "Override org currency").
  */
 export async function resolveOrganisationCurrency(orgId: number, branchId?: number | null): Promise<string | null> {
-  const pool = getPool();
-
   if (branchId != null) {
-    const [branchRows] = await pool.execute<any[]>(
-      `SELECT c.code AS code
-       FROM branches b
-       JOIN currencies c ON c.id = b.currency_id
-       WHERE b.id = ? AND b.currency_id IS NOT NULL
-       LIMIT 1`,
-      [branchId],
-    );
+    const branchRows = await organisationCurrencyRepository.findBranchCurrency(branchId);
     if (branchRows.length && branchRows[0].code) return branchRows[0].code;
   }
 
   if (orgId != null) {
-    const [orgRows] = await pool.execute<any[]>(
-      `SELECT c.default_currency AS code
-       FROM organisations o
-       JOIN countries c ON c.id = o.country_id
-       WHERE o.id = ? AND c.default_currency IS NOT NULL
-       LIMIT 1`,
-      [orgId],
-    );
+    const orgRows = await organisationCurrencyRepository.findOrganisationCountryCurrency(orgId);
     if (orgRows.length && orgRows[0].code) return orgRows[0].code;
   }
 

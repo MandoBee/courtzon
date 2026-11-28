@@ -25,15 +25,30 @@ echo ""
 check "GET /health/live returns ok" \
   curl -sf "$BASE/health/live" | grep -q '"ok"'
 
-# 2. Version metadata
-check "GET /health/version has gitCommit" \
-  curl -sf "$BASE/health/version" | grep -q '"gitCommit"'
+# 2. Public version contract (CZ-015 — minimal, no deployment disclosure)
+version_body=$(curl -sf "$BASE/health/version" || true)
+if [ -z "$version_body" ]; then
+  echo "  FAIL: GET /health/version reachable"
+  FAIL=$((FAIL + 1))
+else
+  check "GET /health/version returns minimal public status" \
+    bash -c 'printf "%s" "$1" | grep -q "\"status\""' _ "$version_body"
 
-check "GET /health/version has applicationVersion" \
-  curl -sf "$BASE/health/version" | grep -q '"applicationVersion"'
+  for field in gitCommit buildTime applicationVersion expectedMigration \
+               nodeVersion pid ppid user storageProvider; do
+    check "GET /health/version hides $field" \
+      bash -c '! printf "%s" "$1" | grep -q "$2"' _ "$version_body" "$field"
+  done
+fi
 
-check "GET /health/version has expectedMigration" \
-  curl -sf "$BASE/health/version" | grep -q '"expectedMigration"'
+# Detailed build diagnostics are available only with the existing Bearer token.
+if [ -n "$API_DOCS_TOKEN" ]; then
+  check "GET /health/version authenticated diagnostics has gitCommit" \
+    curl -sf -H "Authorization: Bearer $API_DOCS_TOKEN" "$BASE/health/version" | grep -q '"gitCommit"'
+
+  check "GET /health/version authenticated diagnostics has expectedMigration" \
+    curl -sf -H "Authorization: Bearer $API_DOCS_TOKEN" "$BASE/health/version" | grep -q '"expectedMigration"'
+fi
 
 # 3. Payment health (requires token — skip schema check in public CI)
 #    To enable: set PAYMENTS_HEALTH_TOKEN env var

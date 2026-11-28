@@ -5,8 +5,8 @@
 | Document | `docs/release/COURTZON_RELEASE_PROGRESS.md` |
 | Plan | [`COURTZON_RELEASE_READINESS_PLAN.md`](./COURTZON_RELEASE_READINESS_PLAN.md) |
 | Document role | **Status authority** — the single source of status, percentages, blockers, evidence and audit trail (plan §1.1) |
-| Last updated | 2026-11-21 — documentation-only reconciliation of DISC-01…DISC-17 applied locally; no phase, status or percentage change. Previous 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
-| Current phase | **Phase 5 (9/10, acceptance NOT MET — P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01))** + **Phase 6 IN_PROGRESS (5/10)** (P6-06 remains TODO - Inventory P1 code/migration complete 2026-11-16, UAT NOT RUN) under recorded deviation **D-01** (§25) |
+| Last updated | 2026-11-28 — source/static F-01 refund COA/bootstrap correction and F-03 lint baseline refresh recorded in §51; no status, percentage, database, Docker, Git or Live operation. Previous 2026-11-28 — documentation-only recording of controlled local D3 evidence (**8/8 PASS**, raw hashes verified, accepted setup deviation) and controlled authenticated local D4 evidence (**overall PARTIAL**; authoritative artifacts under `e2e/test-results/e2e/d4-controlled/`); no status, percentage, gate, test execution, database, Docker, Git or Live operation in this preparation step. Full evidence in §50; statuses/percentages unchanged. Previous 2026-11-26 — Hosted Checkout URL corrected to the documented Egypt regional host, backend rebuilt/recreated, focused regression tests passed; no credential change, charge, or C1/C2 retry. Phase/status/percentages unchanged; full evidence in §49. Previous 2026-11-26 — Owner-updated Paymob Public Key propagated to both services (root `.env` → backend runtime environment + frontend VITE build arg); both images rebuilt and backend/frontend force-recreated. Authorized Sandbox retry still returned **403** `Unable to authenticate this public key` from the intention-element endpoint; C1/C2 remain `BLOCKED / NOT RUN`. Focused tests 151/151 PASS; no phase/percentage change, no commit/push/deploy. Full evidence in §48. Previous 2026-11-26 — Authorized Paymob Sandbox attempt executed locally: real auth/intention/order-status responses recorded, hosted checkout and Pixel card elements rejected by the configured Test public key (HTTP 403); C1/C2 remain `BLOCKED / NOT RUN`. Low-risk Paymob config/HMAC/HTTP-status hardening applied with targeted tests 151/151 PASS and backend build PASS; backend Docker rebuild/recreate and health verification recorded in §47. No phase/percentage change, no commit/push/deploy. Previous 2026-11-25 — P6-06 local C12 denied-write execution, CZ-P6-001 report-scope fix, baseline test-failure classification and final-image verification recorded in §46 (with C7–C10 in §§42–43 and C3–C6 in §45); no phase/percentage change, no commit/push/deploy. Previous 2026-11-21 — documentation-only reconciliation of DISC-01…DISC-17 applied locally; no phase, status or percentage change. Previous 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
+| Current phase | **Phase 5 (9/10, acceptance NOT MET — P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01))** + **Phase 6 IN_PROGRESS (5/10)** (P6-06 IN_PROGRESS — Inventory C7/C8/C9/C10/C12 and local C3/C4/C5/C6 PASS 2026-11-25; C11 accepted; CZ-P6-001 trial-balance scope defect fixed locally; C1/C2 still BLOCKED / NOT RUN) under recorded deviation **D-01** (§25) |
 | Overall completion | **56 %** (56 / 100 DONE items) |
 
 > Statuses: `TODO` · `IN_PROGRESS` · `BLOCKED` · `DONE` · `ACCEPTED_RISK`.
@@ -30,7 +30,7 @@
 | 3 — Frontend Defect Remediation | 10 / 10 | **100 %** | **DONE** (acceptance met) |
 | 4 — Backend & Business Rules Audit | 10 / 10 | **100 %** | **DONE** (audit scope); B36/CZ-022 and B37/CZ-023 CLOSED 2026-11-20; CZ-023B remains separately OPEN. |
 | 5 — Payments, Accounting & Settlements | 9 / 10 | **90 %** | IN_PROGRESS (P5-05 IN_PROGRESS; external Sandbox DEFERRED (CZ-D01); dependency BLOCKED (CZ-E01); P5-01–P5-04, P5-06–P5-10 DONE; acceptance NOT MET) |
-| 6 — Real UI & E2E Testing | 5 / 10 | **50 %** | IN_PROGRESS (P6-01…P6-05 DONE; P6-06 TODO (Inventory P1 code+migration complete 2026-11-16; UAT NOT RUN); P6-07 IN_PROGRESS — D5 PASS 2026-11-05; P6-08 IN_PROGRESS; P6-09 IN_PROGRESS — F1 PASS (2026-11-04; matrix §3.6d), F2 PASS, F3 PASS (evidence limitation); P6-10 TODO) |
+| 6 — Real UI & E2E Testing | 5 / 10 | **50 %** | IN_PROGRESS (P6-01…P6-05 DONE; P6-06 IN_PROGRESS (Inventory C7/C8/C9/C10/C12 and marketplace/accounting C3/C4/C5/C6 PASS locally 2026-11-25; C11 accepted; CZ-P6-001 fixed; C1/C2 still BLOCKED / NOT RUN); P6-07 IN_PROGRESS — D5 PASS 2026-11-05; D3 PASS 2026-11-28 with accepted setup deviation; D4 PARTIAL 2026-11-28; P6-08 IN_PROGRESS; P6-09 IN_PROGRESS — F1 PASS (2026-11-04; matrix §3.6d), F2 PASS, F3 PASS (evidence limitation); P6-10 TODO) |
 | 7 — Tests, Architecture & CI Security Gates | 1 / 10 | **10 %** | IN_PROGRESS |
 | 8 — Performance, Quality & UX | 1 / 10 | **10 %** | IN_PROGRESS |
 | 9 — Docker Rebuild & Operational Verification | 0 / 10 | **0 %** | TODO (gated) |
@@ -1731,8 +1731,8 @@ provider reproduction.
 | P6-03 | Confirm local development DB target + safety gates | **DONE** | `connect()` target assertion + explicit destructive-cleanup authorization; 14/14 guard tests. Target is the **local development database** `courtzon_v3` @ `127.0.0.1:3307` (persistent Docker volume), **not** an isolated test environment (§22). |
 | P6-04 | Auth/session/role/permission scenarios | **DONE** | **Executed locally 2026-11-03 on the local development DB `courtzon_v3` @ `127.0.0.1:3307` (frontend `:5173`, backend `:3000`), Playwright `--workers=1 --trace=off`: A1 PASS (1/1, real phone+password login reaches `/app` after the seeding-hash fix); A2 PASS (1/1, rendered invalid-credentials error after the locator fix); A3 PASS (3/3, admin lands on `/admin`, `System Dashboard` heading, sidebar `<nav>`, `/admin/users` with table); A4 PASS (G5: 4 protected routes denied); A5 PASS (2/2: `/health` 200 + `#root`); A6 PASS (2/2: player booking 200/201, `/admin/users` + booking-status + refund all 403, UI `Access denied`; admin `GET /admin/users` 200); A7 PASS (4/4: logout-all immediate revocation, single-logout isolation, refresh rotation + old-token rejection, refresh after revocation 401); A8 PASS (1/1: owner A 200 and user B 403 without tenant data on org bookings and org accounting dashboard). **Test-side blockers found and fixed in the working tree and preserved in the pushed E2E commit `29bd7fac`:** `insertUser` now uses the backend `$pbkdf2-` password format; `insertBranch`/`insertResource` aligned to the real schema (`city`/`latitude`/`longitude`/`slug`/`public_id`, `hourly_price`, no `currency_id`); `courts.ts` tennis fixture `sportId` 1 → 22; A2 locator rewritten; A3 retargeted to the real admin workspace. **Historical Live read-only subset (2026-11-02) preserved:** A2/A4/A5 PASS, A6 deny half PASS. **Rows left behind (no cleanup):** users, user_roles, user_sessions, organisations, branches, resources, bookings from the runs. Matrix §3.1/§3.1d. |
 | P6-05 | Clubs/courts/bookings/cancellations | **DONE** | **Live read-only subset (2026-11-02):** B4 **PASS** (list 2 anchors; **both** public tournaments 14 + 10 verified for identity/brackets; invalid id → terminal message; 0 page errors), B7 **PASS** (390×844, both tournaments, no unintended overflow; drawer not exercised — 0 `.cz-match-card` in both). **B1 executed locally (2026-11-04): PASS.** `npx playwright test e2e/scenarios/booking/create-booking.spec.ts --workers=1` → **1 passed (14.6s)** (single run, no retries) on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): the UI flow selected date `2026-11-07` and slot `08:00–09:30`, reached the confirmation page with `bookingId` **`59085`**, and the booking appeared in `/bookings` (confirmation link). Booking `59085` remains **`confirmed`**; all test rows left in place (**no cleanup/deletion**). Details: `E2E_SCENARIO_MATRIX.md` §3.2c. **B2 executed locally (2026-11-04): PASS.** `npx playwright test e2e/scenarios/booking/cancel-booking.spec.ts --workers=1 --reporter=list` → **1 passed (13.2s)**, no errors, no retries (single run) on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): the API-created cash booking was `confirmed`, cancelled through the UI (inline trigger + reason + confirm), and after reload the status badge read **`cancelled`** with the cancel button gone. Booking **`59086`** is the one created and cancelled by the test (refund row `2636`, 50.00, fee 0); **no cleanup** — rows left in place; existing `59081`–`59085` untouched. Matrix B2 row. **B5 executed locally (2026-11-05): PASS.** `npx playwright test e2e/scenarios/booking/slot-conflict.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **1 passed (31.7s)**, single run, no retries, 20:54:23 → 20:54:58 (+02:00) on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): both browser contexts selected the same slot (2026-11-08, 08:00–09:30, resource `10050360`) and submitted concurrently — exactly **1 fulfilled / 1 rejected**; the winner reached `/bookings/59289/confirmation` (booking **`59289`**, `private_match`, `confirmed`, `pending`, 75.00) and the loser stayed on the form with the conflict message; DB check found **exactly 1** active booking for the slot. **B3 executed locally (2026-11-05): PASS.** `npx playwright test e2e/scenarios/match/public-match.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **2 passed (20.6s)**, 20:55:05 → 20:55:29 (+02:00), same target, **no Live**: bookings **`59290`**/**`59291`** created matches **`1616`**/**`1617`** (`open`, `public`); the host saw the match under **Joined**, the second player (`780822526`) joined from **Discover** (`Joined! Awaiting approval.` → **Applied** + **Withdraw**) and the pending request persisted as `join_requests` id **`7`** (`match_id=1617`, `status=submitted`). The requested B3 path (`booking/public-match.spec.ts`) does not exist; the real spec is `e2e/scenarios/match/public-match.spec.ts`. **No cleanup/no deletion** — all rows left in place. Details: `E2E_SCENARIO_MATRIX.md` §3.2d. **B6 executed locally (2026-11-05): PASS.** `npx playwright test e2e/scenarios/tournament/tournament-venue-flow.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **1 passed (3.5s)** (test 1.4s), 0 failed / 0 flaky / 0 skipped, no retries, on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**), backend API `http://localhost:3000`: eligible courts returned the org-A court and **not** the org-B court; the forged cross-org schedule was rejected with `code = TOURNAMENT_COURT_NOT_ELIGIBLE`; `resource_id/start_time/end_time` stayed **NULL**; external venue `Garden Arena` + maps URL `30.0444`; override `Teams Court` + `25.1` with inheritance and no leakage. The destructive SQL was removed by the P7-02 spec fix (INSERT-only, run-unique fixtures, explicit reference preflight); **no cleanup/deletion**, no pre-existing row deleted or modified. **Execution prerequisite (operational, not a pass):** the backend image (`buildTime 2026-11-05T04:03:29Z`, `gitCommit=unknown`) predated `b13197fe` (`2026-11-05T04:36:26Z`), so the **Backend service only** was rebuilt/recreated (image created `2026-11-05T20:36:32Z`; `/health` ok, `/health/database` **330 tables**); MySQL/Redis/Frontend were not recreated. Details: `E2E_SCENARIO_MATRIX.md` §3.2e. **All B rows (B1–B7) are now executed and PASS → P6-05 is DONE** — the basis is the scenario matrix, not the P7-02 fix. Matrix §3.2/§3.2b/§3.2d/§3.2e. |
-| P6-06 | Marketplace/payments/subscriptions/accounting | TODO | **Inventory sub-area code/migration complete (2026-11-16, `591df819`); UAT NOT RUN** - 0 of 5 sub-areas executed; no PASS recorded (see §34). |
-| P6-07 | Notifications/reports/settlements/admin | IN_PROGRESS | **D5 executed locally (2026-11-05): PASS.** `npx playwright test e2e/scenarios/tournament/tournament-team-invitation.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **4 passed (9.5s)**, 0 failed / 0 flaky / 0 skipped, no retries, on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): T1 happy path **2161 ms**, T2 cross-user/cross-tournament isolation **2036 ms**, T3 reject + expiry + zero financial mutations **1902 ms**, T4 direct join + full-team capacity **1685 ms**. All writes stayed within the approved **20-table allowlist**; 8 in-app notifications created and **8/8 delivered**; 24 `notification_audit_trail` rows; 8 `notification_analytics` rows; BullMQ completed **20540 → 20548** (failed 11, delayed 1 unchanged); 0 dead-letter; no external providers; no payment/wallet/booking/accounting writes; updates limited to run-created rows (0 pre-existing touched); no destructive SQL. Details: `E2E_SCENARIO_MATRIX.md` §3.4a. **D2 PASS via attribution to the historical A3 run (2026-11-03, 3/3 PASS; matrix §3.1d):** dedicated authenticated `super_admin` fixture; admin dashboard opened at `/admin`; `System Dashboard` heading visible; admin sidebar `aside nav` + first navigation button visible; `/admin/users` heading and table visible. **No D2-specific rerun was performed.** A3 does **not** assert KPI card values, Action Center, charts, or `/admin/dashboard` API payloads — these are outside D2's written acceptance criteria. **Evidence basis:** the raw A3 Playwright artifacts were overwritten by the D5 run, so attribution relies on the committed A3 spec and historical documentation, not independently reverified raw results; historical retry, failure, or skipped-test counts are **not** claimed. **D1 executed locally (2026-11-06): PASS.** `npx playwright test e2e/scenarios/notifications/notification-deeplink.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **1 passed (14.1s)** (test 11.0s), **0 failed / 0 flaky / 0 skipped, 0 retries**, on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): cash booking **`59292`** created via the authoritative V2 path (the obsolete `PATCH /bookings/:id/confirm` was removed); the in-app notification was **delivered and marked as read**; the deep link targeted the exact **`/bookings/59292`**; rows left in place (no cleanup). Evidence: `test-results/e2e/results.json` (`expected=1`, `startTime 2026-11-06T01:02:50.751Z`). **Remaining (P6-07 not complete):** D3; **D4 OPEN** (D4-A PASS and authenticated access PASS, 2026-11-11 Live; settlement accuracy and data-level isolation NOT TESTED). |
+| P6-06 | Marketplace/payments/subscriptions/accounting | IN_PROGRESS | **Inventory C7/C8/C9/C10/C12 PASS locally 2026-11-25** (§§42–43, §46) and **marketplace/accounting C3/C4/C5/C6 PASS locally 2026-11-25** (§45): cash checkout with one stock decrement and balanced posting on `processing`; cash membership purchase/confirm/renew with draft-version rejection; permission-gated org + global reports with balanced day-scoped figures; refund approval posting **Dr 5220 / Cr 2600** after the stale `2101` fallback fix. C12 denied-write paths left 8 watched tables byte-identical. **CZ-P6-001 FIXED** — unscoped trial balance now includes org-owned accounts and is balanced in the served image (§46.3). **C1/C2 remain BLOCKED / NOT RUN** (Paymob Sandbox gate, CZ-D01 / P5-05), so P6-06 is not DONE. |
+| P6-07 | Notifications/reports/settlements/admin | IN_PROGRESS | **D5 executed locally (2026-11-05): PASS.** `npx playwright test e2e/scenarios/tournament/tournament-team-invitation.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **4 passed (9.5s)**, 0 failed / 0 flaky / 0 skipped, no retries, on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): T1 happy path **2161 ms**, T2 cross-user/cross-tournament isolation **2036 ms**, T3 reject + expiry + zero financial mutations **1902 ms**, T4 direct join + full-team capacity **1685 ms**. All writes stayed within the approved **20-table allowlist**; 8 in-app notifications created and **8/8 delivered**; 24 `notification_audit_trail` rows; 8 `notification_analytics` rows; BullMQ completed **20540 → 20548** (failed 11, delayed 1 unchanged); 0 dead-letter; no external providers; no payment/wallet/booking/accounting writes; updates limited to run-created rows (0 pre-existing touched); no destructive SQL. Details: `E2E_SCENARIO_MATRIX.md` §3.4a. **D2 PASS via attribution to the historical A3 run (2026-11-03, 3/3 PASS; matrix §3.1d):** dedicated authenticated `super_admin` fixture; admin dashboard opened at `/admin`; `System Dashboard` heading visible; admin sidebar `aside nav` + first navigation button visible; `/admin/users` heading and table visible. **No D2-specific rerun was performed.** A3 does **not** assert KPI card values, Action Center, charts, or `/admin/dashboard` API payloads — these are outside D2's written acceptance criteria. **Evidence basis:** the raw A3 Playwright artifacts were overwritten by the D5 run, so attribution relies on the committed A3 spec and historical documentation, not independently reverified raw results; historical retry, failure, or skipped-test counts are **not** claimed. **D1 executed locally (2026-11-06): PASS.** `npx playwright test e2e/scenarios/notifications/notification-deeplink.spec.ts --config e2e/playwright.config.ts --project=critical --no-deps --workers=1` → **1 passed (14.1s)** (test 11.0s), **0 failed / 0 flaky / 0 skipped, 0 retries**, on `courtzon_v3` @ `127.0.0.1:3307` only (**no Live**): cash booking **`59292`** created via the authoritative V2 path (the obsolete `PATCH /bookings/:id/confirm` was removed); the in-app notification was **delivered and marked as read**; the deep link targeted the exact **`/bookings/59292`**; rows left in place (no cleanup). Evidence: `test-results/e2e/results.json` (`expected=1`, `startTime 2026-11-06T01:02:50.751Z`). **Remaining (P6-07 not complete):** D3 now has controlled local evidence — **8/8 PASS (2026-11-28)** with an **accepted setup deviation** (pre-existing/residual settlements reused; one ORG B settlement `3807` created through the API and cancelled; not fully seeded), spec/result SHA-256 values verified; D4 is **PARTIAL** after controlled authenticated local execution (2026-11-28): isolation, access control, C6–C9 and all 9 CSV reconciliations PASS, while C5 remains PARTIAL, C1–C4 have no fresh local verification, and D4-A remains historical PASS only. P6-07 remains **IN_PROGRESS**; no phase percentage changes. |
 | P6-08 | Responsive + accessibility checks | IN_PROGRESS | **Live read-only (2026-11-02):** E1 **PASS** (attributed to the B4 run, 1440×900, ids 14+10), E2 **PASS per stated criteria** (attributed to B7, 390×844; **drawer/close-control NOT EXERCISED** — 0 `.cz-match-card`), E4 **PASS** (ids 14+10 at 768×1024 and 1024×768: no h-overflow, 0 off-screen actions, 0 container-clipped elements, 0 page errors). **E3 → PASS after fixes (2026-11-02, local, light + dark).** First run (dark only) was FAIL with 1 critical (`select-name`) + serious `color-contrast`/`link-in-text-block`; A11Y-001…006 were then fixed (`Button.tsx`, `index.css` `--color-primary-text`, `LoginPage`, `ForgotPasswordPage`, `LandingLayout`, `PreRegisterPage`, both public tournament pages) and E3 was re-run: **48/48 scans PASS** (6 pages × 4 viewports × **light + dark**), **0 critical, 0 serious, 1 moderate per scan** (`meta-viewport` = A11Y-007, excluded by decision), **0 BLOCKED**. Tool `@axe-core/playwright` 4.14.0; command `E3_THEME=light|dark npx playwright test --config e2e/playwright.config.ts --project=a11y --workers=2`; target `127.0.0.1:5174` = fresh `npm run build` via `vite preview` + temporary loopback router — **not** Docker (image not rebuilt, `:5173` still pre-fix) and **not** Live. Safety: every non-GET aborted (`unexpectedWrites=[]`, `writesSentToServer=0` in all 48 records); no DB access, no data created. Supporting checks: `npm run build` PASS, focused Vitest 9/9 PASS; ESLint (11 errors) and `ci-validate` (214 errors) remain **pre-existing and unfixed**. **Committed & pushed** (`fc4871bf`…`4568771f`); **no Docker rebuild/deploy.** Evidence `test-results/e2e/a11y/*__{light|dark}.json` (48, gitignored). HEAD `4568771f` (G2). Matrix §3.5/§3.5a/**§3.5b**. **P6-08 stays IN_PROGRESS** (E2 drawer gap open; consumer/admin pages not scanned). |
 | P6-09 | Realtime + simultaneous booking | IN_PROGRESS | **F2 executed locally (2026-11-03): PASS.** `npx playwright test e2e/scenarios/realtime/simultaneous-booking.spec.ts --workers=1` → 1 passed (3.2s): two different users with independent API sessions fired concurrent `POST /bookings` for the same resource/date/slot and received **one 2xx + one 409**, with **no 429** and no retry; the winning booking is **`59073`** (2026-11-06, 08:00–09:30, `confirmed`, cash) and the DB check found **exactly one** active booking for that slot. Rows left in place (no cleanup). **F3 executed locally (2026-11-03): PASS with an evidence limitation.** Command `npx playwright test e2e/scenarios/realtime/reconnect-duplicate-events.spec.ts --workers=1`; the final run started 18:56:39 and ended 18:56:57, and `test-results/.last-run.json` (written by Playwright, gitignored) recorded `{"status":"passed","failedTests":[]}`. The database rows written inside that run match **both phases** of the spec: 1 writer user (`e2e-f3-writer-*`), 1 organisation, 1 branch, **2** resources and **2** `public_match` bookings (`59079`, `59080`; 2026-11-08, 08:00–09:30, `confirmed`, cash, created 18:56:55–18:56:56) — i.e. the offline write and the online write both ran. **Evidence limitation (explicit):** no HTML/JUnit/JSON report exists for this run (the root Playwright config uses the default reporter), so the PASS status plus the two-phase row set are the available evidence; there is **no assertion-by-assertion report**. **Scope limitation (explicit):** the spec does **not** inject synthetic duplicate frames, so it proves a real socket drop/reconnect plus exactly-one rendered row and does **not** prove deduplication of artificially injected duplicate events. **F1 executed locally (2026-11-04): PASS.** `PLAYWRIGHT_BASE_URL=http://localhost:5174 npx playwright test e2e/scenarios/realtime/cross-session-slot-update.spec.ts --workers=1` → **1 passed (8.2s)** (single run, no retries): session A rendered the `08:00–09:30` slot, `booking.created` made it disappear and `booking.cancelled` brought it back, with **0** document reloads/navigations; booking **`59084`** was created then cancelled by the scenario itself and the rows were left in place (no cleanup). Reaching PASS required two source fixes — the numeric slot query key in `BookingFormPage.tsx`, and `normaliseBookingDate()` in `socket-event-mapper.ts` (mysql2 returned `booking_date` as a `Date`, so the socket payload carried an ISO timestamp that never matched the query key). **Both fixes exist in source and in the local `backend/dist`/frontend builds.** At the time of the run the Docker backend image had **not** been rebuilt and no commit, push or deploy was performed. **Update 2026-11-05:** the fixes are committed in **`ebbaad6f`** (`frontend/src/pages/booking/BookingFormPage.tsx` numeric `resource-slots` query key; `backend/src/modules/realtime/application/socket-event-mapper.ts` `normaliseBookingDate()` in `mapBookingEvent`), and `ebbaad6f` is an **ancestor of `b13197fe`**. The **Backend service alone** was rebuilt/recreated for B6 (§30); the **Frontend service was not** rebuilt/recreated. **Docker shipment of the two F1 fixes: VERIFIED by read-only container inspection (2026-11-06).** Backend `courtzon-backend` (image `sha256:4a8af27c…fad6`, running/healthy) contains `/app/dist/modules/realtime/application/socket-event-mapper.js` with `normaliseBookingDate` (L211), `value.toISOString().slice(0, 10)` (L215), the date-part regex/slice (L220), `mapBookingEvent` (L222) and `bookingDate: normaliseBookingDate(p.bookingDate)` (L262), wired through `socket-publisher` → `realtime/index` → `server`/`app`; Frontend `courtzon-frontend` (image `sha256:1f135592…bfd8a`, running/healthy, no mounts shadowing the served files) serves `/usr/share/nginx/html/assets/BookingFormPage-CCu53MYO.js` containing `` queryKey:[`resource-slots`,e?Number(e):null,L] `` — the minified equivalent of `['resource-slots', Number(resourceId), date]` — referenced by the served entry bundle, HTTP 200, 7,896 bytes matching the in-container file. **Scope:** static artifact verification only; **no F1 end-to-end/runtime behavioural test was executed or re-executed**. Details: `E2E_SCENARIO_MATRIX.md` §3.6d. Writes only on `courtzon_v3`; **never on Live**. |
 | P6-10 | Fixes + regression reruns recorded | TODO | — |
@@ -2158,6 +2158,8 @@ local env setup, but they mock MySQL and do not open a pool; `unified-settlement
 | 2026-11-11 | D4-A unauthenticated fail-closed verification on Live (read-only) | Deployed commit **`cc716b1791e9bf3b4dccc47edb74baddbf8cdc9d`** (`/health/version`: `gitCommitConsistent: true`, `expectedMigration: 206_financial_reports_view_permission`; migration 206 recorded `direction=up`; `financial.reports.view` held only by global `super_admin` + `finance-manager`). **D4-A PASS:** six unauthenticated GETs — `/reports/financial/{summary,by-source,timeline,payment-methods,settlements}` and `/unified-settlements/export` — returned **401** `AUTHENTICATION_ERROR`, no financial data, no redirects, **no sessions and no database writes**. D4 authenticated was NOT TESTED at that time (superseded later on 2026-11-11 by the authenticated run — matrix §3.4c). P6-07 remains **IN_PROGRESS** (D3, D4 open); overall **56%** unchanged. |
 | 2026-11-11 | D4 authenticated executed on Live (authorization matrix, read-only reports) | Deployed `fb45f29e…`; **6 Live actors × 6 endpoints = 36 requests**. Super Admin: **200** on five JSON reports + **200 `text/csv`** export. QA Finance Manager (`financial.reports.view=true`): **200** on five reports, **403 FORBIDDEN** export (no `settlements.export` in DB). QA Accountant/Auditor/Master Admin/Read Only Admin: **403** on all six. Five global role grants (201) verified via `/users/:id/roles`; `player` retained; **no financial/accounting writes**. Consistency: C1–C4 **PASS** (summary↔by-source↔timeline), C5 **PARTIALLY PROVEN**, C6–C9 **NOT TESTED** (`settlements` empty). Isolation: access gate **PASS**, data-level **NOT TESTED**. Earlier Phase 2I.1 finance-manager run was local, not counted as a Live account. **D4 remains OPEN**; overall **56%** unchanged. Details: matrix §3.4c. |
 | 2026-11-21 | Auth Batch 1D Owner Waiver documentation reconciliation | Auth Batch 1D Owner Waiver (Charter §4, CZ-041 row, Auth Batch 1D annotation): APPROVED, scoped to R-09 item 3 only and Auth Batch 1D only. Integration suites `auth.integration.spec.ts`, `session-expiry.integration.spec.ts`, and `app.http.integration.spec.ts` remain NOT RUN / BLOCKED. CZ-041 overall remains FAIL / BLOCKED. This waiver does not imply D-16 signature, broader integration completion, or phase closure. |
+| 2026-11-28 | D3 controlled local evidence recorded (documentation only) | Recorded controlled local D3 result: **8/8 PASS**, `duration=27715.427 ms`, `expected=8 / unexpected=0 / flaky=0 / skipped=0`, retries 0. Spec SHA-256 `d718b22d837bc99ce90443604610aa4d8136e8cec0e9552e8cf23b827304e8ef`; raw results SHA-256 `e19f7f57758f253c027ffcbc91f6d6efcda764deb595b1351e53fb7db1aa5350`. Coverage: list/details, figures, auditor denial, payment, idempotent repeated payment, cancellation, cross-organisation isolation and audit trail. **Accepted setup deviation:** not exclusively pre-seeded; existing residual data reused; one ORG B settlement `3807` created via API and cancelled; result preserved as PASS, formal acceptance must record the deviation. State-changing run; no cleanup; no claim of read-only execution. D3 no longer `MISSING`; P6-07 remains **IN_PROGRESS**; Phase 6 5/10 = 50 % and overall 56/100 = 56 % unchanged. |
+| 2026-11-28 | D4 controlled authenticated local evidence recorded (documentation only) | Recorded controlled authenticated local D4 result: **PARTIAL**. Org A/Org B isolation, Super Admin access, Auditor report/export restrictions and settlement-detail isolation PASS; all 9 CSV exports reconciled with zero mismatches; C6–C9 PASS per organisation; C5 PARTIAL; C1–C4 not freshly verified locally; D4-A not rerun to avoid Redis rate-limit keys outside scope. Supplied DB impact: 4 login sessions and 4 `USER.LOGIN` audit records added; no settlement, entitlement, wallet, payment, general-ledger, published-event or notification row-count changes; normal-login Redis cleanup only, no manual Redis writes. Authoritative artifacts: `execution-summary.json`, `csv-reconciliation-corrected.json`, `list-api-reconciliation.json`, `c5-independent-evidence.json`, `post-execution-verification-final.json`, 9 CSVs under `e2e/test-results/e2e/d4-controlled/`. D4 remains **PARTIAL**; P6-07 remains **IN_PROGRESS**; Phase 6 5/10 = 50 % and overall 56/100 = 56 % unchanged. |
 
 ## 16. Next task
 
@@ -4361,6 +4363,15 @@ P5-05 remains `IN_PROGRESS` in §7 and counts as **not `DONE`**. It closes only 
 4. Separate confirmation that live-mode gateway access is not possible (also a Phase 9 gate).
 5. Results recorded here, separating Sandbox from mocked evidence (P5-10).
 
+**2026-11-26 evidence note (updated after owner key change):** two owner-authorized local attempts reached real
+Paymob Sandbox server-side APIs (auth `201`, intention `201`, order status `200`). The second attempt used an owner-
+updated Public Key that was verified present, Test-shaped, equal across root backend/VITE values, baked into the
+frontend assets and present in the recreated backend runtime environment. Paymob nevertheless still rejected the
+intention-element endpoint with `403 {"detail":"Unable to authenticate this public key"}`; hosted checkout rendered
+no card inputs and Pixel attached no card frame. No card form, charge, webhook delivery, wallet/ledger effect or
+refund was obtained, so condition 3 is **not met**. Full detail in **§47** and **§48**; P5-05 and Phase 5 status
+are unchanged.
+
 ### 25.2 Limits of the Phase 6 continuation
 
 - No Phase 5 acceptance, no P5-05 `DONE`, no payment-lifecycle claim.
@@ -5458,3 +5469,897 @@ diagnostic-only, DB-free startup path with no business/UI/financial behavior.
 
 > **Superseding note (2026-11-21 documentation-only reconciliation):** the "no Docker build/recreate/restart, no Git state change" and "commit/push NOT PERFORMED" statements above remain accurate **only for this original source-only task**. Subsequent work is recorded in the CZ-022 canonical row in §4 (Unified Open Issues Register — Class A), CZ-022 row (currently around line 112) of `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md`: implementation commit `a2170e205d27720512372c4309898479406e5e0f`, evidence/documentation commit `349c2ebf543171a2fd51dc260818c983c6847cec`, and a recorded Docker image build and isolated runtime verification. Local commits exist, and no push was performed according to available local evidence. This reconciliation task did **not** independently verify Docker, container, HTTP runtime, or remote state.
 
+---
+
+## 41. Phase 6D.6 — booking `Confirm Booking` permission pair (2026-11-25)
+
+**Document role:** append-only result record for the Phase 6D.6 permission pair. **No phase state,
+checklist row, overall/phase percentage, or unrelated issue status is changed by this section.**
+Phase 6 remains **5/10**, overall remains **56 %**, and P6-06 remains **TODO**. No Live write,
+account/role/permission change, deployment, Docker operation, or Git commit/push was performed for
+this documentation update.
+
+**Evidence basis:** Hostinger Live `https://www.courtzon.cloud` / `https://api.courtzon.cloud`,
+deployed SHA `c1c5340a3046366977afa0bb9db1ecd377a44a2b` (`/health/version`;
+`buildTime 2026-11-25T07:29:56Z`).
+
+| Pair | Status | Result |
+|---|---|---|
+| PAIR_A | **PASS** | Authorized user authenticated successfully; `/auth/me` = 200; `/my/permissions` = 200 with `bookings.create=true`; `/book/6` opened; `Confirm Booking` was visible (`count=1`). The control was **not clicked**; no booking, payment, upload or other transaction was created. |
+| PAIR_B | **NOT APPLICABLE** | No valid negative identity exists under the current registration model. See §41.1. This is **not** a PASS and is **not** Live verification of the negative-user UI behaviour. |
+
+### 41.1 PAIR_B — NOT APPLICABLE (owner-approved closure)
+
+| Field | Value |
+|---|---|
+| Approved classification | **NOT APPLICABLE** |
+| Reason | Every user created through the currently supported registration flows is automatically assigned the `player` role; `player` grants `bookings.create=true`; effective permissions are the union of all active roles. A normally registered user is therefore not a valid negative test identity for this permission. |
+| Historical credential attempt | The attempted historical PAIR_B identity was **NOT VERIFIED** and must not be treated as valid evidence for this scenario. No value is reproduced here. |
+| Additional Live identity | **Not required** for this test scenario. No account was created, modified, or deleted. |
+| Negative-user UI verification | **NOT RUN on Live.** No claim is made that the hidden-button behaviour was observed on Live for a user lacking `bookings.create`. |
+| Separate local evidence | The `<Can permission="bookings.create">` regression in `frontend/src/pages/booking/BookingFormPage.test.tsx` remains separate local evidence only; it does not change the PAIR_B classification. |
+| Live writes | **None** — no registration, role assignment, permission change, booking, payment, upload, or other mutation. |
+
+## 42. P6-06 — Inventory C8 executed locally (2026-11-25)
+
+**Scope:** first executable P6-06 scenario after the owner's autonomous-test authorization. Local Docker stack only
+(`courtzon_v3 @ 127.0.0.1:3307`, backend `:3000`, frontend `:5173`); **no Live access, deployment, Docker rebuild,
+schema change, migration or seed operation**. Phase count and percentages are unchanged: Phase 6 **5/10**, overall
+**56 %**. C11 remains **ACCEPTED** from A13/A15 and was not repeated.
+
+### 42.1 Test identities and fixtures created
+
+Eight clearly labelled local TEST users were created through `/auth/register-player` and each was verified by a real
+phone+password login plus `GET /auth/me` = 200. No credential value is reproduced here.
+
+| Reference | User id (redacted reference) | Role grant | Organisation scope | Purpose |
+|---|---:|---|---|---|
+| SA | `785924298` | `super_admin` (one-time bootstrap) | platform | positive platform control |
+| ORG_ADMIN | `785924299` | global `org-admin` + org clone `org-admin` | `1001130` | full inventory capability |
+| MARKETPLACE_MANAGER | `785924300` | global `marketplace-manager` + org clone | `1001130` | 9-capability matrix |
+| ACCOUNTANT | `785924301` | global `accountant` + org clone | `1001130` | 6-capability matrix |
+| RECEPTIONIST | `785924302` | global `receptionist` + org clone | `1001130` | 3-capability matrix |
+| AUDITOR | `785924303` | global `auditor` | none | denial control |
+| READ_ONLY_ADMIN | `785924304` | global `read-only-admin` | none | denial control |
+| SHOP2 | `785924305` | global `shop-admin` + org clone `org-admin` | `1001131` | second-tenant isolation control |
+
+Org-clone role ids created: `25819` (`org-admin`/1001130), `25820` (`marketplace-manager`/1001130),
+`25821` (`accountant`/1001130), `25822` (`receptionist`/1001130), `25823` (`org-admin`/1001131).
+Test warehouses `1`/`2` and pending stock transfer `1` were created through the org-scoped API using the verified
+ORG_ADMIN session (variant `1001130` stock-bearing fixture, quantity `1`). All rows remain in place as active test
+fixtures; no cleanup/deletion was performed.
+
+### 42.2 C8 result — PASS
+
+Command:
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/inventory/c8-inventory-api-authorization.spec.ts --reporter=line --workers=1`.
+
+| Role | Org capabilities | Org endpoints | Admin endpoints | Cross-org `/org/6/...` |
+|---|---:|---|---|---:|
+| `super_admin` | 15 | 8×200 | 5×200 | 200 (platform control) |
+| `org-admin` | 15 | 8×200 | 5×403 | 403 |
+| `marketplace-manager` | 9 | 6×200, suppliers/PO 403 | 5×403 | 403 |
+| `accountant` | 6 | 6×200, suppliers/PO 403 | 5×403 | 403 |
+| `receptionist` | 3 | 5×200, logs/suppliers/PO 403 | 5×403 | 403 |
+| `auditor` | 0 | 8×403 | 5×403 | 403 |
+| `read-only-admin` | 0 | 8×403 | 5×403 | 403 |
+| unauthenticated | n/a | n/a | n/a | 401 |
+
+All authorised roles saw the identical organisation-scoped stock total `11`; all 403 bodies were checked to contain
+no inventory rows, row count or capability disclosure. **Result: 1 passed, 0 failed** (3.1m).
+
+### 42.3 Harness-only changes and observed non-defect
+
+- `e2e/scenarios/inventory/c7-inventory-navigation.spec.ts` and
+  `e2e/scenarios/inventory/c8-inventory-api-authorization.spec.ts`: added optional `C7_ENV_PATH` override so the
+  pre-existing `.env.c7.local` is preserved; increased harness delays (`20_000` ms C7, `30_000` ms C8) after the
+  shared per-IP authenticated bucket produced one `429` during fixture setup. The rerun passed. This is a test
+  harness timing adjustment, **not** an application defect.
+- Credentials and fixture metadata were written only to `C:\Users\mniaz\AppData\Local\Temp\opencode\` with `0600`
+  file mode; no secret value is recorded in this document, logs, commits or test output.
+
+### 42.4 Files changed by this operation
+
+- `docs/release/COURTZON_RELEASE_PROGRESS.md` (status authority; this record).
+- `e2e/scenarios/inventory/c7-inventory-navigation.spec.ts` (harness env override + delay).
+- `e2e/scenarios/inventory/c8-inventory-api-authorization.spec.ts` (harness env override + delay).
+
+No application source, database schema, seed, migration, Docker configuration, or deployment file was changed.
+No commit or push was made. Next task: C7 browser navigation/sidebar/palette gating using the same verified local identities.
+
+---
+
+## 43. P6-06 — Inventory C7/C9/C10 executed locally (2026-11-25)
+
+**Scope:** local Docker stack only (`courtzon_v3 @ 127.0.0.1:3307`, backend `:3000`, frontend `:5173`).
+No Live access, production write, schema change, migration, seed, Docker rebuild/recreate, commit or push occurred.
+Phase 6 remains **5/10** and overall completion remains **56 %**; P6-06 stays **IN_PROGRESS** until all five
+marketplace/payments/subscriptions/accounting sub-areas are accounted for. C11 remains **ACCEPTED** from A13/A15 and
+was not repeated.
+
+### 43.1 C7 — browser navigation and direct-URL gating: PASS
+
+Command:
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/inventory/c7-inventory-navigation.spec.ts --reporter=list --workers=1`.
+Result: **7 passed / 0 failed (2.9 m)**; full log retained locally at
+`C:\Users\mniaz\AppData\Local\Temp\opencode\cz_c7_output.txt`.
+
+| Role | Admin shell | Admin inventory links | `/admin/inventory*` direct URL | `/org/1001130/inventory` |
+|---|---|---|---|---|
+| `super_admin` | allowed | 4 links | allowed, `/admin/inventory` → `/admin/inventory/stock` | redirected to `/admin` (platform admin uses admin surface) |
+| `org-admin`, `marketplace-manager`, `accountant`, `receptionist` | denied | 0 links | denied | allowed; only `/inventory/access` and `/inventory/stock` XHR |
+| `auditor`, `read-only-admin` | denied | 0 links | denied | redirected to `/app` |
+
+Command palette checks were **BLOCKED (evidence limitation)**: no reachable palette trigger exists in the local
+build for any role. No palette item was observed rendering inventory navigation; this is recorded as an evidence
+limitation and not a failure.
+
+### 43.2 C9 — organisation isolation: PASS
+
+Command:
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/inventory/c9-organization-isolation.spec.ts --reporter=line --workers=1`.
+Result: **1 passed / 0 failed (2.6 m)**.
+
+- Seven identities (`org-admin`, `marketplace-manager`, `accountant`, `receptionist`, `auditor`, `read-only-admin`,
+  `shop2-org-admin`) each received **403** for all eight other-organisation endpoints
+  (`access`, `stock`, `variants/search`, `stock/logs`, `stock-transfers`, `warehouses`, `suppliers`, `purchase-orders`)
+  with the exact message `You do not have access to this organisation` and no `data`, `total` or `permissions` in the body.
+- Own-organisation `/access` returned **200** for the four scoped roles and the second-org control.
+- Authenticated non-existent organisation control: **403** with `Organisation not found`.
+- Unauthenticated existing organisation control: **401** with `Missing or invalid token`.
+- Browser denial for `org-admin` and `receptionist`: denial surface visible, access check **403**, zero inventory data requests to the other organisation, and no `Shop 2` text rendered.
+
+### 43.3 C10 — transfer controls and retry: PASS
+
+Command:
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/inventory/c10-transfer-permissions.spec.ts --reporter=line --workers=1`.
+Final result after the deterministic interception fix: **2 passed / 0 failed (1.9 m)** — the five-role capability suite
+and the retry/recovery case both passed in one clean run.
+
+| Role | Org | Pending rows | Creation form | Confirm | Cancel | Inventory writes |
+|---|---|---:|---:|---:|---:|---:|
+| `receptionist` | `1001130` | 1 | 0 | 0 | 0 | 0 |
+| `accountant` | `1001130` | 1 | 0 | 0 | 0 | 0 |
+| `org-admin` | `1001130` | 1 | 1 | 1 | 1 | 0 |
+| `marketplace-manager` | `1001130` | 1 | 1 | 1 | 1 | 0 |
+| `shop2-org-admin` | `1001131` | 0 | 1 | 0 | 0 | 0 |
+
+Forced transfer-list failure showed the error surface with **Retry**, did not show the false empty state, and recovered
+to a visible pending row after Retry. The application already implemented `InventoryErrorState` with `onRetry`; no
+application fix was required.
+
+### 43.4 Consolidated issue register (P6-06 inventory wave)
+
+No application defect was confirmed. All four observations were harness defects in newly authored/edited specs and
+were fixed and rerun to PASS.
+
+| ID | Severity | Module / role | Repro | Expected | Actual | Evidence | Root cause | Proposed / applied fix | Regression test | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| P6-HARN-01 | Low | e2e harness / shared rate limiter | Rapid repeated logins during role matrix | 200 logins | One 429 during setup | C8 first run, `login status for org-admin` | Shared per-IP authenticated bucket exceeded | Increase C7/C8 inter-role delays to 20 s / 30 s; wait for window reset | C8 rerun: 1 passed; C7 rerun: 7 passed | **CLOSED — harness-only** |
+| P6-HARN-02 | Low | C9 spec / control setup | Unauthenticated GET to non-existent org | Intended 403 control | 401 | C9 first rerun line 91 | Missing SA login in the control | Authenticate SA before missing-org control | C9 final run: `missing=403`, `unauth=401` | **CLOSED — harness-only** |
+| P6-HARN-03 | Low | C9 spec / browser network assertion | Count every `/org/B/inventory/*` XHR | Only data endpoints must not be fetched | `/inventory/access` counted as data XHR | C9 second rerun | Over-broad URL matcher | Allow the 403 access check; assert zero data-endpoint XHR and `accessChecks=[403]` | C9 final run: `dataXhr=0`, `accessChecks=[403]` | **CLOSED — harness-only** |
+| P6-HARN-04 | Low | C10 spec / forced error | Fulfil only first GET with 500 | Retry surface appears | Later parallel GET succeeded and masked error | C10 first run error-context snapshot | React Query multiple observers; one failure insufficient | Fail all list GETs until Retry is visible, then allow recovery | C10 retry rerun: `C10_RETRY PASS` | **CLOSED — harness-only** |
+
+### 43.5 Files changed by this operation
+
+- `docs/release/COURTZON_RELEASE_PROGRESS.md` (status authority; §42 and this record).
+- `e2e/scenarios/inventory/c7-inventory-navigation.spec.ts` (env override + delay; modified).
+- `e2e/scenarios/inventory/c8-inventory-api-authorization.spec.ts` (env override + delay; modified).
+- `e2e/scenarios/inventory/c9-organization-isolation.spec.ts` (new).
+- `e2e/scenarios/inventory/c10-transfer-permissions.spec.ts` (new).
+
+No application source, database schema, seed, migration, Docker configuration, or deployment file was changed.
+Next task: account explicitly for the remaining P6-06 sub-areas (marketplace checkout C3, subscriptions C4,
+accounting C5, refund C6) and the externally gated payment/wallet scenarios C1/C2 before advancing to P6-07.
+
+### 43.6 Supporting checks after the harness edits
+
+- `git diff --check`: **exit 0**; only pre-existing LF→CRLF normalization warnings on already-modified files (no whitespace errors introduced by this wave).
+- `node scripts/ci-validate.js`: **209 errors / 1 warning — BUILD BLOCKED**. All errors are the previously recorded
+  pre-existing categories (`SQL outside repository` and `presentation-layer DB access`) plus one `AppLayout may need
+  cz-pb-safe` warning; no new category was introduced by the C7–C10 harness changes. This is carried forward under
+  P7-03 and is **not** evidence that the new specs failed.
+
+---
+
+## 44. P6-06 — C1/C2 gateway gate re-verified (2026-11-25)
+
+**Result: C1 and C2 remain BLOCKED — NOT RUN.** No payment, wallet, booking, or provider call was made in this step.
+
+- The local backend is running with `PAYMENT_GATEWAY_PROVIDER=paymob` and `PAYMOB_SANDBOX=true` (configuration flags only).
+- Authenticated `GET /payments/health` returned **200** with
+  `provider: "paymob"`, `gatewayConfigured: true`, `gatewayConnectivity: "ok"`, `migrationSynced: true`,
+  `pending: {}`, `staleOver15min: 0`, `failedLastHour: 0`, `refundedCount7d: 0`, and
+  `databaseMigrationVersion: 211_inventory_p1_permissions_grants.sql`. No secret value was read or printed.
+- Because the active provider is Paymob, the existing C1 fake-card (`4242…`) spec is not valid Paymob evidence.
+  C2 cannot complete without the hosted-card/webhook/confirm lifecycle. The last recorded Sandbox attempt was
+  blocked by Paymob public-key authentication; no charge or settlement occurred (§28, rows `Paymob hosted card` and
+  `Paymob public-key consistency`).
+- P5-05 remains `IN_PROGRESS` with external Sandbox lifecycle **DEFERRED**; its closure conditions (§25.1) are
+  still unsatisfied. Local mock/UI-only execution would not close P5-05 and is not counted as C1/C2 PASS.
+- No spec was edited or executed for C1/C2 in this wave. The matrix status **BLOCKED** is confirmed, not changed.
+
+---
+
+## 45. P6-06 — C3/C4/C5/C6 executed locally and refund accounting defect fixed (2026-11-25)
+
+**Scope:** local Docker stack only (`courtzon_v3 @ 127.0.0.1:3307`, backend `:3000`, frontend `:5173`).
+Branch `fix/courtzon-live-phase1`, HEAD `c1c5340a3046366977afa0bb9db1ecd377a44a2b` (unchanged; no commit).
+No Live host, payment/financial gateway call, `/payments/health` repeat, schema change, migration, seed, destructive
+cleanup, commit, push or deployment occurred. All four matrix rows C3–C6 now have executed local evidence.
+
+**Result:** C3 **PASS**, C4 **PASS**, C5 **PASS**, C6 **PASS**. Phase 6 remains **5/10 (50 %)** and overall
+**56/100 (56 %)** because percentages count only `DONE` items; P6-06 stays **IN_PROGRESS** while C1/C2 remain
+**BLOCKED / NOT RUN** under P5-05 / CZ-D01. Phase 5 remains **acceptance NOT MET**.
+
+### 45.1 C3 — cash checkout: PASS
+
+Command (all four specs used the same pattern):
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/p6/c3-cash-checkout.spec.ts --config e2e/playwright.config.ts --project=all --no-deps --workers=1`
+→ **1 passed / 0 failed (28.5 s)**, single run, no retries.
+
+| Check | Result |
+|---|---|
+| Cash checkout | `POST /marketplace/orders` with `paymentMethod:"cash"` → order `confirmed`, `payment_status='unpaid'` |
+| Stock | `products.quantity` decreased by **exactly 1**; the later status transition did not decrement it again |
+| No premature accounting | **0** `general_ledger` rows for the order before the status transition |
+| Accounting | `PUT /marketplace/orders/:id/status {status:"processing"}` posted `marketplace_org_cash_receivable` + `marketplace_cash_commission`; total debit = total credit |
+| Card path | **NOT RUN** — covered by the C1/P5-05 Paymob gate; no gateway call was made |
+
+### 45.2 C4 — cash membership purchase / confirm / renew: PASS
+
+`npx playwright test e2e/scenarios/p6/c4-membership-cash.spec.ts --config e2e/playwright.config.ts --project=all --no-deps --workers=1`
+→ **1 passed / 0 failed (28.4 s)**.
+
+- A **draft** plan version could not be purchased (status ≥ 400) — activation gate enforced.
+- A cash purchase produced a `pending` subscription with a payment row, scoped to org `1001130`; operator
+  `confirm-cash` moved it to `active`.
+- Cash renewal produced a **distinct** subscription that also reached `active` after confirmation.
+- **Deviation D-02:** the matrix phrase "expired plan blocked" conflicts with the implemented P2 rule
+  (`membershipRenewalService.renewSubscription` accepts both `active` and `expired`). The spec tests the real rule
+  instead of forcing a false expectation; no application change was made for this wording mismatch.
+
+### 45.3 C5 — permission-gated ledger and balanced figures: PASS
+
+`npx playwright test e2e/scenarios/p6/c5-ledger-permissions.spec.ts --config e2e/playwright.config.ts --project=all --no-deps --workers=1`
+→ **1 passed / 0 failed (1.7 m)**.
+
+- `org-admin` and `accountant`: **200** on `/org/1001130/accounting/{trial-balance,journal-entries,income-statement,balance-sheet}`.
+- `auditor` and `read-only-admin`: **403** on all four; `accountant` also **403** on the global
+  `/admin/accounting/trial-balance` (strict global-role policy).
+- `super_admin`: global trial balance **200** with **balanced debit/credit totals for the day's posted journals**.
+- Org `1001130` has no org-scoped GL rows yet, so the balance proof was deliberately taken from the global ledger
+  for a date-scoped window; the empty org balance was **not** presented as evidence of correctness.
+- **Issue CZ-P6-001 (Medium, OPEN, pre-existing):** the all-time global trial balance is overstated by exactly
+  **400.00** in the hierarchical report. Read-only probes showed raw `general_ledger` totals balanced
+  (14,287,866.12 debit = 14,287,866.12 credit), each individual date balanced, and the same 400.00 discrepancy
+  already present for `to=2026-11-23` and `to=2026-11-24`, i.e. before this wave. The discrepancy is at report
+  hierarchy levels 0–1; no schema/data repair was performed and no application defect from this wave is claimed.
+  **Subsequently root-caused and fixed locally in §46.3** (report-scope mismatch, not GL data).
+
+### 45.4 C6 — refund approval and journal: PASS
+
+`npx playwright test e2e/scenarios/p6/c6-refund-approval-gl.spec.ts --config e2e/playwright.config.ts --project=all --no-deps --workers=1`
+→ **1 passed / 0 failed (53.5 s)**.
+
+- Fresh cash order; refund case created through `POST /refunds` and approved by the org-scoped accountant using the
+  case **`public_id`** (numeric ids return `404 Refund case not found`).
+- Case `3` ended `status=PAYOUT_PENDING`, `operational_status=COMPLETED`, `payout_status=PENDING`,
+  `approved_by=785924301`, `approved_refund_cents=12000`; source order became `cancelled`.
+- Balanced approval journal posted for org `276002730`: `general_ledger` ids **179140** (Dr `5220` 120.00) and
+  **179141** (Cr `2600` 120.00), `reference_type='refund_refund_case_approved'`, `reference_id=3`.
+- No payout confirmation was submitted and no payout journal was asserted.
+- **Final-image verification:** after the second (comment-only) backend rebuild, the same spec was rerun against the
+  shipped container → **1 passed / 0 failed (53.6 s)**. Refund case `4` ended `PAYOUT_PENDING`/`COMPLETED`/`PENDING`
+  with balanced GL ids **179149** (Dr 5220 120.00) and **179150** (Cr 2600 120.00). This confirms the final image,
+  not only the earlier running process.
+- **Deviation D-03:** the matrix wording "reversal journal" does not match the institution-funded Refund Engine,
+  which posts approval (`Dr 5220 / Cr 2600`) and payout (`Dr 2600 / Cr 1120`) while intentionally preserving the
+  original payment/settlement journals. The spec verifies the implemented model.
+
+### 45.5 Confirmed defect and fix — stale refund-payable account code
+
+| ID | Severity | Classification | Status |
+|---|---|---|---|
+| P6-R01 | High | Accounting / financial integrity (confirmed runtime defect) | **FIXED locally + regression test PASS** |
+
+- **Symptom:** case `2` approval returned success but produced no journal; backend logs reported
+  `Refund approval accounting failed` / `Incomplete mapping for event_type='refund_case_approved' … Missing concepts: refund_payable`.
+- **Root cause:** `CONCEPT_ACCOUNT_CODE_DEFAULTS` in `accounting-engine.service.ts` used account code `2101` for
+  `refund_payable`, but `2101` is absent from the current canonical chart of accounts. The active control is
+  `2600 Refund Liability` (migration 118); no global DB mapping row exists for `refund_case_approved` /
+  `refund_case_payout`, so the stale code fallback was the only resolution path.
+- **Fix:** fallback codes changed to `2600` for both refund events; stale `2101` comments in
+  `refund-accounting.listener.ts` corrected to `2600`.
+- **Regression test:** `accounting-mapping-integrity.integration.spec.ts` now includes both refund events in the
+  code-only mapping matrix and asserts `refund_case_approved → Dr 5220 / Cr 2600` and
+  `refund_case_payout → Dr 2600 / Cr 1120`.
+- **Verification:** focused integration **34 passed / 34**; focused unit suites **60 passed / 60**; C6 above PASS.
+- **Replay observation:** after the rebuilt backend started, the previously failed case `2` event was also posted by
+  the durable accounting replay path (`general_ledger` ids **179124** / **179125**, Dr `5220` / Cr `2600`, 120.00).
+  No duplicate or re-approval API call was made.
+
+### 45.6 Harness observations (not application defects)
+
+| ID | Observation | Resolution |
+|---|---|---|
+| P6-HARN-05 | C3 first run assumed checkout status `pending`; cash checkout actually lands in `confirmed` | Spec expectation corrected; rerun PASS |
+| P6-HARN-06 | C5 first run assumed org `1001130` had posted GL rows; second run assumed the all-time global trial balance was balanced | Fixture assumption corrected to a global date-scoped balance proof; CZ-P6-001 recorded as pre-existing; rerun PASS |
+| P6-HARN-07 | A stale **temp-only** inspection helper queried `subscription_plans.name`; the real column is `subscription_plans.plan_name` (`organisations.name` is valid) | Helper corrected locally outside the repository; read-only schema probe confirmed the column. No repo file, spec, C3–C6 evidence or application code depended on this helper |
+| P6-HARN-08 | Another stale **temp-only** helper selected `column_name` from `information_schema.columns` but read `x.column_name`; mysql2 returns the key as `COLUMN_NAME`, producing `undefined` in the generated SQL | Read-only probe confirmed `RAW_KEYS ["COLUMN_NAME"]` and real `organisation_types` columns `id/slug/name`. No repo file, spec, C3–C6 evidence or application code depended on this helper |
+| P6-HARN-09 | A third stale **temp-only** helper filtered `product_variants` and `inventory_stock` by `organisation_id` | Read-only probe confirmed `product_variants` has no `organisation_id`, `products` has no `organisation_id`, and `inventory_stock` does not exist; org-scoped stock is exposed through `warehouses.organisation_id`. No repo file, spec, C3–C6 evidence or application code depended on this helper |
+
+### 45.7 Supporting checks and Docker shipment
+
+- `npm run build` (backend): **PASS** (`tsc` + translation artifact generation, 2,926 keys).
+- `npx vitest run --config vitest.integration.config.ts …accounting-mapping-integrity.integration.spec.ts`: **34 passed**.
+- Focused unit suites (`accounting-duplicate-postings`, `accounting-ledger-invariants`, `g8-accounting-mapping`): **60 passed**.
+- `npm test` (backend full unit): **6,163 passed / 5 failed (6,168 total)**. All five failures are pre-existing and in
+  files untouched by this wave: `paymob-sandbox-env.spec.ts` (2), `docker-entrypoint-stamping.spec.ts` (2),
+  `tournament-settlement.g11-4.spec.ts` (1). No refund/accounting test failed.
+- `node scripts/ci-validate.js`: **209 errors / 1 warning — BUILD BLOCKED**, the same pre-existing categories as §43.6;
+  no new category introduced.
+- `git diff --check`: **exit 0**, only the pre-existing LF→CRLF normalization warnings.
+- Docker (local only, mandatory after backend TS change): first `docker compose build backend` + `docker compose up -d backend`
+  → exit **0 / 0**, image `a2ebf9d45d68`, container healthy. A second identical rebuild after the comment-only
+  `refund-accounting.listener.ts` edit → exit **0 / 0**, container `Up (healthy)` on port 3000. No other service was recreated.
+  Post-rebuild probes: `GET /health` **200**, `GET http://localhost:5173` **200**, and the C6 spec rerun above **1/1 PASS**.
+
+### 45.8 Files changed by this operation
+
+- `backend/src/modules/financial/application/accounting-engine.service.ts` (refund fallback `2101` → `2600`).
+- `backend/src/modules/financial/application/refund-accounting.listener.ts` (stale comments corrected).
+- `backend/src/modules/financial/__tests__/accounting-mapping-integrity.integration.spec.ts` (regression coverage).
+- `e2e/scenarios/p6/p6-helpers.ts` (new shared local-only helper).
+- `e2e/scenarios/p6/c3-cash-checkout.spec.ts`, `c4-membership-cash.spec.ts`, `c5-ledger-permissions.spec.ts`,
+  `c6-refund-approval-gl.spec.ts` (new specs).
+- `docs/release/E2E_SCENARIO_MATRIX.md` (C3–C6 rows updated from `MISSING` to executed results).
+- `docs/release/COURTZON_RELEASE_PROGRESS.md` (status authority; dashboard, §8 and this record).
+
+### 45.9 Data impact and prohibited actions
+
+- INSERT-only fixtures plus the C3 stock decrement and refund status updates on the approved local
+  `courtzon_v3 @ 127.0.0.1:3307`. Tables touched: `marketplace_addresses`, `marketplace_cart_items`, `orders`,
+  `products` (quantity), `membership_plans`, `membership_plan_versions`, `membership_subscriptions`,
+  `payment_transactions`, `refund_cases`, `ledger_entries`, `general_ledger`, `audit_logs`, `user_sessions`.
+- **No** DELETE/TRUNCATE/FK-off/cleanup, no Live write, no migration/seed/baseline change, no payment or wallet
+  transaction, no commit, no push, no deploy. Test rows remain in place.
+
+---
+
+## 46. P6-06 — C12 executed, CZ-P6-001 fixed, baseline test debt classified (2026-11-25 Wave 2)
+
+**Scope:** local Docker stack only (`courtzon_v3 @ 127.0.0.1:3307`, backend `:3000`, frontend `:5173`).
+Branch `fix/courtzon-live-phase1`, HEAD `c1c5340a3046366977afa0bb9db1ecd377a44a2b` — **unchanged; no commit,
+push, merge, deploy or Live access**. No schema change, migration, seed, baseline change, destructive cleanup,
+payment/wallet transaction or gateway call. Phase counts remain Phase 6 **5/10 (50 %)** and overall **56/100 (56 %)**
+because C1/C2 are still `BLOCKED / NOT RUN` and P5-05 remains open under recorded deviation D-01.
+
+**Result:** C12 **PASS**; C7/C8/C9/C10 retain their executed PASS from §§42–43; C11 remains **ACCEPTED** from
+A13/A15 (no concrete regression found, not re-run). CZ-P6-001, the pre-existing +400.00 platform trial-balance
+artefact from §45.3, was root-caused and **fixed locally with regression coverage**. The five pre-existing full-suite
+unit failures from §45.7 were fixed in test-only files and classified.
+
+### 46.1 Authorization, target and fixtures
+
+- C12 is the only write-class scenario in this wave and is approved **denied-path only** by the owner authorization
+  and the matrix §3.3a C12 row. The target was explicitly `courtzon_v3 @ 127.0.0.1:3307`; `e2e/helpers/database.ts`
+  fails closed on any other host/port/database.
+- Watched tables: `product_variants`, `inventory_logs`, `stock_transfers`, `warehouses`, `suppliers`,
+  `purchase_orders`, `purchase_order_items`, `audit_logs` (inventory action list only).
+- Existing test fixtures reused (no new business rows): org `1001130` "Shop 1" with warehouses `1`/`2` and pending
+  transfer `1` (variant `5`, qty `1`); org `1001131` "Shop 2" (empty). The complete row state of all eight tables was
+  hashed before and after the scenario.
+
+### 46.2 C12 — denied inventory writes: PASS
+
+Command:
+`C7_ENV_PATH=<local-only credential file> npx playwright test e2e/scenarios/inventory/c12-inventory-write-denial.spec.ts --reporter=line --workers=1`
+→ **1 passed / 0 failed (2.6 m)** after the stack settled; log retained at
+`C:\Users\mniaz\AppData\Local\Temp\opencode\cz_w2_c12.out`.
+
+| Role class | Identities | Org write attempts | `/admin/inventory/*` attempts | Expected denial |
+|---|---|---|---|---|
+| Positive control | `super_admin` | 15 capabilities on `/org/1001130/inventory/access` (200) | 3 validation probes → **400** `VALIDATION_ERROR` | Routes alive, guards pass, no SQL reached |
+| Member, no capability | `accountant`, `receptionist` | 7 × **403** | 5 × **403** | `Insufficient Inventory permissions for this organisation` |
+| Partial capability | `marketplace-manager` | 2 × **403** (supplier, PO) | 5 × **403** | Same message; its allowed writes were deliberately not probed |
+| Non-member | `auditor`, `read-only-admin` | 7 × **403** | 5 × **403** | `You do not have access to this organisation` |
+| All six non-platform roles | — | — | — | Admin surface: `Platform administrator access required` |
+
+- Every 403 body was asserted to contain **no** `data`, `total` or `permissions`; no 2xx was observed.
+- The positive control used only empty bodies whose handlers raise `ValidationError` before any INSERT/UPDATE,
+  so no successful business write was performed.
+- `C12_DB_UNCHANGED tables=8`: all eight before/after snapshots were byte-identical, including zero new
+  `audit_logs` rows for the seven watched inventory actions. The real pending transfer `1` was untouched
+  (the probes used the non-existent id `999999999`).
+- Harness-only observations, both fixed and re-verified: (a) the first run asserted `permissions` at the top level
+  while `/inventory/access` nests it under `data`; (b) the second run hit `socket hang up` on the third login because
+  the mandatory backend image rebuild recreated the container at the same moment. Neither is a product defect;
+  the final run against the healthy container passed.
+
+### 46.3 Confirmed defect fixed — CZ-P6-001 (platform trial balance scope mismatch)
+
+| ID | Severity | Classification | Status |
+|---|---|---|---|
+| CZ-P6-001 | Medium | Accounting report scope (pre-existing) | **FIXED locally + regression PASS + served-image verification PASS** |
+
+- **Root cause:** `backend/src/modules/accounting/presentation/accounting.controller.ts:52` built the chart-of-accounts
+  tree with `organisation_id IS NULL`, but `buildHierarchicalReport`'s GL aggregation deliberately applies **no**
+  organisation clause for the platform (unscoped) report. Org-owned account `4153` (`TX-FIXES-TAX`, org `1000548`)
+  carried a `100.00` credit that was absent from the tree while its global counterpart remained; the imbalance was
+  rolled up at hierarchy levels 0–3, producing the **+400.00** signature recorded in §45.3. Raw `general_ledger`
+  was already balanced (45,952 rows, 14,288,394.12 dr = cr); this was never bad GL data or a refund-mapping fault.
+- **Fix:** unscoped `coaWhere` changed from `organisation_id IS NULL` to `1=1`, so the tree contains every active
+  account, matching the all-rows aggregation. Org-scoped reports keep `(organisation_id IS NULL OR organisation_id = ?)`,
+  preserving tenant isolation. No schema, migration or seed change.
+- **Regression coverage:** `backend/src/modules/accounting/__tests__/org-reports-scoping.integration.spec.ts` gained
+  a test that creates an org-owned liability account under the global `LIABILITIES-TAX` node, posts a balanced
+  three-legged GL entry (300 global DR / 200 global CR / 100 org-owned CR), asserts the platform report contains the
+  org-owned row with a 100.00 credit and balanced totals, and asserts org A never sees org B's account. Its own
+  fixture rows are deleted in `finally`.
+- **Verification:** focused integration **6 passed / 6**; all accounting integration suites **11 files / 107 tests
+  passed**; `npx tsc --noEmit` **exit 0**. After the backend image rebuild, a read-only API probe against the served
+  container returned: all-time trial balance **358 rows, 57,162,376.48 debit = 57,162,376.48 credit** with
+  `TX-FIXES-TAX` present; 2026-11-25 window **358 rows, 7,096.00 = 7,096.00**. The larger all-time total is expected:
+  org-owned accounts are now included in the platform tree instead of being dropped from its rollup.
+
+### 46.4 Five pre-existing baseline unit failures — classified and fixed
+
+| File | Failures | Root cause | Fix |
+|---|---:|---|---|
+| `backend/src/config/__tests__/paymob-sandbox-env.spec.ts` | 2 | Test fixture `METRICS_TOKEN` was shorter than the SEC-001 32-character non-placeholder requirement | Added a test-only 45-character sentinel to `BASE_ENV`; never used outside the spec |
+| `backend/src/infrastructure/migrations/__tests__/docker-entrypoint-stamping.spec.ts` | 2 | Windows process-spawn hooks exceeded Vitest's 10 s default | Raised the affected timeouts to 30 s |
+| `backend/src/modules/financial/__tests__/tournament-settlement.g11-4.spec.ts` | 1 | Spec still targeted `src/normal-server.ts`, removed after CZ-022 | Retargeted to the existing source file |
+
+All five were **pre-existing test-only debt**, unrelated to CZ-P6-001, C12 or the refund fix in §45. No application
+behaviour changed. Targeted rerun of the three files: **3 files / 53 tests passed**. Full-suite rerun immediately after
+the fixes: **6,161 passed / 1 failed / 6 skipped (6,168 tests; 438 passed / 2 failed files of 440)** — the two remaining
+failures were load-related timeouts in `ci-validate-rule13.spec.ts` (`beforeAll` hook, 10 s) and
+`g1-ownership.spec.ts` (test, 5 s). Both suites were rerun in isolation while idle: **2 files / 31 tests passed**,
+confirming load sensitivity rather than a persistent defect. A final idle full-suite rerun then produced
+**6,162 passed / 0 failed / 6 skipped tests** with **1 failed file / 439 passed of 440** — the sole remaining
+failure was again the `ci-validate-rule13.spec.ts` 10 s `beforeAll` hook timeout under full-suite load (the same file
+passes in isolation). The full suite is therefore **not fully green**; this is load-sensitive baseline test debt under
+P7-03, not an application regression, and it is not suppressed.
+
+### 46.5 Supporting checks
+
+- `npm run build` (backend, §45.7) and `npx tsc --noEmit` after the CZ-P6-001 change: **exit 0**.
+- `node scripts/ci-validate.js`: **209 errors / 1 warning — BUILD BLOCKED**, unchanged from §43.6/§45.7. Errors remain
+  the pre-existing `SQL outside repository` / `presentation-layer DB access` categories plus one
+  `AppLayout may need cz-pb-safe` warning; no new category was introduced by this wave. Carried under **P7-03**;
+  the validator was not suppressed or modified.
+- `git diff --check`: **exit 0**, only the pre-existing LF→CRLF normalization warnings on already-modified files.
+- Docker (mandatory after the backend TS change): first `docker compose build backend` hit the 120 s Windows guard
+  during image export (exit **143**, no image published); one retry succeeded (`courtzon-backend`, manifest
+  `sha256:78a819a9…`). `docker compose up -d backend` exit **0**, recreating **only** the backend container;
+  frontend, mysql, redis, prometheus and grafana were not touched. `curl /health` **200**, `curl :5173` **200**;
+  backend `Up (healthy)`. An auxiliary `docker compose ps --wait` read failed with `unknown flag: --wait`
+  (CLI version limitation, exit 1) and was not retried. The transient C12 login hang-up in §46.2 occurred during
+  this recreation window.
+
+### 46.6 Files changed by this operation
+
+- `backend/src/modules/accounting/presentation/accounting.controller.ts` (CZ-P6-001 scope fix).
+- `backend/src/modules/accounting/__tests__/org-reports-scoping.integration.spec.ts` (regression coverage).
+- `backend/src/config/__tests__/paymob-sandbox-env.spec.ts`,
+  `backend/src/infrastructure/migrations/__tests__/docker-entrypoint-stamping.spec.ts`,
+  `backend/src/modules/financial/__tests__/tournament-settlement.g11-4.spec.ts` (test-only baseline repairs).
+- `e2e/scenarios/inventory/c12-inventory-write-denial.spec.ts` (new, authorized denied-path spec).
+- `docs/release/E2E_SCENARIO_MATRIX.md` (C7–C12 rows updated with executed local results).
+- `docs/release/COURTZON_RELEASE_PROGRESS.md` (status authority; dashboard, P6-06 row and this record).
+
+### 46.7 Data impact and remaining blockers
+
+- C12 performed **no** successful write; all eight watched tables were unchanged. The CZ-P6-001 regression test
+  created and deleted its own `chart_of_accounts` / `general_ledger` fixture rows inside its `finally` block.
+  No Live write, schema change, migration, seed, payment or sandbox operation, commit, push or deploy occurred.
+- **Blockers unchanged:** C1/C2 `BLOCKED / NOT RUN` pending owner-authorized Paymob Sandbox lifecycle evidence
+  (CZ-D01 / CZ-E01, P5-05); Phase 5 acceptance **NOT MET**; Phase 7 (P7-03 CI debt), Phase 9 and Phase 10 remain
+  gated. No completion claim is made for P6-06, Phase 6 or the release.
+
+## 47. Authorized Paymob Sandbox attempt and Paymob hardening (2026-11-26)
+
+**Scope:** act on the owner-authorized Paymob Sandbox verification for `P5-05` / `C1` / `C2` in the existing local
+environment only. No new environment, database, stack, volume, backup or test infrastructure was created; no Live
+endpoint, Live database, genuine customer record or real financial transaction was touched. No
+schema/migration/seed/baseline change was made. No commit, push, merge, tag, stash, reset, clean, deploy or revert
+of existing user changes occurred. All identifiers below are masked or expressed as shapes/classes; no key, token,
+client secret, HMAC secret or card value is recorded.
+
+### 47.1 C1 / C2 authorized Sandbox evidence
+
+| Required evidence item | C1 — card booking payment | C2 — wallet top-up |
+|---|---|---|
+| Preconditions | Existing local stack healthy; existing `.env` classified locally; provider `paymob`, `PAYMOB_SANDBOX=true`; key shapes Test-labelled; frontend and backend public-key equality **true**; HMAC present; no credential value printed. Owner authorization covers Paymob Sandbox only. | Same preconditions; wallet top-up uses the same gateway intention path, so the same public-key gate applies. |
+| Executed path | Real server-side Sandbox calls to the allowlisted `https://accept.paymob.com` origin; hosted checkout in Chromium; official Paymob Pixel loaded from its CDN with `VITE_PAYMOB_PUBLIC_KEY` and the server-issued client secret. | Same intention/checkout path; no wallet-specific bypass was attempted. |
+| Actual gateway interaction | Auth token issued, intention created, order-status read. Card-element initialization failed before tokenization. | Same server-side interaction; no card token was produced. |
+| HTTP / sanitized response class | Auth **201** (token present), intention **201** (`pi_test_…`, numeric order `66…`, 45-character client secret, `CZ-P5-…` reference shape), order status **200**. Hosted document **200** with a browser UA, but internal card-element endpoint **403** `{"detail":"Unable to authenticate this public key"}`. Pixel initialized but rendered no card inputs/buttons and hit the same **403**. | Identical response classes; no wallet-specific success response. |
+| Webhook receipt / authentication / processing | **NOT RUN / no evidence.** `WEBHOOK_BASE_URL` is class `https://www.courtzon.cloud`; directing a provider callback there would contact Live, which was not authorized. Only offline signed/forged HMAC suites were used; they are mocked evidence, not provider evidence. | **NOT RUN / no evidence.** Same reason. |
+| Booking state before/after | No local booking write or state transition occurred; the attempt stopped at the hosted card form. No slot release/recheck after payment was exercised. | Not applicable — no top-up request reached the application write path. |
+| Wallet / transaction / ledger effects | **None.** No payment row, wallet transaction, journal entry, settlement, refund or ledger duplication was created locally. | **None.** Balance unchanged; no debit/credit or ledger entry. |
+| Idempotency / duplicate notifications / expiry / retry | **NOT RUN.** No charge or provider webhook reached the application, so duplicate webhook handling, notification de-duplication, delayed/pending status polling and expiry paths were not exercised against Sandbox. | **NOT RUN.** Same reason. |
+| Frontend status / polling | Hosted checkout showed a declined-session message caused by the element **403**; Pixel attached no DOM. No payment-result page, success polling or status refresh was reached. | No top-up result or balance update was reached. |
+| Regression result | Targeted backend suites **151/151 PASS**, backend build **exit 0**. No previously passing C3–C12 scenario was rerun because no application regression was identified. | Same. |
+| Verdict | **BLOCKED / NOT RUN.** Real Sandbox server-side evidence exists, but gateway acceptance and charge lifecycle do not. | **BLOCKED / NOT RUN.** |
+
+**Root cause of the block:** the API/secret keys are accepted by Paymob's server-side APIs and create a real Test
+intention, but the configured `PAYMOB_PUBLIC_KEY` / `VITE_PAYMOB_PUBLIC_KEY` is rejected by Paymob's card-element
+endpoint. This is an external credential-scope/key-consistency defect, not a local host defect. Official Paymob
+documentation confirms test and live share the regional host `https://accept.paymob.com`; mode is controlled by
+keys and integration IDs. The existing host allowlist remains correct and was deliberately not changed. Changing
+`PAYMOB_BASE_URL` to a sandbox-looking host would not fix the **403** and would weaken the existing guard.
+
+**Explicit non-claims:** no real card charge, 3DS completion, settlement, provider-delivered webhook, wallet debit,
+ledger entry, duplicate-notification test, refund, `C1` PASS or `C2` PASS. The `4242…` E2E card and all mocked
+lifecycle suites remain non-evidence for gateway acceptance. `C1` and `C2` stay **`BLOCKED / NOT RUN`**; `P5-05`
+stays `IN_PROGRESS`; Phase 5 acceptance stays **NOT MET**; percentages and phase counts are unchanged.
+
+### 47.2 Low-risk Paymob hardening applied locally
+
+The read-only integration map identified configuration and fail-closed gaps that are safe to fix without changing
+runtime behaviour under the current complete `.env`. All values remain unlogged.
+
+| Full path | Change | Reason |
+|---|---|---|
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\gateway-factory.ts` | Require `PAYMOB_PUBLIC_KEY` and `PAYMOB_MERCHANT_ID` in addition to API key, secret and HMAC; update error text and doc comment. | Both values are already consumed for checkout URL and integration id; startup must fail closed when either is missing. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\config\env.ts` | In production with provider `paymob`, require all five consumed Paymob variables after the existing `PAYMOB_SANDBOX` check; no value is logged. | Prevents production boot with a partially configured gateway; preserves the earlier SEC-001/SEC-002 changes in the same file. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\modules\payment\presentation\payment.controller.ts` | Health `gatewayConfigured` and readiness `gateway_configured` now include public-key and merchant-ID presence; detail reports presence markers only. | Readiness computed `hasPublicKey` but ignored it; health omitted both fields. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\paymob-gateway.ts` | Add `res.ok` checks to auth-token, intention, refund-auth, refund and transaction-fallback responses; replace exact HMAC string equality with lower-case hex length validation plus `crypto.timingSafeEqual`. | Avoid parsing error bodies as success and close the B5 timing-comparison residual without changing field order or signature normalization. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\payment-gateway.types.ts` | Add `booking_prepare` to the gateway `PaymentRequest.referenceType` union. | The booking prepare flow already sends this value; the gateway contract now matches its caller. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\__tests__\paymob-sandbox-config.spec.ts` | Update fail-closed assertion to the new five-variable message and delete the newly required keys. | Keep regression coverage aligned with the factory contract. |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\config\__tests__\paymob-sandbox-env.spec.ts` | Add test-only Paymob sentinels to `BASE_ENV` and a test for a missing public key in production. | Preserve the existing `PAYMOB_SANDBOX` guard tests while covering the new production guard. |
+
+No gateway host, credential value, notification URL, RBAC rule, database object, seed, migration, UI permission or
+translation key was changed. Permission coverage is unaffected: no endpoint or UI element was added or removed.
+No notification was emitted because no business state changed.
+
+### 47.3 Verification
+
+- Targeted backend unit suites (HMAC, sandbox config, sandbox lifecycle, refund-state lookup, env guards, payment
+  route authorization): **7 files, 151/151 PASS**, exit 0. HMAC mismatch console lines in the output are expected
+  negative-case output, not failures.
+- `npm run build` in `backend/`: **exit 0** (`generate-translation-artifact.js` + `tsc`).
+- `git diff --check` on the changed files: **exit 0**; only pre-existing LF→CRLF working-copy warnings on
+  already-modified files.
+- Full unit suite and `node scripts/ci-validate.js` were **not** rerun for this wave: the baseline load-sensitive
+  `ci-validate-rule13.spec.ts` hook timeout and the `209 errors / 1 warning — BUILD BLOCKED` validator result are
+  pre-existing `P7-03` debt, not a Paymob regression. They were not suppressed.
+- Docker rebuild/recreate and container health verification for this backend-only change are recorded in §47.6.
+
+### 47.4 Status impact — none
+
+| Item | Recorded status | Change |
+|---|---|---|
+| P5-05 | **IN_PROGRESS** | none — external closure condition 3 not met |
+| C1 / C2 | **BLOCKED / NOT RUN** | none — no card form, charge, wallet or webhook evidence |
+| Phase 5 | **9 / 10 = 90 %, acceptance NOT MET** | none |
+| Phase 6 | **5 / 10 = 50 %**, P6-06 IN_PROGRESS | none |
+| Overall completion | **56 / 100 = 56 %** | none |
+| `CZ-D01` / `CZ-E01` / `CZ-E02` | DEFERRED / BLOCKED / BLOCKED | none — blocker now more precisely identified as public-key rejection |
+
+### 47.5 Owner unblock requirement
+
+The owner must align or regenerate the Test `PAYMOB_PUBLIC_KEY` with the same Test integration as
+`PAYMOB_SECRET`, and mirror it into `VITE_PAYMOB_PUBLIC_KEY`. Only after the card-element endpoint accepts that
+key can the authorized lifecycle be repeated to collect real charge, webhook, idempotency, failure, wallet/ledger
+and refund evidence for `C1`/`C2` and `P5-05`.
+
+### 47.6 Docker verification
+
+- `docker compose build backend` (delegated to a background general agent to avoid the Windows Docker hang): **exit
+  `0`**, image `courtzon-backend:latest` built successfully. No other image was built.
+- `docker compose up -d backend`: **exit `0`**. Output showed mysql and redis already `Running`, backend `Recreate`,
+  then mysql/redis `Healthy`; **only** `courtzon-backend` was recreated. Frontend, mysql, redis, prometheus and
+  grafana were not recreated or changed. `docker compose restart` was not used.
+- Immediate status after recreate: `courtzon-backend Up … (health: starting)` and `health=000` / `ready=000` while the
+  new process warmed up. After 12 seconds: `courtzon-backend Up (healthy)`, `GET /health` **200**,
+  `GET /health/ready` **200**, `GET http://localhost:5173` **200**. An unauthenticated `GET /payments/health`
+  returned **401** as expected for a protected route; it is not used as Sandbox evidence.
+- Sanitized `docker logs --tail 80 courtzon-backend` showed normal startup only (`Server listening`,
+  `Notification engine started`, `Outbox poller started`, `event-bus outbox.poller_started`); no `error`, `fatal` or
+  `unhandled` line was observed in the checked window. No key, token, client secret or HMAC value appeared in the
+  checked output.
+- No database, migration, seed, backup, volume, stack, GitHub or deployment operation was performed in this Docker
+  step.
+
+## 48. Paymob Sandbox retry after owner Public Key update (2026-11-26, second pass)
+
+**Scope:** resume the authorized `P5-05` / `C1` / `C2` wave after the owner updated `PAYMOB_PUBLIC_KEY` and
+`VITE_PAYMOB_PUBLIC_KEY`. No environment value, token, client secret, HMAC secret or card value was printed in any
+terminal output, log, screenshot or report. No new environment/database/stack/volume/backup was created; no Live
+contact, real financial transaction, schema/migration/seed/baseline change, commit, push, merge, tag, stash,
+reset, clean, deploy or discard of existing work occurred. The 55 pre-existing `git status` entries were preserved.
+
+### 48.1 Environment detection and configuration verification
+
+| Check | Result (values never printed) |
+|---|---|
+| `PAYMOB_PUBLIC_KEY` definitions | `.env:22` present; `backend/.env:26` present but stale; `.env.pre-parity:22` present historical. |
+| `VITE_PAYMOB_PUBLIC_KEY` definitions | `.env:33` present; `frontend/.env:3` present but stale; `.env.pre-parity:33` present historical. |
+| Root-level equality | `.env` `PAYMOB_PUBLIC_KEY` == `.env` `VITE_PAYMOB_PUBLIC_KEY`: **true**. |
+| Test shape | Updated public key `egy_pk_test_*`: **true**; existing backend secret `egy_sk_test_*`: **true**. |
+| Mode/provider | `PAYMOB_SANDBOX=true`: **true**; `PAYMENT_GATEWAY_PROVIDER=paymob`: **true**; merchant ID numeric and HMAC/API key present: **true**. |
+| Effective Compose resolution | `docker compose config --format json`: frontend build arg equals root `VITE_PAYMOB_PUBLIC_KEY`: **true**; backend effective `PAYMOB_PUBLIC_KEY` equals root `PAYMOB_PUBLIC_KEY`: **true**. |
+| Duplicate-file finding | `frontend/.env` and `backend/.env` still contain the previous key and do **not** match the updated root value. These files are **not consumed** by `docker-compose.yml` (backend uses `env_file: .env`; frontend uses `build.args.VITE_PAYMOB_PUBLIC_KEY: ${VITE_PAYMOB_PUBLIC_KEY:-}`), so they did not block the retry. They remain as owner-managed files and were not overwritten. |
+| Same Test merchant integration | **Not confirmed.** Server-side APIs accept the Secret/API key and create a Test intention, but Paymob rejects the updated Public Key at `/v1/intention/element/…` with `403 {"detail":"Unable to authenticate this public key"}`. This is the exact remaining defect: the Public Key is not accepted for that intention/integration. |
+
+### 48.2 Updated configuration applied
+
+| Full path / operation | Evidence |
+|---|---|
+| `C:\Users\mniaz\Desktop\CourtZon-V2\docker-compose.yml` | Verified only: backend `env_file: .env` (lines 73–74); frontend `build.args.VITE_PAYMOB_PUBLIC_KEY` (lines 136–142). No compose change was made. |
+| `docker compose build backend frontend` | **exit 0**; both `courtzon-backend:latest` and `courtzon-frontend:latest` reported `Built`. Delegated to a background agent per the Windows Docker policy. Some layers were reported `CACHED`; the resulting frontend assets were independently verified below. |
+| `docker compose up -d backend frontend` | **exit 0** but Compose reported both containers `Running` without recreate (it did not detect the env-file change on that pass). |
+| `docker compose up -d --force-recreate --no-deps backend frontend` | **exit 0**; only `courtzon-backend` and `courtzon-frontend` were recreated. MySQL and Redis were only waited on and reported `Healthy`; they were **not** recreated. No `docker compose restart` was used. |
+| Backend runtime environment | `docker inspect courtzon-backend` parsed locally: runtime `PAYMOB_PUBLIC_KEY` equals root `.env` **true**; provider `paymob` **true**; sandbox `true` **true**; runtime key Test-shaped **true**. No value printed. |
+| Frontend built assets | 356 built `.js` assets under `/usr/share/nginx/html` were scanned locally against the root VITE value: **2** assets contain the updated key. The frontend therefore serves the updated build-time value. |
+
+### 48.3 Sandbox retry evidence (sanitized)
+
+| Step | HTTP / class | Result |
+|---|---|---|
+| Auth token | `POST /api/auth/tokens` → **201** | Real Sandbox token issued; value discarded. |
+| Intention | `POST /v1/intention/` with Test Secret → **201** | Real `pi_test_…` intention and numeric order `66…`; 45-character client secret; `CZ-P5-…` reference shape. |
+| Order status | `GET /api/ecommerce/orders/{order}` → **200** | Order readable, `is_payment_locked=false`, no transaction. |
+| Direct card iframe assets | `https://eg.checkout.paymob.com/iframe-card*` and JS/CSS → **200** | The earlier generic asset failure is gone. |
+| Hosted checkout | Document **200**, title `Paymob checkout`; internal `GET /v1/intention/element/{key}/{clientSecret}/` → **403** twice | `publicKeyAuthError=true`; `inputCount=0`, `cardLikeInputs=0`, `buttonCount=0`, `frameCount=0`; body text class `declinedText=true`. Still no card form. |
+| Pixel initialization | `new Pixel({publicKey, clientSecret, paymentMethods:['card']})` → `initialized=true` | Network showed 200 iframe/runtime/vendor requests, but DOM frames **0**, card inputs **0**, buttons **0**, pixel validity **null**, completion **null**. No charge submitted. |
+| Intent element direct probe | `GET /v1/intention/element/{key}/{clientSecret}/` → **403** | JSON detail class string, `publicKeyAuthError=true`, `intentionNotFoundError=false`. The blocker is specifically public-key authentication, not an expired/missing intention. |
+| Transaction lookup | `GET /api/acceptance/transactions?order_id=…` → **200**, `txCount=0` | No Sandbox transaction was created by any retry. |
+
+### 48.4 C1 / C2 outcome
+
+| Item | `C1` — card booking payment | `C2` — wallet top-up |
+|---|---|---|
+| Preconditions | Updated key correctly detected in backend runtime and frontend build; Test secret accepted by Sandbox server APIs. | Same. |
+| Path executed | Server-side intention + hosted checkout + official Pixel. | Same intention/checkout path; no wallet bypass attempted. |
+| Actual gateway interaction | Intention created; card-element endpoint rejected; no tokenization or charge. | Same; no card token produced. |
+| HTTP / sanitized class | Auth `201`, intention `201`, order `200`, checkout doc `200`, element endpoint `403` public-key auth error. | Identical. |
+| Webhook evidence | **NOT RUN / no evidence.** No provider callback was sent to the Live domain. An owner-approved publicly reachable **non-Live** callback is not available; direct probe used only `http://localhost:3000/payments/webhook`, which Paymob cannot reach from its cloud. Offline HMAC suites are mocked evidence only. | Same. |
+| Booking state before/after | No local booking write or state transition; no card payment result reached the app. | Not applicable. |
+| Wallet / transaction / ledger | **None.** No payment row, wallet balance change, wallet transaction, journal entry, settlement or refund. | **None.** |
+| Idempotency / duplicate notifications / expiry / delayed response / retry-after-payment | **NOT RUN.** No charge or provider webhook reached the application. | **NOT RUN.** |
+| Frontend status/polling | No app payment-result page or status polling was reached; hosted checkout showed only a declined session. | No top-up result or balance update. |
+| Regression | Focused backend suites **7 files, 151/151 PASS**; no previously passing C3–C12 scenario was rerun because no application regression was identified. | Same. |
+| Verdict | **BLOCKED / NOT RUN** | **BLOCKED / NOT RUN** |
+
+**No real Sandbox charge occurred.** No `PAYMENT SUCCESS` claim is made. The official Sandbox test card was available
+in the local probe, but the card form never rendered, so no card data was entered and no `pay` action reached Paymob.
+
+### 48.5 Verification and status impact
+
+- `npx vitest run …` focused on HMAC, sandbox config/lifecycle, refund-state lookup, env guards and payment-route
+  authorization: **7 files, 151/151 PASS**, exit 0.
+- Docker health after forced recreate: `courtzon-backend Up (healthy)`, `courtzon-frontend Up (healthy)`;
+  `GET /health` **200**, `GET /health/ready` **200**, `GET http://localhost:5173` **200**.
+- `git diff --check` on the changed release docs: **exit 0** with only pre-existing LF→CRLF normalization warnings.
+- No code file changed in this second-pass wave; only release evidence was updated. No schema/migration/seed/database
+  write, no Live operation, no commit/push/deploy.
+- P5-05 remains **IN_PROGRESS**; C1/C2 remain **BLOCKED / NOT RUN**; Phase 5 remains **9/10 = 90 %, acceptance
+  NOT MET**; Phase 6 remains **5/10 = 50 %**, P6-06 IN_PROGRESS; overall completion remains **56 / 100 = 56 %**;
+  `CZ-D01` / `CZ-E01` / `CZ-E02` remain DEFERRED / BLOCKED / BLOCKED.
+
+### 48.6 Owner unblock requirement (refined)
+
+Propagation is proven and is no longer the blocker. The owner must provide a Public Key that Paymob actually accepts
+for the **same Test integration** as `PAYMOB_SECRET` / `PAYMOB_MERCHANT_ID` — for example by regenerating/selecting the
+integration card key in the same Paymob Test merchant and mirror it into root `.env` `PAYMOB_PUBLIC_KEY` and
+`VITE_PAYMOB_PUBLIC_KEY`, then repeating the rebuild/recreate and authorized lifecycle. Separately, an owner-approved
+publicly reachable **non-Live** webhook endpoint is required before provider webhook, idempotency and duplicate-
+notification evidence can be collected; no Live callback was used.
+
+---
+
+## 49. Hosted Checkout URL correction and independent verification (2026-11-26)
+
+**Scope and safety.** Continued the owner-authorized wave on branch `fix/courtzon-live-phase1` at HEAD
+`c1c5340a3046366977afa0bb9db1ecd377a44a2b`. The 55 baseline `git status --short --untracked-files=all` entries
+were preserved; no reset, clean, stash, revert, overwrite, commit, push, merge, tag or deployment occurred. No
+credential value, masked secret, token, full payment URL or client secret is recorded here. No Paymob Sandbox
+request was repeated with the already-rejected Public Key.
+
+### 49.1 Root `.env` configuration audit (values not printed)
+
+| Check | Result |
+|---|---|
+| `PAYMENT_GATEWAY_PROVIDER` | Present, non-empty, provider Paymob. |
+| `PAYMOB_SANDBOX` | Present, non-empty; configuration state only, not credential-scope proof. |
+| `PAYMOB_API_KEY`, `PAYMOB_SECRET`, `PAYMOB_HMAC_SECRET` | Present, non-empty. |
+| `PAYMOB_PUBLIC_KEY`, `VITE_PAYMOB_PUBLIC_KEY` | Present, non-empty, equal. External acceptance by Paymob remains unproven. |
+| `PAYMOB_MERCHANT_ID` | Present, non-empty, numeric; used as the Intention API Integration ID. Variable name unchanged. |
+| `PAYMOB_BASE_URL` | Missing in root `.env`; no new variable introduced because the gateway fixes the API origin in code. |
+| `APP_URL` | Missing in root `.env`; supplied by `docker-compose.yml:82` for the backend container. |
+| `WEBHOOK_BASE_URL` | Present, HTTPS-shaped, with a **Live-domain token**. It was **not** used for Sandbox callbacks. |
+
+**Matching Test Public Key availability: NO.** No owner-confirmed Paymob-accepted Test Public Key for the same
+integration as the Secret Key and numeric Integration ID was supplied. The existing configuration was preserved
+and the rejected key was not retried.
+
+**Webhook endpoint availability: NO approved non-Live public endpoint.** A localhost endpoint cannot be reached by
+Paymob's cloud service, and the configured callback base is Live-domain-shaped. Provider webhook, idempotency and
+duplicate-notification evidence therefore remain **BLOCKED / NOT RUN**.
+
+### 49.2 Documentation check and exact source correction
+
+The previously confirmed official Unified Checkout documentation specifies regional hosts
+(`eg.checkout.paymob.com`, `uae.checkout.paymob.com`, `om.checkout.paymob.com`, `ksa.checkout.paymob.com`) with
+query keys `publicKey` and `clientSecret`. The legacy documentation URLs now redirect to the current Theneo-hosted
+Paymob Developer Portal entry point; no updated host contradicting the Egypt regional URL was found. The Egypt host
+was applied because this deployment's gateway default currency is EGP.
+
+| Full path | Change | Evidence / line |
+|---|---|---|
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\paymob-gateway.ts` | Added `CHECKOUT_BASE_URL = https://eg.checkout.paymob.com` and used it only for the hosted checkout URL. Intention API origin and all API endpoints remain `https://accept.paymob.com`. | `:31` constant; `:151` URL construction |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\scripts\validate-payment-flow.mjs` | Added `PAYMOB_CHECKOUT_BASE` and used it for the validation-script URL construction. Intention API URL unchanged. | `:46` constant; `:148` URL construction |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\backend\src\shared\services\gateway\__tests__\paymob-sandbox-lifecycle.spec.ts` | Replaced the loose checkout assertion with an exact host/path/query-key test; API-call assertions remain pinned to the allowlisted API origin. | `:26–27`, `:155–163` |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\docs\payment\paymob.md` | Updated the internal Payment URL example to the documented Egypt regional host. | `:111` |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\docs\release\COURTZON_RELEASE_PROGRESS.md` | Appended this section and updated the "Last updated" header; no status or percentage change. | header `:8`; §49 |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\docs\release\E2E_SCENARIO_MATRIX.md` | Appended the URL-correction note to C1/C2 while preserving `BLOCKED / NOT RUN`. | C1/C2 rows |
+| `C:\Users\mniaz\Desktop\CourtZon-V2\docs\release\COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md` | Appended the correction evidence to `CZ-D01`, `CZ-E01`, `CZ-E02` while preserving their statuses. | Class C / Class D rows |
+
+`publicKey` and `clientSecret` query names, the `client_secret` extraction, the Intention API URL, credential
+handling and the Pixel configuration were not changed. `backend/src/app.ts` and `frontend/nginx.conf` already allow
+`https://*.checkout.paymob.com`, so no CSP/Permissions-Policy change was required. No new environment variable was
+introduced and `PAYMOB_MERCHANT_ID` was not renamed.
+
+### 49.3 C1 / C2 and charge evidence
+
+Neither `C1` nor `C2` was executed again in this wave. No intention was created, no card form was loaded, no Sandbox
+card was submitted, and no charge occurred. There is **no actual charge evidence**: no Paymob transaction, payment
+row, wallet balance change, wallet transaction, journal entry, settlement, refund or booking state transition was
+created or modified by this wave. `C1` and `C2` remain **BLOCKED / NOT RUN**.
+
+### 49.4 Webhook, idempotency and refund outcome
+
+- Provider webhook delivery: **NOT RUN** — no approved non-Live public callback endpoint.
+- Duplicate webhook / duplicate notification idempotency: **NOT RUN** — no provider callback and no charge.
+- Sandbox refund and duplicate refund: **NOT RUN** — no charge to refund.
+- Offline signed-webhook, refund and idempotency suites below are regression evidence only and are **not** external
+  Sandbox evidence.
+
+### 49.5 Regression verification
+
+| Command | Result |
+|---|---|
+| `npx vitest run` — 8 focused Paymob/env/gateway/authorization/idempotency files | **8 files, 148/148 PASS**, exit 0 |
+| `npx vitest run` — 6 focused accounting/booking/payment-regression files | **6 files, 87/87 PASS**, exit 0 |
+| `npm run build` in `backend/` | **PASS**, exit 0 (`generate-translation-artifact.js` + `tsc`) |
+| `node --check backend/scripts/validate-payment-flow.mjs` | **PASS**, exit 0 |
+| `git diff --check` | **PASS**, exit 0; only pre-existing LF→CRLF warnings on already-modified files |
+| `node scripts/ci-validate.js` | **FAIL**, exit 1: 209 errors, 1 warning, `BUILD BLOCKED` — pre-existing `P7-03` architecture debt, unchanged by this wave and not suppressed |
+
+No C3–C12 scenario was rerun without a regression reason. No full unit suite was rerun for this wave.
+
+### 49.6 Docker verification
+
+| Check | Result |
+|---|---|
+| `docker compose build backend` | **PASS**, exit 0; image `courtzon-backend:latest` built, image ID `sha256:1a4175928ff1e4de29afe1361542a34f3002b04529aee3b6093c1e0abbdc2dd9`. |
+| `docker compose up -d backend` | **PASS**, exit 0; only the existing backend service was recreated. |
+| `docker compose ps backend` | `courtzon-backend` **Up (healthy)**. |
+| `GET http://localhost:3000/health` | **200**. |
+| `GET http://localhost:3000/health/ready` | **200**. |
+| `GET http://localhost:5173` | **200**; frontend service remained **Up (healthy)** and was **not rebuilt** because no frontend code or VITE build argument changed. |
+| MySQL / Redis / other services | Not rebuilt, not recreated; all remained running. |
+| `docker compose logs --tail=200 backend` | 168 lines inspected; **0** error/fatal/exception/unhandled/ECONNREFUSED/failed matches. |
+
+### 49.7 Status impact
+
+No status or percentage changed: `P5-05` remains **IN_PROGRESS**; `C1` / `C2` remain **BLOCKED / NOT RUN**;
+`CZ-D01` remains **DEFERRED**, `CZ-E01` and `CZ-E02` remain **BLOCKED**; Phase 5 remains **9/10 = 90 %**,
+acceptance **NOT MET**; Phase 6 remains **5/10 = 50 %**, `P6-06` **IN_PROGRESS**; overall completion remains
+**56 / 100 = 56 %**. No database schema, migration, seed, baseline, Docker volume, backup or Live resource was
+changed.
+
+---
+
+## 50. D3/D4 controlled execution evidence — documentation only (2026-11-28)
+
+This section records evidence only. It does **not** execute tests, modify the database, rebuild Docker, change Git history, deploy, or contact Live/Hostinger/Coolify/Paymob. It does **not** change any status, percentage, phase acceptance decision or gate.
+
+### 50.1 D3 — Finance Settlements
+
+| Item | Evidence |
+|---|---|
+| Result | **8/8 PASS**, controlled local |
+| Duration | **27.715 seconds** (`27715.427 ms`) |
+| Counts | `expected=8`, `unexpected=0`, `flaky=0`, `skipped=0`, retries 0 |
+| Spec | `e2e/scenarios/settlements/d3-finance-settlements.spec.ts` |
+| Spec SHA-256 | `d718b22d837bc99ce90443604610aa4d8136e8cec0e9552e8cf23b827304e8ef` |
+| Raw results | `e2e/test-results/e2e/d3-controlled/results.json` |
+| Raw results SHA-256 | `e19f7f57758f253c027ffcbc91f6d6efcda764deb595b1351e53fb7db1aa5350` |
+
+Coverage confirmed from raw test titles: settlement list/details, figures verification, auditor access denial, payment, idempotent repeated payment, cancellation, cross-organisation isolation, and audit-trail verification.
+
+**Accepted setup deviation.** The test did **not** use exclusively pre-seeded settlements. Existing residual local settlements were reused, and one Org B settlement (`3807`) was created through the API and then cancelled. The owner explicitly accepted this deviation. The literal ID `3807` is not retained in the raw D3 JSON; it is corroborated by D4 artifacts showing that settlement's creation time inside the D3 run window. The **8/8 PASS** result is preserved, but documentation must not describe the setup as fully seeded, and formal acceptance must explicitly carry the deviation and its residual-data implications.
+
+**State effects.** The scenario is state-changing by design: session, settlement, entitlement, audit, event and ledger state is created or changed. It was not read-only. No cleanup was performed. Detailed before/after counts are not retained in the D3 evidence directory, so no exact counts are claimed from retained artifacts.
+
+### 50.2 D4 — Financial Reports & Settlements
+
+**Execution basis:** controlled authenticated local execution; no source files changed. Authoritative artifacts are limited to:
+
+```text
+e2e/test-results/e2e/d4-controlled/execution-summary.json
+e2e/test-results/e2e/d4-controlled/csv-reconciliation-corrected.json
+e2e/test-results/e2e/d4-controlled/list-api-reconciliation.json
+e2e/test-results/e2e/d4-controlled/c5-independent-evidence.json
+e2e/test-results/e2e/d4-controlled/post-execution-verification-final.json
+e2e/test-results/e2e/d4-controlled/settlements-*.csv
+```
+
+Earlier uncorrected reconciliation and earlier post-execution-verification variants are superseded and are not used as evidence.
+
+| Area | Result |
+|---|---|
+| Finance Org A / Org B isolation | PASS — Org A 22 settlements, Org B 5 settlements; cross-organisation overrides returned no foreign data |
+| Super Admin access | PASS — 27 settlements across both organisations; all tested report/list/detail/export endpoints returned 200 |
+| Auditor restrictions | PASS — all five financial reports and all export variants returned 403; scoped settlement list/details remained available |
+| Settlement detail isolation | PASS — Org A `3703` and Org B `3807` denied to the other organisation with `FORBIDDEN` and no foreign identifiers in denial bodies |
+| CSV exports | PASS — all 9 CSVs had the expected 15-column header and `mismatch_count=0` against independent database SELECT results |
+| C6–C9 | PASS per organisation |
+| C5 | PARTIAL — independent DB payment/wallet structure exists, but exact report values were not independently corroborated |
+| C1–C4 | No fresh local verification |
+| D4-A | Historical Live PASS only; not rerun locally because unauthenticated requests could create Redis rate-limit keys outside the approved scope |
+| Overall D4 | **PARTIAL** |
+
+**CSV totals recorded:** Org A 22 rows / final `5000.00` / online-net `7280.00` / COD fee `2280.00`; Org B 5 rows / final `1370.00` / online-net `1800.00` / COD fee `430.00`; Super Admin all 27 rows / final `6370.00` / online-net `9080.00` / COD fee `2710.00`.
+
+**Database impact supplied for documentation:** 4 login sessions and 4 `USER.LOGIN` audit records were added as authorized. No settlement, entitlement, wallet, payment, general-ledger, published-event or notification row counts changed. Redis login-attempt cleanup was invoked through the normal login flow; no manual Redis writes were made. Evidence limitation: `post-execution-verification-final.json` directly retains the 4-session evidence only; the audit/count facts are prior supplied verification and are not attributed to that JSON artifact.
+
+### 50.3 Governance impact
+
+No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **NOT MET**; Phase 6 remains **5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56/100 = 56 %**. `P6-07`, `P6-08` and `P6-09` remain **IN_PROGRESS**; `P6-10` remains **TODO**; deviation **D-01** remains active. D3/D4 evidence does not by itself close P6-07 or Phase 6.
+
+---
+
+## 51. F-01 refund COA/bootstrap and F-03 lint baseline — source/static only (2026-11-28)
+
+**Scope:** approved source/static correction only. No migration, seed, baseline, manifest or database row was
+executed or modified; no Docker build/recreate, Git stage/commit/push, Hostinger/Coolify/Live operation or Paymob
+transaction was performed. All pre-existing uncommitted work was preserved.
+
+### 51.1 F-01 — refund account hierarchy
+
+- `database/seeds/005_accounting_defaults.sql` now supplies the refund-relevant canonical L1–L4 path using
+  `INSERT IGNORE` and global rows only (`organisation_id = NULL`): `ASSETS → ASSETS-CURRENT → ASSETS-CASH`,
+  `LIABILITIES → LIABILITIES-CURRENT → LIABILITIES-PAYABLES`, and
+  `EXPENSES → EXPENSES-OPERATING → EXPENSES-GENERAL`.
+- The postable L4 controls `2600 Refund Liability` and `5220 Refund / Chargeback Costs` are defined with the
+  canonical names/types/descriptions from migration 118; `1120 Cash / Bank` is reparented under `ASSETS-CASH`.
+- Parent repair updates affect only global rows whose `parent_id IS NULL`, so existing org-scoped rows, existing
+  hierarchies and the supplier-payable account `2101` are untouched. Mapping codes remain
+  `refund_expense = 5220`, `refund_payable = 2600`, `cash_bank = 1120`.
+- `backend/docker-entrypoint.sh` now imports the six documented seeds (`001`–`006`) **only** in the genuinely
+  empty-database branch, before baseline provenance/`baseline_covered` stamping. Populated databases and the
+  migration-stamping contract are unchanged.
+
+### 51.2 F-03 — stale ESLint baseline
+
+- All 34 gate differences were traced to **30 unique, tracked, HEAD-clean files**; no difference came from an
+  uncommitted/untracked source file. ESLint version, config hash and rule configuration were unchanged.
+- `frontend/lint-baseline.json` was deliberately regenerated with the supported `--update` mechanism:
+  **755 files / 3,461 findings (3,378 errors, 83 warnings)**. `npm run lint:gate` now **PASS** with zero
+  differences. No lint rule was disabled, relaxed or suppressed.
+
+### 51.3 Verification
+
+| Command | Result |
+|---|---|
+| `node --test scripts/tests/fresh-bootstrap-static.test.mjs` | **PASS**, 6/6 tests |
+| `npx vitest run` — F-01 refund accounts + duplicate postings + ledger invariants | **PASS**, 3 files / 49 tests |
+| `npx vitest run src/pages/admin/marketplace/AdminShippingRatesPage.endpoint.test.tsx` | **PASS**, 1/1 test |
+| `npm run lint:baseline` | **PASS**, baseline written (755 / 3,461) |
+| `npm run lint:gate` | **PASS**, zero baseline differences |
+| `npm run lint:gate:selftest` | **PASS**, 6/6 fail-closed scenarios |
+| `backend npx tsc --noEmit` + `npm run build` | **PASS**, exit 0 |
+| `frontend npm run build` | **PASS**, exit 0 |
+| `node scripts/ci-validate.js` | **PASS**, 0 errors / 1 warning |
+
+### 51.4 Status impact
+
+No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **NOT MET**; Phase 6 remains
+**5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56/100 = 56 %**. Manual UAT, Android/iPhone
+verification, financial sandbox lifecycle, integration tests, Docker runtime verification and Live UAT are
+**NOT RUN** for this source/static wave; this section does not close any phase item.

@@ -1002,7 +1002,11 @@ export const marketplaceRepository = {
        SELECT o.* FROM organisations o
        JOIN user_role_scopes urs ON urs.scope_type = 'organisation' AND urs.scope_id = o.id
        JOIN user_roles ur ON ur.id = urs.user_role_id
-       WHERE ur.user_id = ? AND ur.is_active = TRUE AND o.is_active = TRUE AND o.deleted_at IS NULL`,
+       JOIN roles r ON r.id = ur.role_id
+       WHERE ur.user_id = ? AND ur.is_active = TRUE
+         AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+         AND r.is_active = TRUE AND r.deleted_at IS NULL
+         AND o.is_active = TRUE AND o.deleted_at IS NULL`,
       [userId, userId]
     );
     return rows;
@@ -1015,7 +1019,11 @@ export const marketplaceRepository = {
        JOIN organisation_types ot ON ot.id = o.org_type_id
        JOIN user_role_scopes urs ON urs.scope_id = o.id AND urs.scope_type = 'organisation'
        JOIN user_roles ur ON ur.id = urs.user_role_id
-       WHERE ur.user_id = ? AND ur.is_active = TRUE AND o.is_active = TRUE AND o.deleted_at IS NULL
+       JOIN roles r ON r.id = ur.role_id
+       WHERE ur.user_id = ? AND ur.is_active = TRUE
+         AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+         AND r.is_active = TRUE AND r.deleted_at IS NULL
+         AND o.is_active = TRUE AND o.deleted_at IS NULL
        ORDER BY o.id DESC LIMIT 1`,
       [userId]
     );
@@ -1461,6 +1469,36 @@ export const marketplaceRepository = {
   },
 
   // ── Shipping Rates ──
+  /**
+   * CZ-048 — read rates only for the seller ids authorised by the service.
+   * An empty list means "no tenant scope" and intentionally returns no rows.
+   */
+  async findShippingRatesBySellers(sellerIds: number[]) {
+    if (!sellerIds.length) return [];
+    const pool = getPool();
+    const placeholders = sellerIds.map(() => '?').join(', ');
+    const [rows] = await pool.execute<RowData>(
+      `SELECT sr.*, p.name as province_name, c.name as city_name
+       FROM seller_shipping_rates sr
+       LEFT JOIN provinces p ON sr.province_id = p.id
+       LEFT JOIN cities c ON sr.city_id = c.id
+       WHERE sr.seller_id IN (${placeholders})
+       ORDER BY sr.seller_id ASC, p.name ASC, c.name ASC`,
+      sellerIds
+    );
+    return rows;
+  },
+
+  /** CZ-048 — resolve the PERSISTED owner of a rate before any mutation. */
+  async findShippingRateById(id: number) {
+    const pool = getPool();
+    const [rows] = await pool.execute<RowData>(
+      'SELECT id, seller_id, price FROM seller_shipping_rates WHERE id = ? LIMIT 1',
+      [id]
+    );
+    return rows[0] || null;
+  },
+
   async findShippingRatesBySeller(sellerId: number) {
     const pool = getPool();
     const [rows] = await pool.execute<RowData>(

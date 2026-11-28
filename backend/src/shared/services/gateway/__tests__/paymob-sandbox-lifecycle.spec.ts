@@ -11,8 +11,10 @@ import type { GatewayConfig, PaymentRequest } from '../payment-gateway.types.js'
  * → webhook verification → status polling → refund → refund-state lookup —
  * while the transport is fully stubbed. `globalThis.fetch` is replaced for
  * every test, so **no request can leave the process**. Assertions also pin
- * every URL to the single allowlisted origin, which is the only host the
- * gateway is permitted to use (see `paymob-sandbox-config.spec.ts`).
+ * every API call URL to the single allowlisted origin, which is the only host
+ * the gateway is permitted to use (see `paymob-sandbox-config.spec.ts`). The
+ * hosted checkout URL is asserted separately against the documented regional
+ * host.
  *
  * NOT covered here (deliberately deferred, external dependency):
  *   - a real Sandbox card charge / 3DS redirect / real webhook delivery;
@@ -22,6 +24,7 @@ import type { GatewayConfig, PaymentRequest } from '../payment-gateway.types.js'
  */
 
 const ALLOWED_ORIGIN = 'https://accept.paymob.com';
+const CHECKOUT_ORIGIN = 'https://eg.checkout.paymob.com';
 const TEST_HMAC_SECRET = 'p5-05-unit-test-hmac-secret-not-real';
 
 const BASE_CONFIG: GatewayConfig = {
@@ -149,10 +152,17 @@ describe('P5-05 Paymob Sandbox lifecycle — charge → checkout (offline)', () 
     expect(result.intentionId).toBe('910001');
     expect(result.clientSecret).toBe('cs_test_abc123');
     expect(result.gatewayReference).toBe('810001');
-    expect(result.paymentUrl).toContain('/unifiedcheckout/?publicKey=');
-    expect(new URL(result.paymentUrl!).origin).toBe(ALLOWED_ORIGIN);
+    expect(result.paymentUrl).toBe(
+      `${CHECKOUT_ORIGIN}/unifiedcheckout/?publicKey=unit-test-public-key&clientSecret=cs_test_abc123`,
+    );
+    const checkoutUrl = new URL(result.paymentUrl!);
+    expect(checkoutUrl.origin).toBe(CHECKOUT_ORIGIN);
+    expect(checkoutUrl.pathname).toBe('/unifiedcheckout/');
+    expect([...checkoutUrl.searchParams.keys()]).toEqual(['publicKey', 'clientSecret']);
+    expect(checkoutUrl.searchParams.get('publicKey')).toBe('unit-test-public-key');
+    expect(checkoutUrl.searchParams.get('clientSecret')).toBe('cs_test_abc123');
 
-    // Exactly one call, to the allowlisted host, with the documented payload shape.
+    // Exactly one API call, to the allowlisted host, with the documented payload shape.
     expect(stub.calls).toHaveLength(1);
     expect(new URL(stub.calls[0].url).origin).toBe(ALLOWED_ORIGIN);
     const body = JSON.parse(String(stub.calls[0].init?.body));

@@ -1,8 +1,25 @@
+import type mysql from 'mysql2/promise';
 import { getPool } from '../../../../database/mysql.js';
 import type { LeagueMatchAttributes, LeagueResultAttributes } from '../../domain/league.types.js';
 
-type RowData = import('mysql2').RowDataPacket[];
-type ResultSet = import('mysql2').ResultSetHeader;
+type RowData = mysql.RowDataPacket[];
+type ResultSet = mysql.ResultSetHeader;
+type Executor = mysql.Pool | mysql.PoolConnection;
+
+export interface CompletedMatchWithWinner {
+  home_team_id: number;
+  away_team_id: number;
+  home_score: number | string | null;
+  away_score: number | string | null;
+  winner_team_id: number | null;
+}
+
+export interface CompletedMatchScore {
+  home_team_id: number;
+  away_team_id: number;
+  home_score: number | string | null;
+  away_score: number | string | null;
+}
 
 export class FixtureRepository {
   async createMatch(data: Partial<LeagueMatchAttributes>): Promise<number> {
@@ -112,6 +129,40 @@ export class FixtureRepository {
       [divisionId, round],
     );
     return rows as LeagueMatchAttributes[];
+  }
+
+  private resolve(executor?: Executor): Executor {
+    return executor ?? getPool();
+  }
+
+  async findCompletedMatchesWithWinnerByDivision(divisionId: number, executor?: Executor): Promise<CompletedMatchWithWinner[]> {
+    const [rows] = await this.resolve(executor).query<RowData>(
+      `SELECT lm.home_team_id, lm.away_team_id, lr.home_score, lr.away_score, lr.winner_team_id
+       FROM league_matches lm
+       JOIN league_results lr ON lr.match_id = lm.id
+       WHERE lm.division_id = ? AND lm.status = 'completed'`,
+      [divisionId],
+    );
+    return rows as CompletedMatchWithWinner[];
+  }
+
+  async findCompletedMatchScoresByDivision(divisionId: number, executor?: Executor): Promise<CompletedMatchScore[]> {
+    const [rows] = await this.resolve(executor).query<RowData>(
+      `SELECT lm.home_team_id, lm.away_team_id, lr.home_score, lr.away_score
+       FROM league_matches lm
+       JOIN league_results lr ON lr.match_id = lm.id
+       WHERE lm.division_id = ? AND lm.status = 'completed'`,
+      [divisionId],
+    );
+    return rows as CompletedMatchScore[];
+  }
+
+  async findRefereeUserId(refereeId: number, executor?: Executor): Promise<number | undefined> {
+    const [rows] = await this.resolve(executor).execute<RowData>(
+      'SELECT user_id FROM referees WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [refereeId],
+    );
+    return (rows as any[])[0]?.user_id;
   }
 }
 

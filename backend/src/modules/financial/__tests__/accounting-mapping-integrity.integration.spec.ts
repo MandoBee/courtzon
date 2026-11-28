@@ -169,6 +169,8 @@ describe('P4-07 account mapping integrity (DB-authoritative)', () => {
       'payment_gateway_settlement',
       'payment_gateway_settlement_reversal',
       'settlement_paid_reversal',
+      'refund_case_approved',
+      'refund_case_payout',
     ];
 
     it.each(codeOnlyEvents)('%s has code defaults covering every required concept', async (eventType) => {
@@ -177,6 +179,22 @@ describe('P4-07 account mapping integrity (DB-authoritative)', () => {
       const required = getEventConcepts(eventType).map((c) => c.concept);
       const missing = required.filter((c) => !defaults[c]);
       expect(missing, `${eventType} code defaults must cover all concepts`).toEqual([]);
+    });
+
+    it('refund engine approval and payout resolve to the active COA controls', async () => {
+      const approved = await resolveSides('refund_case_approved', {
+        refund_expense: 120,
+        refund_payable: 120,
+      });
+      expect(approved.debit).toEqual(['5220']);
+      expect(approved.credit).toEqual(['2600']);
+
+      const payout = await resolveSides('refund_case_payout', {
+        refund_payable: 120,
+        cash_bank: 120,
+      });
+      expect(payout.debit).toEqual(['2600']);
+      expect(payout.credit).toEqual(['1120']);
     });
 
     it('resolves entirely from code to active COA accounts when no DB mapping rows exist', async () => {

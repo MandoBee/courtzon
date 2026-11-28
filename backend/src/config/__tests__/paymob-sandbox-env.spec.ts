@@ -24,6 +24,16 @@ const BASE_ENV: Record<string, string> = {
   REDIS_HOST: 'redis',
   REDIS_PORT: '6379',
   PAYMENT_GATEWAY_PROVIDER: 'paymob',
+  // PAYMOB-001 guard requires the full consumed credential set in production.
+  // These are test-only sentinels, never used outside this spec.
+  PAYMOB_API_KEY: 'test-api-key',
+  PAYMOB_SECRET: 'test-secret-key',
+  PAYMOB_PUBLIC_KEY: 'test-public-key',
+  PAYMOB_MERCHANT_ID: '1234567',
+  PAYMOB_HMAC_SECRET: 'test-hmac-secret',
+  // SEC-001 guard requires >=32 non-placeholder chars in production; this is
+  // a test-only sentinel, never used outside this spec.
+  METRICS_TOKEN: 'test-metrics-token-at-least-32-characters-long',
 };
 
 const MANAGED_KEYS = [...Object.keys(BASE_ENV), 'PAYMOB_SANDBOX'];
@@ -72,6 +82,13 @@ describe('PAYMOB_SANDBOX production guard', () => {
     const mod = await loadEnvModule({ PAYMOB_SANDBOX: 'false' });
     expect(mod.env.PAYMOB_SANDBOX).toBe('false');
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('requires the full Paymob credential set in production', async () => {
+    await expect(loadEnvModule({
+      PAYMOB_SANDBOX: 'true',
+      PAYMOB_PUBLIC_KEY: undefined,
+    })).rejects.toThrow('ENV_EXIT_1');
   });
 
   it('does not require PAYMOB_SANDBOX outside production', async () => {

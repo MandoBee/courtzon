@@ -1,8 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { TimeEngine } from '../../time/index.js';
 import { getPlatformTimezone } from '../../../shared/utils/business-date.js';
+import { notificationPreferenceRepository } from '../infrastructure/repositories/notification-preference.repository.js';
 
 const log = createModuleLogger('quiet-hours');
 
@@ -29,13 +28,7 @@ export async function isInQuietHours(userId: number): Promise<{
   inQuietHours: boolean;
   resumeAt?: number;
 }> {
-  const pool = getPool();
-
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT * FROM user_quiet_hours
-     WHERE user_id = ? AND is_active = TRUE`,
-    [userId],
-  );
+  const rows = await notificationPreferenceRepository.listActiveQuietHoursByWeekday(userId);
   if (!rows.length) return { inQuietHours: false };
 
   // Resolve the timezone: per-row timezone wins, else platform default.
@@ -99,14 +92,7 @@ export async function shouldBypassQuietHours(priority: string): Promise<boolean>
 }
 
 export async function getQuietHours(userId: number): Promise<any[]> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT * FROM user_quiet_hours
-     WHERE user_id = ? AND is_active = TRUE
-     ORDER BY FIELD(weekday, 'mon','tue','wed','thu','fri','sat','sun')`,
-    [userId],
-  );
-  return rows;
+  return await notificationPreferenceRepository.listActiveQuietHoursByFieldOrder(userId);
 }
 
 export async function upsertQuietHours(
@@ -116,19 +102,9 @@ export async function upsertQuietHours(
   endTime: string,
   timezone: string = 'UTC',
 ): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    `INSERT INTO user_quiet_hours (user_id, weekday, start_time, end_time, timezone)
-     VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE start_time = VALUES(start_time), end_time = VALUES(end_time), timezone = VALUES(timezone)`,
-    [userId, weekday, startTime, endTime, timezone],
-  );
+  await notificationPreferenceRepository.upsertQuietHours(userId, weekday, startTime, endTime, timezone);
 }
 
 export async function deleteQuietHours(id: number, userId: number): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'DELETE FROM user_quiet_hours WHERE id = ? AND user_id = ?',
-    [id, userId],
-  );
+  await notificationPreferenceRepository.deleteQuietHours(id, userId);
 }

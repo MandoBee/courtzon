@@ -13,8 +13,8 @@ import { resolveOrganisationMedia } from './organisation-media.util.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { commandPipeline } from '../../../shared/command/command-pipeline.js';
 import { cancelBookingHandler } from '../../booking/commands/cancel-booking.command.js';
-import { CANCELLABLE_BOOKING_STATUSES } from '../../booking/domain/booking-constants.js';
 import type { Command } from '../../../shared/command/command-base.js';
+import { organisationAdminRepository } from '../infrastructure/repositories/organisation-admin.repository.js';
 import {
   mapSubscriptionPlanBase,
   resolvePlanPrice,
@@ -22,21 +22,11 @@ import {
 } from '../../../shared/utils/subscription-plan.util.js';
 import { getPlanNumericLimit } from './plan-limits.util.js';
 
-type RowData = mysql.RowDataPacket[];
-
 async function loadPlanFeatures(
   planIds: number[],
 ): Promise<Map<number, import('../../../shared/utils/subscription-plan.util.js').PlanFeature[]>> {
   if (!planIds.length) return new Map();
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT spf.plan_id, sf.feature_key, sf.label, sf.value_type, spf.value, sf.unit, sf.sort_order
-     FROM subscription_plan_features spf
-     JOIN subscription_features sf ON sf.id = spf.feature_id
-     WHERE spf.plan_id IN (${planIds.map(() => '?').join(',')})
-     ORDER BY sf.sort_order ASC`,
-    planIds,
-  );
+  const rows = await organisationAdminRepository.findPlanFeatures(planIds);
   const featureMap = new Map<number, import('../../../shared/utils/subscription-plan.util.js').PlanFeature[]>();
   for (const row of rows) {
     const r = row as Record<string, unknown>;
@@ -118,26 +108,7 @@ export class OrganisationService {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      await conn.execute(
-        `UPDATE sport_positions SET deleted_at = NOW(), is_active = 0 WHERE sport_id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        `UPDATE resources SET sport_id = NULL WHERE sport_id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        `UPDATE products SET sport_id = NULL WHERE sport_id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        `UPDATE sports SET is_active = 0 WHERE id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        'UPDATE sports SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
-        [id],
-      );
+      await organisationAdminRepository.deleteSport(conn, id);
       await conn.commit();
     } catch (err) {
       await conn.rollback();
@@ -387,10 +358,7 @@ export class OrganisationService {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      const [orgBookings] = await conn.execute(
-        `SELECT id FROM bookings WHERE organisation_id = ? AND booking_status IN (${CANCELLABLE_BOOKING_STATUSES.map(() => '?').join(',')})`,
-        [id, ...CANCELLABLE_BOOKING_STATUSES],
-      );
+      const orgBookings = await organisationAdminRepository.findCancellableBookingIds(conn, 'organisation', id);
       for (const b of orgBookings as any[]) {
         const cancelCmd: Command = {
           commandId: `CancelBooking-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -407,11 +375,8 @@ export class OrganisationService {
         });
         if (cancelRes.status === 'error') throw new Error(`CancelBooking failed: ${cancelRes.message}`);
       }
-      await this.#cascadeDeleteOrganisation(id, conn);
-      await conn.execute(
-        `UPDATE organisations SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL`,
-        [id],
-      );
+      await organisationAdminRepository.cascadeDeleteOrganisation(conn, id);
+      await organisationAdminRepository.softDeleteOrganisation(conn, id);
       await conn.commit();
     } catch (err) {
       await conn.rollback();
@@ -470,10 +435,7 @@ export class OrganisationService {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      const [branchBookings] = await conn.execute(
-        `SELECT id FROM bookings WHERE branch_id = ? AND booking_status IN (${CANCELLABLE_BOOKING_STATUSES.map(() => '?').join(',')})`,
-        [id, ...CANCELLABLE_BOOKING_STATUSES],
-      );
+      const branchBookings = await organisationAdminRepository.findCancellableBookingIds(conn, 'branch', id);
       for (const b of branchBookings as any[]) {
         const cancelCmd: Command = {
           commandId: `CancelBooking-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -490,19 +452,9 @@ export class OrganisationService {
         });
         if (cancelRes.status === 'error') throw new Error(`CancelBooking failed: ${cancelRes.message}`);
       }
-      await conn.execute(
-        `UPDATE branch_player_access SET status = 'rejected', review_note = 'Branch deleted'
-         WHERE branch_id = ? AND status = 'pending'`,
-        [id],
-      );
-      await conn.execute(
-        `UPDATE resources SET deleted_at = NOW(), is_active = 0 WHERE branch_id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        'UPDATE branches SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
-        [id],
-      );
+      await organisationAdminRepository.rejectPendingBranchAccess(conn, id);
+      await organisationAdminRepository.softDeleteBranchResources(conn, id);
+      await organisationAdminRepository.softDeleteBranch(conn, id);
       await conn.commit();
     } catch (err) {
       await conn.rollback();
@@ -524,18 +476,11 @@ export class OrganisationService {
 
   async createResource(data: any) {
     if (data.branchId) {
-      const pool = getPool();
-      const [orgRows] = await pool.execute<RowData>(
-        'SELECT organisation_id FROM branches WHERE id = ? AND deleted_at IS NULL LIMIT 1',
-        [data.branchId],
-      );
+      const orgRows = await organisationAdminRepository.findBranchOrganisation(data.branchId);
       if (orgRows.length) {
         const orgId = (orgRows[0] as any).organisation_id;
         const limit = await getPlanNumericLimit(orgId, 'resources', Infinity);
-        const [countRows] = await pool.execute<RowData>(
-          'SELECT COUNT(*) as cnt FROM resources r JOIN branches b ON b.id = r.branch_id WHERE b.organisation_id = ? AND r.deleted_at IS NULL',
-          [orgId],
-        );
+        const countRows = await organisationAdminRepository.countOrganisationResources(orgId);
         const count = (countRows[0] as any).cnt || 0;
         if (count >= limit) {
           throw new ConflictError(
@@ -571,10 +516,7 @@ export class OrganisationService {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      const [resBookings] = await conn.execute(
-        `SELECT id FROM bookings WHERE resource_id = ? AND booking_status IN (${CANCELLABLE_BOOKING_STATUSES.map(() => '?').join(',')})`,
-        [id, ...CANCELLABLE_BOOKING_STATUSES],
-      );
+      const resBookings = await organisationAdminRepository.findCancellableBookingIds(conn, 'resource', id);
       for (const b of resBookings as any[]) {
         const cancelCmd: Command = {
           commandId: `CancelBooking-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -591,14 +533,8 @@ export class OrganisationService {
         });
         if (cancelRes.status === 'error') throw new Error(`CancelBooking failed: ${cancelRes.message}`);
       }
-      await conn.execute(
-        `UPDATE resources SET is_active = 0 WHERE id = ? AND deleted_at IS NULL`,
-        [id],
-      );
-      await conn.execute(
-        'UPDATE resources SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
-        [id],
-      );
+      await organisationAdminRepository.deactivateResource(conn, id);
+      await organisationAdminRepository.softDeleteResource(conn, id);
       await conn.commit();
     } catch (err) {
       await conn.rollback();
@@ -631,13 +567,7 @@ export class OrganisationService {
   }
 
   async listAllPlans() {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT sp.*, spr.applicable_entity, spr.amount as commission_rate, spr.rate_type
-       FROM subscription_plans sp
-       LEFT JOIN subscription_plan_rates spr ON spr.plan_id = sp.id
-       ORDER BY sp.sort_order ASC, sp.is_active DESC, COALESCE(sp.price_monthly, sp.price_yearly, 0) ASC`
-    );
+    const rows = await organisationAdminRepository.listAllPlanRows();
     return buildPlanFromRows(rows);
   }
 
@@ -659,55 +589,45 @@ export class OrganisationService {
     }
     const pool = getPool();
     const conn = await pool.getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
-      const [result] = await conn.execute<RowData>(
-        `INSERT INTO subscription_plans (plan_name, price_monthly, price_yearly, is_unlimited, duration_months, applicable_org_types, is_internal, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          data.planName,
-          data.isUnlimited ? 0 : (data.priceMonthly ?? null),
-          data.isUnlimited ? null : (data.priceYearly ?? null),
-          data.isUnlimited ? 1 : 0,
-          durationMonths,
-          data.applicableOrgTypes?.length ? JSON.stringify(data.applicableOrgTypes.filter(t => t != null)) : null,
-          data.isInternal ? 1 : 0,
-          data.sortOrder ?? 0,
-        ],
-      );
-      const planId = (result as any).insertId;
+      const planId = await organisationAdminRepository.insertPlanRow(conn, [
+        data.planName,
+        data.isUnlimited ? 0 : (data.priceMonthly ?? null),
+        data.isUnlimited ? null : (data.priceYearly ?? null),
+        data.isUnlimited ? 1 : 0,
+        durationMonths,
+        data.applicableOrgTypes?.length ? JSON.stringify(data.applicableOrgTypes.filter(t => t != null)) : null,
+        data.isInternal ? 1 : 0,
+        data.sortOrder ?? 0,
+      ]);
       if (data.commissionRates?.length) {
         const values = data.commissionRates.map(r => {
           const entity = normalizeCommissionEntity(r.entity) ?? r.entity;
           return [planId, entity, r.type, r.rate];
         });
-        await conn.query(
-          `INSERT INTO subscription_plan_rates (plan_id, applicable_entity, rate_type, amount) VALUES ?`,
-          [values]
-        );
+        await organisationAdminRepository.insertPlanRates(conn, values);
       }
       if (data.features?.length) {
         const featureKeys = data.features.map(f => f.featureKey);
-        const [featRows] = await conn.query<RowData>(
-          `SELECT id, feature_key FROM subscription_features WHERE feature_key IN (${featureKeys.map(() => '?').join(',')})`,
-          featureKeys,
-        );
+        const featRows = await organisationAdminRepository.findFeatureIdsByKeys(conn, featureKeys);
         const featMap = new Map<string, number>();
         for (const fr of featRows) featMap.set(fr.feature_key, fr.id);
         const inserts = data.features
           .filter(f => featMap.has(f.featureKey))
           .map(f => [planId, featMap.get(f.featureKey)!, f.value]);
         if (inserts.length) {
-          await conn.query(
-            `INSERT INTO subscription_plan_features (plan_id, feature_id, value) VALUES ?`,
-            [inserts],
-          );
+          await organisationAdminRepository.insertPlanFeatures(conn, inserts);
         }
       }
       await conn.commit();
+      committed = true;
       return this.listAllPlans();
     } catch (err) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -726,80 +646,64 @@ export class OrganisationService {
     commissionRates?: { entity: string; rate: number; type: string }[];
     features?: { featureKey: string; value: string }[];
   }) {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>('SELECT id FROM subscription_plans WHERE id = ?', [id]);
+    const existing = await organisationAdminRepository.findPlanId(id);
     if (!existing.length) throw new NotFoundError('Subscription plan');
 
+    const pool = getPool();
     const conn = await pool.getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
-      const fields: string[] = [];
-      const params: any[] = [];
-      if (data.planName !== undefined) { fields.push('plan_name = ?'); params.push(data.planName); }
-      if (data.priceMonthly !== undefined) { fields.push('price_monthly = ?'); params.push(data.priceMonthly); }
-      if (data.priceYearly !== undefined) { fields.push('price_yearly = ?'); params.push(data.priceYearly); }
-      if (data.isUnlimited !== undefined) {
-        fields.push('is_unlimited = ?');
-        params.push(data.isUnlimited ? 1 : 0);
-        if (data.isUnlimited) {
-          fields.push('price_monthly = ?', 'price_yearly = ?', 'duration_months = ?');
-          params.push(0, null, null);
-        }
-      }
+      const patch: import('../infrastructure/repositories/organisation-admin.repository.js').PlanUpdatePatch = {
+        planName: data.planName,
+        priceMonthly: data.priceMonthly,
+        priceYearly: data.priceYearly,
+        isUnlimited: data.isUnlimited,
+        isInternal: data.isInternal,
+        sortOrder: data.sortOrder,
+      };
       // Finite plans must keep an explicit 1-12 month duration.
       if (data.durationMonths !== undefined && !data.isUnlimited) {
         const m = Number(data.durationMonths);
         if (data.durationMonths == null || !Number.isInteger(m) || m < 1 || m > 12) {
           throw new ValidationError('Duration months must be an integer between 1 and 12');
         }
-        fields.push('duration_months = ?');
-        params.push(m);
+        patch.durationMonths = m;
       }
-      if (data.applicableOrgTypes !== undefined) { fields.push('applicable_org_types = ?'); params.push(data.applicableOrgTypes.length ? JSON.stringify(data.applicableOrgTypes.filter(t => t != null)) : null); }
-      if (data.isInternal !== undefined) { fields.push('is_internal = ?'); params.push(data.isInternal ? 1 : 0); }
-      if (data.sortOrder !== undefined) { fields.push('sort_order = ?'); params.push(data.sortOrder); }
-      if (fields.length) {
-        params.push(id);
-        await conn.execute(`UPDATE subscription_plans SET ${fields.join(', ')} WHERE id = ?`, params);
-      }
+      if (data.applicableOrgTypes !== undefined) patch.applicableOrgTypes = data.applicableOrgTypes;
+      await organisationAdminRepository.updatePlanRow(conn, id, patch);
       if (data.commissionRates !== undefined) {
-        await conn.execute('DELETE FROM subscription_plan_rates WHERE plan_id = ?', [id]);
+        await organisationAdminRepository.deletePlanRates(conn, id);
         if (data.commissionRates.length) {
           const values = data.commissionRates.map(r => {
             const entity = normalizeCommissionEntity(r.entity) ?? r.entity;
             return [id, entity, r.type, r.rate];
           });
-          await conn.query(
-            `INSERT INTO subscription_plan_rates (plan_id, applicable_entity, rate_type, amount) VALUES ?`,
-            [values]
-          );
+          await organisationAdminRepository.insertPlanRates(conn, values);
         }
       }
       if (data.features !== undefined) {
-        await conn.execute('DELETE FROM subscription_plan_features WHERE plan_id = ?', [id]);
+        await organisationAdminRepository.deletePlanFeatures(conn, id);
         if (data.features.length) {
           const featureKeys = data.features.map(f => f.featureKey);
-          const [featRows] = await conn.query<RowData>(
-            `SELECT id, feature_key FROM subscription_features WHERE feature_key IN (${featureKeys.map(() => '?').join(',')})`,
-            featureKeys,
-          );
+          const featRows = await organisationAdminRepository.findFeatureIdsByKeys(conn, featureKeys);
           const featMap = new Map<string, number>();
           for (const fr of featRows) featMap.set(fr.feature_key, fr.id);
           const inserts = data.features
             .filter(f => featMap.has(f.featureKey))
             .map(f => [id, featMap.get(f.featureKey)!, f.value]);
           if (inserts.length) {
-            await conn.query(
-              `INSERT INTO subscription_plan_features (plan_id, feature_id, value) VALUES ?`,
-              [inserts],
-            );
+            await organisationAdminRepository.insertPlanFeatures(conn, inserts);
           }
         }
       }
       await conn.commit();
+      committed = true;
       return this.listAllPlans();
     } catch (err) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -807,20 +711,16 @@ export class OrganisationService {
   }
 
   async deletePlan(id: number) {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>('SELECT id FROM subscription_plans WHERE id = ?', [id]);
+    const existing = await organisationAdminRepository.findPlanId(id);
     if (!existing.length) throw new NotFoundError('Subscription plan');
+    const pool = getPool();
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      await conn.execute(
-          `UPDATE organisation_subscriptions SET subscription_status = 'cancelled', auto_renew = 0, updated_at = NOW()
-           WHERE plan_id = ? AND subscription_status IN ('active', 'pending', 'suspended')`,
-        [id],
-      );
-      await conn.execute('DELETE FROM subscription_plan_features WHERE plan_id = ?', [id]);
-      await conn.execute('DELETE FROM subscription_plan_rates WHERE plan_id = ?', [id]);
-      await conn.execute('DELETE FROM subscription_plans WHERE id = ?', [id]);
+      await organisationAdminRepository.cancelPlanSubscriptions(conn, id);
+      await organisationAdminRepository.deletePlanFeatures(conn, id);
+      await organisationAdminRepository.deletePlanRates(conn, id);
+      await organisationAdminRepository.deletePlan(conn, id);
       await conn.commit();
     } catch (err) {
       await conn.rollback();
@@ -831,11 +731,10 @@ export class OrganisationService {
   }
 
   async togglePlan(id: number) {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>('SELECT id, is_active FROM subscription_plans WHERE id = ?', [id]);
+    const existing = await organisationAdminRepository.findTogglePlan(id);
     if (!existing.length) throw new NotFoundError('Subscription plan');
     const newActive = existing[0].is_active ? 0 : 1;
-    await pool.execute('UPDATE subscription_plans SET is_active = ? WHERE id = ?', [newActive, id]);
+    await organisationAdminRepository.togglePlan(id, newActive);
     return { id, isActive: !!newActive };
   }
 
@@ -868,28 +767,14 @@ export class OrganisationService {
   }
 
   async getPlan(id: number) {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT sp.*, spr.applicable_entity, spr.amount as commission_rate, spr.rate_type
-       FROM subscription_plans sp
-       LEFT JOIN subscription_plan_rates spr ON spr.plan_id = sp.id
-       WHERE sp.id = ?`,
-      [id]
-    );
+    const rows = await organisationAdminRepository.findPlanRows(id);
     if (!rows.length) throw new NotFoundError('Subscription plan');
     const plans = await buildPlanFromRows(rows);
     return plans[0];
   }
 
   async listSubscriptionPlans() {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT sp.*, spr.applicable_entity, spr.amount as commission_rate, spr.rate_type
-       FROM subscription_plans sp
-       LEFT JOIN subscription_plan_rates spr ON spr.plan_id = sp.id
-       WHERE sp.is_active = TRUE AND sp.is_internal = FALSE
-       ORDER BY sp.sort_order ASC, COALESCE(sp.price_monthly, sp.price_yearly, 0) ASC`
-    );
+    const rows = await organisationAdminRepository.listPublicPlanRows();
     return buildPlanFromRows(rows);
   }
 
@@ -933,13 +818,11 @@ export class OrganisationService {
   async updateOrgSubscription(orgId: number, planId: number, billingCycle: BillingPeriod = 'monthly') {
     const pool = getPool();
     const conn = await pool.getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
 
-      const [plan] = await conn.execute<RowData>(
-        'SELECT id, is_unlimited, price_monthly, price_yearly, plan_name FROM subscription_plans WHERE id = ? AND is_active = TRUE',
-        [planId]
-      );
+      const plan = await organisationAdminRepository.findPlanForAssignment(conn, planId);
       if (!plan.length) throw new NotFoundError('Subscription plan');
       const p = plan[0];
       if (!p.is_unlimited && billingCycle === 'yearly' && p.price_yearly == null) {
@@ -950,15 +833,8 @@ export class OrganisationService {
       }
 
       // Build plan snapshot
-      const [featRows] = await conn.execute<RowData>(
-        `SELECT sf.feature_key, sf.label, spf.value, sf.value_type
-         FROM subscription_plan_features spf
-         JOIN subscription_features sf ON sf.id = spf.feature_id
-         WHERE spf.plan_id = ?`, [planId]
-      );
-      const [rateRows] = await conn.execute<RowData>(
-        'SELECT applicable_entity, amount, rate_type FROM subscription_plan_rates WHERE plan_id = ?', [planId]
-      );
+      const featRows = await organisationAdminRepository.findPlanFeatureRowsForSnapshot(conn, planId);
+      const rateRows = await organisationAdminRepository.findPlanRateRowsForSnapshot(conn, planId);
       const planSnapshot = JSON.stringify({
         planName: p.plan_name,
         priceMonthly: p.price_monthly ? Number(p.price_monthly) : null,
@@ -981,11 +857,14 @@ export class OrganisationService {
       });
 
       await conn.commit();
+      committed = true;
       // Clear resolver cache
       const { clearSubscriptionCache } = await import('./current-subscription.service.js');
       clearSubscriptionCache();
     } catch (e) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw e;
     } finally {
       conn.release();
@@ -995,16 +874,10 @@ export class OrganisationService {
   async toggleSubscriptionStatus(orgId: number): Promise<{ status: string }> {
     const pool = getPool();
     const conn = await pool.getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
-      const [rows] = await conn.execute<RowData>(
-        `SELECT s.id, s.plan_id, s.billing_cycle, s.plan_snapshot, s.subscription_status, o.owner_id
-         FROM organisation_subscriptions s
-         JOIN organisations o ON o.id = s.organisation_id
-         WHERE s.organisation_id = ? AND s.subscription_status IN ('active', 'suspended')
-         ORDER BY s.created_at DESC LIMIT 1`,
-        [orgId]
-      );
+      const rows = await organisationAdminRepository.findActiveOrSuspendedSubscription(conn, orgId);
       if (!rows.length) throw new NotFoundError('No active or suspended subscription found');
 
       const sub = rows[0] as any;
@@ -1012,10 +885,7 @@ export class OrganisationService {
 
       if (wasActive) {
         // Suspend — leaving 'active' is allowed (the single-writer rule protects activation).
-        await conn.execute(
-          `UPDATE organisation_subscriptions SET subscription_status = 'suspended', updated_at = NOW() WHERE id = ?`,
-          [sub.id]
-        );
+        await organisationAdminRepository.suspendSubscription(conn, sub.id);
       } else {
         // Resume — reactivate keeping the existing period via the single authoritative writer.
         const { writeActiveSubscription } = await import('./subscription-activation.service.js');
@@ -1031,6 +901,7 @@ export class OrganisationService {
       }
 
       await conn.commit();
+      committed = true;
       const { clearSubscriptionCache } = await import('./current-subscription.service.js');
       clearSubscriptionCache();
 
@@ -1046,7 +917,9 @@ export class OrganisationService {
 
       return { status: newStatus };
     } catch (e) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw e;
     } finally {
       conn.release();
@@ -1056,16 +929,10 @@ export class OrganisationService {
   async activateSubscription(orgId: number) {
     const pool = getPool();
     const conn = await pool.getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
-      const [rows] = await conn.execute<RowData>(
-        `SELECT os.id, os.billing_cycle, os.plan_id, sp.is_unlimited, sp.plan_name
-         FROM organisation_subscriptions os
-         JOIN subscription_plans sp ON sp.id = os.plan_id
-         WHERE os.organisation_id = ? AND os.subscription_status = 'pending'
-         ORDER BY os.created_at DESC LIMIT 1`,
-        [orgId]
-      );
+      const rows = await organisationAdminRepository.findPendingSubscription(conn, orgId);
       if (!rows.length) throw new NotFoundError('No pending subscription found');
 
       const sub = rows[0];
@@ -1084,14 +951,12 @@ export class OrganisationService {
       });
 
       await conn.commit();
+      committed = true;
       // Clear resolver cache
       const { clearSubscriptionCache } = await import('./current-subscription.service.js');
       clearSubscriptionCache();
 
-      const [prevSubs] = await pool.execute<RowData>(
-        'SELECT COUNT(*) as cnt FROM organisation_subscriptions WHERE organisation_id = ? AND id != ?',
-        [orgId, sub.id]
-      );
+      const prevSubs = await organisationAdminRepository.countOtherSubscriptions(orgId, sub.id);
       const isRenewal = (prevSubs[0] as any).cnt > 0;
 
       if (isRenewal) {
@@ -1104,7 +969,9 @@ export class OrganisationService {
 
       return { startDate, endDate, status: 'active' };
     } catch (e) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw e;
     } finally {
       conn.release();
@@ -1112,10 +979,7 @@ export class OrganisationService {
   }
 
   async listSubscriptionFeatures() {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT id, feature_key, label, value_type, unit, sort_order FROM subscription_features ORDER BY sort_order ASC',
-    );
+    const rows = await organisationAdminRepository.listSubscriptionFeatureRows();
     return rows.map((r: any) => ({
       id: r.id,
       featureKey: r.feature_key,
@@ -1127,10 +991,7 @@ export class OrganisationService {
   }
 
   async getPaymentMethods() {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT * FROM payment_methods ORDER BY sort_order'
-    );
+    const rows = await organisationAdminRepository.listPaymentMethodRows();
     return rows.map((r: any) => ({
       id: r.id, slug: r.slug, name: r.name, icon: r.icon, description: r.description,
       processingFeePct: Number(r.processing_fee_pct), processingFeeFixed: Number(r.processing_fee_fixed),
@@ -1139,70 +1000,35 @@ export class OrganisationService {
   }
 
   async createPaymentMethod(data: any) {
-    const pool = getPool();
-    const [result] = await pool.execute<RowData>(
-      `INSERT INTO payment_methods (slug, name, icon, description, processing_fee_pct, processing_fee_fixed, requires_approval, is_active, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [data.slug, data.name, data.icon || null, data.description || null, data.processingFeePct || 0, data.processingFeeFixed || 0, data.requiresApproval ? 1 : 0, data.isActive ? 1 : 0, data.sortOrder || 0]
-    );
-    return (result as any).insertId;
+    return organisationAdminRepository.insertPaymentMethod([
+      data.slug, data.name, data.icon || null, data.description || null, data.processingFeePct || 0, data.processingFeeFixed || 0, data.requiresApproval ? 1 : 0, data.isActive ? 1 : 0, data.sortOrder || 0,
+    ]);
   }
 
   async updatePaymentMethod(id: number, data: any) {
-    const pool = getPool();
-    const fields: string[] = [];
-    const values: any[] = [];
-    const map: Record<string, string> = { slug: 'slug', name: 'name', icon: 'icon', description: 'description', processingFeePct: 'processing_fee_pct', processingFeeFixed: 'processing_fee_fixed', isActive: 'is_active', sortOrder: 'sort_order' };
-    if (data.requiresApproval !== undefined) { fields.push('requires_approval = ?'); values.push(data.requiresApproval ? 1 : 0); }
-    for (const [key, col] of Object.entries(map)) {
-      if (data[key] !== undefined) { fields.push(`${col} = ?`); values.push(data[key]); }
-    }
-    if (!fields.length) return;
-    values.push(id);
-    await pool.execute(`UPDATE payment_methods SET ${fields.join(', ')} WHERE id = ?`, values);
+    await organisationAdminRepository.updatePaymentMethod(id, data);
   }
 
   async deletePaymentMethod(id: number) {
-    const pool = getPool();
-    await pool.execute('DELETE FROM payment_methods WHERE id = ?', [id]);
+    await organisationAdminRepository.deletePaymentMethod(id);
   }
 
   async getGatewayConfigs() {
-    const pool = getPool();
-    const sql = `SELECT pgc.*, pm.name as payment_method_name, pm.slug as payment_method_slug
-               FROM payment_gateway_config pgc
-               LEFT JOIN payment_methods pm ON pm.id = pgc.payment_method_id
-               ORDER BY pgc.payment_method_id`;
-    const [rows] = await pool.execute<RowData>(sql);
-    return rows;
+    return organisationAdminRepository.listGatewayConfigRows();
   }
 
   async createGatewayConfig(data: any) {
-    const pool = getPool();
-    const [result] = await pool.execute(
-      `INSERT INTO payment_gateway_config (payment_method_id, gateway_provider, is_active, config)
-       VALUES (?, ?, ?, ?)`,
-      [data.paymentMethodId, data.gatewayProvider, data.isActive ? 1 : 0, JSON.stringify(data.config || {})]
-    );
-    return (result as any).insertId;
+    return organisationAdminRepository.insertGatewayConfig([
+      data.paymentMethodId, data.gatewayProvider, data.isActive ? 1 : 0, JSON.stringify(data.config || {}),
+    ]);
   }
 
   async updateGatewayConfig(id: number, data: any) {
-    const pool = getPool();
-    const fields: string[] = [];
-    const values: any[] = [];
-    if (data.paymentMethodId !== undefined) { fields.push('payment_method_id = ?'); values.push(data.paymentMethodId); }
-    if (data.gatewayProvider !== undefined) { fields.push('gateway_provider = ?'); values.push(data.gatewayProvider); }
-    if (data.isActive !== undefined) { fields.push('is_active = ?'); values.push(data.isActive ? 1 : 0); }
-    if (data.config !== undefined) { fields.push('config = ?'); values.push(JSON.stringify(data.config)); }
-    if (!fields.length) return;
-    values.push(id);
-    await pool.execute(`UPDATE payment_gateway_config SET ${fields.join(', ')} WHERE id = ?`, values);
+    await organisationAdminRepository.updateGatewayConfig(id, data);
   }
 
   async deleteGatewayConfig(id: number) {
-    const pool = getPool();
-    await pool.execute('DELETE FROM payment_gateway_config WHERE id = ?', [id]);
+    await organisationAdminRepository.deleteGatewayConfig(id);
   }
 
   async getBranchHolidays(branchId: number) {
@@ -1291,30 +1117,9 @@ export class OrganisationService {
   }
 
   async getSubscriptionRequestStats() {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT
-         COUNT(*) as total,
-         SUM(status = 'pending') as pending_count,
-         SUM(status = 'approved') as approved_count,
-         SUM(status = 'rejected') as rejected_count,
-         SUM(status = 'cancelled') as cancelled_count,
-         SUM(status = 'approved' AND DATE(approved_at) = CURDATE()) as approved_today,
-         SUM(status = 'rejected' AND DATE(approved_at) = CURDATE()) as rejected_today,
-         ROUND(AVG(CASE WHEN status = 'approved' THEN TIMESTAMPDIFF(HOUR, created_at, approved_at) END), 1) as avg_approval_hours
-       FROM organisation_upgrade_requests`,
-    );
+    const { stats: rows, active: subRows, expiring: expRows } =
+      await organisationAdminRepository.getSubscriptionRequestStatsRows();
     const s = rows[0] || {};
-    // Active subscriptions
-    const [subRows] = await pool.execute<any[]>(
-      `SELECT COUNT(*) as active_subs FROM organisation_subscriptions
-       WHERE subscription_status = 'active' AND (end_date IS NULL OR end_date >= CURDATE())`,
-    );
-    // Expiring in 30 days
-    const [expRows] = await pool.execute<any[]>(
-      `SELECT COUNT(*) as expiring FROM organisation_subscriptions
-       WHERE subscription_status = 'active' AND end_date IS NOT NULL AND end_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 30 DAY)`,
-    );
     return {
       totalRequests: Number(s.total) || 0,
       pending: Number(s.pending_count) || 0,
@@ -1337,52 +1142,6 @@ export class OrganisationService {
   async reopenSubscriptionRequest(requestId: number, adminId: number) {
     const { reopenSubscriptionRequest } = await import('../infrastructure/repositories/org-portal.repository.js');
     return reopenSubscriptionRequest(requestId, adminId);
-  }
-
-  async #cascadeDeleteOrganisation(orgId: number, conn: any): Promise<void> {
-    await conn.execute(
-      `UPDATE organisation_subscriptions SET subscription_status = 'cancelled', auto_renew = 0, updated_at = NOW()
-       WHERE organisation_id = ? AND subscription_status IN ('active', 'pending', 'suspended')`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE organisation_upgrade_requests SET status = 'rejected',
-       notes = CONCAT(COALESCE(notes, ''), ' | Organisation deleted'),
-       approved_at = COALESCE(approved_at, NOW())
-       WHERE organisation_id = ? AND status = 'pending'`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE coach_org_agreements SET status = 'rejected', is_active = 0
-       WHERE organisation_id = ? AND status = 'pending'`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE resources r INNER JOIN branches b ON b.id = r.branch_id
-       SET r.deleted_at = NOW(), r.is_active = 0
-       WHERE b.organisation_id = ? AND r.deleted_at IS NULL`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE branches SET deleted_at = NOW(), is_active = 0 WHERE organisation_id = ? AND deleted_at IS NULL`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE products SET deleted_at = NOW(), is_active = 0 WHERE seller_id = ? AND deleted_at IS NULL`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE tournaments SET deleted_at = NOW(), status = 'cancelled' WHERE organisation_id = ? AND deleted_at IS NULL`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE academies SET deleted_at = NOW(), is_active = 0 WHERE organisation_id = ? AND deleted_at IS NULL`,
-      [orgId],
-    );
-    await conn.execute(
-      `UPDATE organisations SET is_active = 0, is_verified = 0 WHERE id = ? AND deleted_at IS NULL`,
-      [orgId],
-    );
   }
 }
 

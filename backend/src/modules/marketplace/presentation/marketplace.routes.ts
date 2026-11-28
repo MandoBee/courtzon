@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { authMiddleware, requirePermission, requireApprovedOrg } from '../../../shared/middleware/auth.middleware.js';
+import { authMiddleware, requirePermission, requireApprovedOrg, requirePlatformAdmin } from '../../../shared/middleware/auth.middleware.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import * as ctrl from './marketplace.controller.js';
+import { auditedShippingRateGuard } from './shipping-rate-denial-audit.js';
 
 export async function marketplaceRoutes(app: FastifyInstance, opts: { requireFeatureFlag: (key: string) => (req: FastifyRequest, reply: FastifyReply) => Promise<void> }): Promise<void> {
   app.addHook('preHandler', authMiddleware);
@@ -29,11 +30,31 @@ app.put('/marketplace/products/:id/visibility', sellMod, ctrl.setProductVisibili
   app.put('/marketplace/variants/:variantId', sellMod, ctrl.updateVariantHandler);
   app.delete('/marketplace/variants/:variantId', sellMod, ctrl.deleteVariantHandler);
 
-  // Shipping rates (seller)
-  app.get('/marketplace/seller/shipping-rates', sellMod, ctrl.getSellerShippingRatesHandler);
-  app.post('/marketplace/seller/shipping-rates', sellMod, ctrl.createSellerShippingRateHandler);
-  app.put('/marketplace/seller/shipping-rates/:id', sellMod, ctrl.updateSellerShippingRateHandler);
-  app.delete('/marketplace/seller/shipping-rates/:id', sellMod, ctrl.deleteSellerShippingRateHandler);
+  // Shipping rates (seller) — CZ-048: gated by the registered shipping-rates
+  // permission, the key actually used by the Org shipping-rates page. The
+  // generic `marketplace.sell` key remains for product selling only.
+  const shippingRatesMod = {
+    preHandler: [
+      auditedShippingRateGuard(requirePermission(['marketplace.seller.shipping-rates']), 'NO_PERMISSION'),
+      auditedShippingRateGuard(requireApprovedOrg(), 'ORG_NOT_APPROVED'),
+    ],
+  };
+  app.get('/marketplace/seller/shipping-rates', shippingRatesMod, ctrl.getSellerShippingRatesHandler);
+  app.post('/marketplace/seller/shipping-rates', shippingRatesMod, ctrl.createSellerShippingRateHandler);
+  app.put('/marketplace/seller/shipping-rates/:id', shippingRatesMod, ctrl.updateSellerShippingRateHandler);
+  app.delete('/marketplace/seller/shipping-rates/:id', shippingRatesMod, ctrl.deleteSellerShippingRateHandler);
+
+  // Phase 1F-9 — Admin Shipping Rates is a platform-administration read, not a
+  // seller impersonation request. The strict platform-admin boundary runs first;
+  // the existing page permission is required as an additional gate. Seller
+  // permission and requireApprovedOrg() intentionally do NOT apply here.
+  const adminShippingRatesMod = {
+    preHandler: [
+      auditedShippingRateGuard(requirePlatformAdmin(), 'PLATFORM_ADMIN_REQUIRED'),
+      auditedShippingRateGuard(requirePermission(['marketplace.admin.shipping-rates']), 'NO_PERMISSION'),
+    ],
+  };
+  app.get('/marketplace/admin/shipping-rates', adminShippingRatesMod, ctrl.adminGetShippingRatesHandler);
 
   // Geo & coupon validation (browse)
   app.get('/marketplace/provinces', browseMod, ctrl.getProvincesHandler);

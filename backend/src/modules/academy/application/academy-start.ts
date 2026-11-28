@@ -3,11 +3,8 @@
 // Single implementation used by promotion/replacement gates — never duplicated
 // in controllers.
 // ============================================================================
-import { getPool } from '../../../database/mysql.js';
 import type mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
-type Executor = mysql.Pool | mysql.PoolConnection;
+import { academyStartStateRepository } from '../infrastructure/repositories/academy-start-state.repository.js';
 
 /**
  * A group is considered started when its EARLIEST non-cancelled session:
@@ -19,16 +16,7 @@ type Executor = mysql.Pool | mysql.PoolConnection;
  * (no sessions) is NOT started.
  */
 export async function isAcademyGroupStarted(groupId: number, conn?: mysql.PoolConnection): Promise<boolean> {
-  const db: Executor = conn ?? getPool();
-  const [rows] = await db.query<RowData>(
-    `SELECT
-       MAX(status IN ('in_progress','completed')) AS any_started,
-       MIN(start_at_utc) AS earliest_utc,
-       MIN(session_date) AS earliest_date
-     FROM academy_group_sessions
-     WHERE group_id = ? AND status != 'cancelled'`,
-    [groupId],
-  );
+  const rows = await academyStartStateRepository.getGroupStartAggregate(groupId, conn);
   const r = (rows[0] as any) || {};
   if (Number(r.any_started) === 1) return true;
   if (r.earliest_utc != null) {
@@ -54,17 +42,7 @@ export async function isAcademyGroupStarted(groupId: number, conn?: mysql.PoolCo
  * valid future enrollment is preserved.
  */
 export async function isAcademyProgramStarted(programId: number, conn?: mysql.PoolConnection): Promise<boolean> {
-  const db: Executor = conn ?? getPool();
-  const [rows] = await db.query<RowData>(
-    `SELECT
-       MAX(gs.status IN ('in_progress','completed')) AS any_started,
-       MIN(gs.start_at_utc) AS earliest_utc,
-       MIN(gs.session_date) AS earliest_date
-     FROM academy_group_sessions gs
-     JOIN academy_groups g ON g.id = gs.group_id
-     WHERE g.program_id = ? AND gs.status != 'cancelled'`,
-    [programId],
-  );
+  const rows = await academyStartStateRepository.getProgramStartAggregate(programId, conn);
   const r = (rows[0] as any) || {};
   if (Number(r.any_started) === 1) return true;
   if (r.earliest_utc != null) {

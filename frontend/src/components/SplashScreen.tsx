@@ -73,7 +73,7 @@ export default function SplashScreen({ onFinish }: Props) {
         <div
           className={`mt-4 transition-all duration-500 ease-out ${phase === 'tagline' ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}`}
         >
-          <p className="text-[var(--color-text-muted)] text-lg tracking-wider font-light">
+          <p className="text-[var(--color-on-dark-muted)] text-lg tracking-wider font-light">
             Book.<span className="text-[var(--color-primary)]">Play.</span>Repeat.
           </p>
         </div>

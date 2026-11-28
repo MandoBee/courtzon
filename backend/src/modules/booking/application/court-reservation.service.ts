@@ -1,6 +1,6 @@
-import { getPool } from '../../../database/mysql.js';
 import { bookingRepository } from '../infrastructure/repositories/booking.repository.js';
 import { courtReservationRepository } from '../infrastructure/repositories/court-reservation.repository.js';
+import { courtReservationDataRepository } from '../infrastructure/repositories/court-reservation-data.repository.js';
 import { redisLock, createLockOwner } from '../infrastructure/redis/redis-lock.js';
 import { slotGenerator } from '../domain/slot-generator.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
@@ -9,8 +9,6 @@ import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { toMySqlDateTime } from '../../../shared/utils/mysql-date.js';
 
 const log = createModuleLogger('court-reservation');
-
-type RowData = import('mysql2').RowDataPacket[];
 
 /**
  * G8 — SHARED non-financial court reservation capability.
@@ -71,11 +69,11 @@ export class CourtReservationService {
       throw new ConflictError('One or more court slots are currently being booked by another user. Please try again.', ErrorCodes.COURT_SLOT_UNAVAILABLE);
     }
 
-    const conn = await getPool().getConnection();
+    const conn = await courtReservationDataRepository.getConnection();
     try {
-      await conn.beginTransaction();
+      await courtReservationDataRepository.beginTransaction(conn);
       // Serialize reservation operations for this match.
-      await conn.query<RowData>('SELECT id FROM matches WHERE id = ? FOR UPDATE', [input.matchId]);
+      await courtReservationDataRepository.lockMatchForReservation(conn, input.matchId);
       await this.assertSlotAvailable(conn, input, slots);
 
       const bookingId = await bookingRepository.create({
@@ -112,14 +110,14 @@ export class CourtReservationService {
       );
       await courtReservationRepository.linkMatchBooking(input.matchId, bookingId, conn);
 
-      await conn.commit();
+      await courtReservationDataRepository.commit(conn);
       log.info({ bookingId, matchId: input.matchId, resourceId: input.resourceId }, 'tournament.court_reserved');
       return { bookingId, alreadyReserved: false };
     } catch (err) {
-      await conn.rollback();
+      await courtReservationDataRepository.rollback(conn);
       throw err;
     } finally {
-      conn.release();
+      courtReservationDataRepository.release(conn);
       await redisLock.releaseAll(lockSlots, lockOwner).catch(() => {});
     }
   }
@@ -159,11 +157,11 @@ export class CourtReservationService {
       throw new ConflictError('One or more court slots are currently being booked by another user. Please try again.', ErrorCodes.COURT_SLOT_UNAVAILABLE);
     }
 
-    const conn = await getPool().getConnection();
+    const conn = await courtReservationDataRepository.getConnection();
     try {
-      await conn.beginTransaction();
+      await courtReservationDataRepository.beginTransaction(conn);
       // Serialize ALL reservation operations for this match.
-      await conn.query<RowData>('SELECT id FROM matches WHERE id = ? FOR UPDATE', [input.matchId]);
+      await courtReservationDataRepository.lockMatchForReservation(conn, input.matchId);
       // Re-read the authoritative link INSIDE the lock (stale-check).
       const current = await courtReservationRepository.findMatchBookingId(input.matchId, conn);
       const stillLinked = current != null && current === releaseBookingId;
@@ -207,14 +205,14 @@ export class CourtReservationService {
         ? await courtReservationRepository.releaseTournamentBooking(releaseBookingId, conn)
         : false;
 
-      await conn.commit();
+      await courtReservationDataRepository.commit(conn);
       log.info({ bookingId, matchId: input.matchId, releasedOld: released, oldBookingId: releaseBookingId }, 'tournament.court_rescheduled');
       return { bookingId, released };
     } catch (err) {
-      await conn.rollback();
+      await courtReservationDataRepository.rollback(conn);
       throw err;
     } finally {
-      conn.release();
+      courtReservationDataRepository.release(conn);
       await redisLock.releaseAll(lockSlots, lockOwner).catch(() => {});
     }
   }
@@ -226,27 +224,27 @@ export class CourtReservationService {
    * The `matches` row lock serializes against concurrent reschedules.
    */
   async releaseCourt(matchId: number): Promise<{ released: boolean; bookingId: number | null }> {
-    const conn = await getPool().getConnection();
+    const conn = await courtReservationDataRepository.getConnection();
     try {
-      await conn.beginTransaction();
-      await conn.query<RowData>('SELECT id FROM matches WHERE id = ? FOR UPDATE', [matchId]);
+      await courtReservationDataRepository.beginTransaction(conn);
+      await courtReservationDataRepository.lockMatchForReservation(conn, matchId);
       const bookingId = await courtReservationRepository.findMatchBookingId(matchId, conn);
       if (bookingId == null) {
-        await conn.commit();
+        await courtReservationDataRepository.commit(conn);
         return { released: false, bookingId: null };
       }
       const released = await courtReservationRepository.releaseTournamentBooking(bookingId, conn);
       if (released) {
         await courtReservationRepository.clearMatchBooking(matchId, conn);
       }
-      await conn.commit();
+      await courtReservationDataRepository.commit(conn);
       log.info({ bookingId, matchId }, released ? 'tournament.court_released' : 'tournament.court_release_skipped');
       return { released, bookingId };
     } catch (err) {
-      await conn.rollback();
+      await courtReservationDataRepository.rollback(conn);
       throw err;
     } finally {
-      conn.release();
+      courtReservationDataRepository.release(conn);
     }
   }
 

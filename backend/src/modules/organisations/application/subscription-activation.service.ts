@@ -4,12 +4,9 @@ import { ValidationError } from '../../../shared/errors/app-error.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { transactionRepository } from '../../financial/infrastructure/transaction.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
-import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { reportAuditPersistenceFailure } from '../../audit-log/infrastructure/audit-failure.observability.js';
 import { clearSubscriptionCache } from './current-subscription.service.js';
-
-const log = createModuleLogger('subscription-activation');
-
-type RowData = mysql.RowDataPacket[];
+import { subscriptionActivationRepository } from '../infrastructure/repositories/subscription-activation.repository.js';
 
 export interface ActivateRequestOptions {
   adminId?: number | null;
@@ -88,10 +85,7 @@ export async function resolvePlanPeriodMonths(
   planId: number,
   billingCycle: string,
 ): Promise<number | null> {
-  const [rows] = await conn.execute<RowData>(
-    'SELECT is_unlimited, duration_months FROM subscription_plans WHERE id = ?',
-    [planId],
-  );
+  const rows = await subscriptionActivationRepository.findPlanPeriod(conn, planId);
   if (!rows.length) return billingCycle === 'yearly' ? 12 : 1;
   const p = rows[0] as any;
   if (p.is_unlimited) return null;
@@ -120,37 +114,21 @@ export async function writeActiveSubscription(input: WriteActiveSubscriptionInpu
 
   const today = startOfDay(new Date());
 
-  const [existingRows] = await conn.execute<RowData>(
-    `SELECT id, start_date, end_date FROM organisation_subscriptions
-     WHERE organisation_id = ? AND subscription_status IN ('pending', 'suspended', 'active')
-       AND (start_date IS NULL OR start_date <= CURDATE())
-     ORDER BY created_at DESC LIMIT 1`,
-    [orgId],
-  );
+  const existingRows = await subscriptionActivationRepository.findCurrentWritableSubscription(conn, orgId);
   const existing = existingRows[0] as any;
 
   // ── Renewal: chain the NEXT period from the previous period's end ──
   if (requestType === 'RENEWAL' && !keepDates) {
     // Edge case I — never two scheduled/overlapping periods: reject when a
     // future-dated renewal is already scheduled for this organisation.
-    const [futureRows] = await conn.execute<RowData>(
-      `SELECT id FROM organisation_subscriptions
-       WHERE organisation_id = ? AND start_date > CURDATE()
-         AND subscription_status IN ('pending', 'active')
-       LIMIT 1`,
-      [orgId],
-    );
+    const futureRows = await subscriptionActivationRepository.findFutureRenewal(conn, orgId);
     if (futureRows.length) {
       throw new ValidationError('A renewal is already scheduled for this organisation');
     }
 
     // Continuity anchor: latest known period end across history. Cancelled
     // periods are excluded — a cancellation terminates the chain deliberately.
-    const [anchorRows] = await conn.execute<RowData>(
-      `SELECT MAX(end_date) AS prev_end FROM organisation_subscriptions
-       WHERE organisation_id = ? AND end_date IS NOT NULL AND subscription_status <> 'cancelled'`,
-      [orgId],
-    );
+    const anchorRows = await subscriptionActivationRepository.findRenewalAnchor(conn, orgId);
     const prevEndRaw = (anchorRows[0] as any)?.prev_end ?? null;
 
     // Business rule: a renewal starts the day AFTER the previous subscription
@@ -169,22 +147,14 @@ export async function writeActiveSubscription(input: WriteActiveSubscriptionInpu
     const newEnd = endDate ? toSqlDate(endDate) : null;
     const newStatus = startDate.getTime() > today.getTime() ? 'pending' : 'active';
 
-    const [result] = await conn.execute<mysql.ResultSetHeader>(
-      `INSERT INTO organisation_subscriptions
-        (organisation_id, plan_id, billing_cycle, subscription_status, start_date, end_date, plan_snapshot, auto_renew)
-       VALUES (?, ?, ?, ?, ?, ?, ?, FALSE)`,
+    const newId = await subscriptionActivationRepository.insertRenewalSubscription(
+      conn,
       [orgId, planId, billingCycle, newStatus, newStart, newEnd, planSnapshot],
     );
-    const newId = (result as any).insertId;
 
     if (newStatus === 'active') {
       // Close every earlier period so exactly one effective subscription remains.
-      await conn.execute(
-        `UPDATE organisation_subscriptions SET subscription_status = 'expired', updated_at = NOW()
-         WHERE organisation_id = ? AND id <> ?
-           AND subscription_status IN ('active', 'suspended', 'pending')`,
-        [orgId, newId],
-      );
+      await subscriptionActivationRepository.closeSupersededSubscriptions(conn, orgId, newId);
     }
 
     return { startDate: newStart, endDate: newEnd, status: newStatus, subscriptionId: newId };
@@ -219,22 +189,18 @@ export async function writeActiveSubscription(input: WriteActiveSubscriptionInpu
   const newEnd = endDate ? toSqlDate(endDate) : null;
 
   if (existing) {
-    await conn.execute(
-      `UPDATE organisation_subscriptions
-       SET plan_id = ?, billing_cycle = ?, subscription_status = 'active',
-           start_date = ?, end_date = ?, plan_snapshot = ?, auto_renew = FALSE, updated_at = NOW()
-       WHERE id = ?`,
+    await subscriptionActivationRepository.updateExistingSubscription(
+      conn,
       [planId, billingCycle, newStart, newEnd, planSnapshot, existing.id],
     );
     return { startDate: newStart, endDate: newEnd, status: 'active', subscriptionId: existing.id };
   }
 
-  const [result] = await conn.execute(
-    `INSERT INTO organisation_subscriptions (organisation_id, plan_id, billing_cycle, subscription_status, start_date, end_date, plan_snapshot, auto_renew)
-     VALUES (?, ?, ?, 'active', ?, ?, ?, FALSE)`,
+  const newId = await subscriptionActivationRepository.insertActiveSubscription(
+    conn,
     [orgId, planId, billingCycle, newStart, newEnd, planSnapshot],
   );
-  return { startDate: newStart, endDate: newEnd, status: 'active', subscriptionId: (result as any).insertId };
+  return { startDate: newStart, endDate: newEnd, status: 'active', subscriptionId: newId };
 }
 
 export async function buildPlanSnapshot(
@@ -242,15 +208,8 @@ export async function buildPlanSnapshot(
   planId: number,
   billingCycle: string,
   fallbackName?: string | null,
-): Promise<{ isUnlimited: boolean; snapshot: Record<string, unknown> }> {  const [planRows] = await conn.execute<RowData>(
-    `SELECT sp.*, GROUP_CONCAT(DISTINCT JSON_OBJECT('feature_key', sf.feature_key, 'label', sf.label, 'value', spf.value, 'value_type', sf.value_type) SEPARATOR '||') as _features
-     FROM subscription_plans sp
-     LEFT JOIN subscription_plan_features spf ON spf.plan_id = sp.id
-     LEFT JOIN subscription_features sf ON sf.id = spf.feature_id
-     WHERE sp.id = ?
-     GROUP BY sp.id`,
-    [planId],
-  );
+): Promise<{ isUnlimited: boolean; snapshot: Record<string, unknown> }> {
+  const planRows = await subscriptionActivationRepository.findPlanSnapshotRows(conn, planId);
   const planRow = planRows[0] as any;
   const features: any[] = [];
   if (planRow?._features) {
@@ -259,10 +218,7 @@ export async function buildPlanSnapshot(
     }
   }
 
-  const [rateRows] = await conn.execute<RowData>(
-    'SELECT applicable_entity, amount, rate_type FROM subscription_plan_rates WHERE plan_id = ?',
-    [planId],
-  );
+  const rateRows = await subscriptionActivationRepository.findPlanRatesForSnapshot(conn, planId);
 
   const snapshot: Record<string, unknown> = {
     planName: planRow?.plan_name || fallbackName || 'Unknown',
@@ -286,10 +242,7 @@ export async function buildPlanSnapshot(
 async function isPaidPlan(conn: mysql.PoolConnection, req: any): Promise<boolean> {
   if (Number(req.requested_price) > 0) return true;
   if (req.requested_plan_id) {
-    const [planRows] = await conn.execute<RowData>(
-      'SELECT is_unlimited, price_monthly, price_yearly FROM subscription_plans WHERE id = ?',
-      [req.requested_plan_id],
-    );
+    const planRows = await subscriptionActivationRepository.findPlanPricing(conn, req.requested_plan_id);
     const p = planRows[0] as any;
     if (p && !p.is_unlimited && (Number(p.price_monthly) > 0 || Number(p.price_yearly) > 0)) return true;
   }
@@ -314,12 +267,7 @@ async function isPaymentSatisfied(
   const method = String(req.chosen_payment_method || '').trim().toLowerCase();
   if (method !== 'card') return adminId != null;
 
-  const [txnRows] = await conn.execute<RowData>(
-    `SELECT id, payment_status FROM payment_transactions
-     WHERE reference_type = 'subscription' AND reference_id = ?
-     ORDER BY id DESC LIMIT 1`,
-    [req.id],
-  );
+  const txnRows = await subscriptionActivationRepository.findSubscriptionPayment(conn, req.id);
   const txn = txnRows[0] as any;
   if (!txn) return adminId != null;
   return txn.payment_status === 'paid';
@@ -361,10 +309,7 @@ async function resolveRequestAmount(
   const direct = Number(req.requested_price);
   if (Number.isFinite(direct) && direct > 0) return direct;
   if (!req.requested_plan_id) return 0;
-  const [rows] = await executor.execute<RowData>(
-    'SELECT price_monthly, price_yearly FROM subscription_plans WHERE id = ?',
-    [req.requested_plan_id],
-  );
+  const rows = await subscriptionActivationRepository.findPlanPricesForAmount(executor, req.requested_plan_id);
   if (!rows.length) return 0;
   const cycle = String(req.requested_billing_cycle || '').trim().toLowerCase() === 'yearly';
   const price = Number(cycle ? (rows[0] as any).price_yearly : (rows[0] as any).price_monthly);
@@ -398,10 +343,7 @@ export async function tryActivateSubscriptionRequest(
   try {
     await conn.beginTransaction();
 
-    const [reqRows] = await conn.execute<RowData>(
-      'SELECT * FROM organisation_upgrade_requests WHERE id = ? FOR UPDATE',
-      [requestId],
-    );
+    const reqRows = await subscriptionActivationRepository.lockUpgradeRequest(conn, requestId);
     if (!reqRows.length) throw new ValidationError('Subscription request not found');
     const req = reqRows[0] as any;
 
@@ -451,31 +393,21 @@ export async function tryActivateSubscriptionRequest(
     }
 
     // Organisation must exist and not be deleted
-    const [orgRows] = await conn.execute<RowData>(
-      'SELECT id, name, owner_id, is_verified, is_active, deleted_at FROM organisations WHERE id = ? FOR UPDATE',
-      [req.organisation_id],
-    );
+    const orgRows = await subscriptionActivationRepository.lockOrganisation(conn, req.organisation_id);
     if (!orgRows.length || orgRows[0].deleted_at) throw new ValidationError('Organisation no longer exists');
     const org = orgRows[0] as any;
     const isRegistration = REGISTRATION_REQUEST_TYPES.has(String(req.registration_type || '').toLowerCase());
 
     // Requested plan must still be available
     if (req.requested_plan_id) {
-      const [planRows] = await conn.execute<RowData>(
-        'SELECT id, is_active FROM subscription_plans WHERE id = ?',
-        [req.requested_plan_id],
-      );
+      const planRows = await subscriptionActivationRepository.findActivePlan(conn, req.requested_plan_id);
       if (!planRows.length || !planRows[0].is_active) {
         throw new ValidationError('Requested plan is no longer available');
       }
     }
 
     // No conflicting pending request for the same organisation
-    const [conflictRows] = await conn.execute<RowData>(
-      `SELECT id FROM organisation_upgrade_requests
-       WHERE organisation_id = ? AND status = 'pending' AND id != ? LIMIT 1`,
-      [req.organisation_id, requestId],
-    );
+    const conflictRows = await subscriptionActivationRepository.findOtherPendingRequest(conn, req.organisation_id, requestId);
     if (conflictRows.length) {
       await conn.rollback();
       return { ...baseResult(req), activated: false, deferred: 'conflict', reason: 'Another pending request exists for this organisation' };
@@ -518,11 +450,7 @@ export async function tryActivateSubscriptionRequest(
       endDate = dates.endDate;
     } else {
       // No plan requested — activate the existing subscription untouched (keep its period + snapshot).
-      const [subRows] = await conn.execute<RowData>(
-        `SELECT id, plan_id, billing_cycle, plan_snapshot FROM organisation_subscriptions
-         WHERE organisation_id = ? ORDER BY created_at DESC LIMIT 1`,
-        [req.organisation_id],
-      );
+      const subRows = await subscriptionActivationRepository.findLatestSubscription(conn, req.organisation_id);
       if (!subRows.length) {
         await conn.rollback();
         return { ...baseResult(req), activated: false, deferred: 'invalid', reason: 'No subscription to activate' };
@@ -542,12 +470,11 @@ export async function tryActivateSubscriptionRequest(
     }
 
     // Mark the request approved (only reached when the subscription actually activated)
-    await conn.execute(
-      `UPDATE organisation_upgrade_requests
-       SET status = 'approved', approved_by = ?, approved_at = NOW(),
-           approval_notes = COALESCE(?, approval_notes), updated_at = NOW()
-       WHERE id = ?`,
-      [adminId, opts.approvalNotes || null, requestId],
+    await subscriptionActivationRepository.approveRequest(
+      conn,
+      adminId,
+      opts.approvalNotes || null,
+      requestId,
     );
 
     // Registration requests: activate the organisation in the SAME transaction.
@@ -556,10 +483,7 @@ export async function tryActivateSubscriptionRequest(
     // are unaffected (non-registration requests still defer with 'org-inactive').
     let organisationActivated = false;
     if (isRegistration && (!org.is_verified || !org.is_active)) {
-      await conn.execute(
-        `UPDATE organisations SET is_verified = TRUE, is_active = TRUE WHERE id = ?`,
-        [req.organisation_id],
-      );
+      await subscriptionActivationRepository.activateOrganisation(conn, req.organisation_id);
       organisationActivated = true;
     }
 
@@ -666,7 +590,16 @@ export async function tryActivateSubscriptionRequest(
         organisationActivated,
         cashAccountingPosted: paymentMethod === 'cash' && cashAmount > 0,
       },
-    }).catch((err) => log.error({ err, requestId }, 'Audit failed on subscription activation'));
+    }).catch((err) => {
+      // Best-effort audit: approval stays committed (existing policy), but the
+      // miss is observable under the stable CZ-023B event (CZ-023B).
+      reportAuditPersistenceFailure(err, {
+        source: 'subscription_activation_audit',
+        action: 'SUBSCRIPTION.REQUEST.APPROVED',
+        entityType: 'organisation_upgrade_request',
+        entityId: requestId,
+      });
+    });
 
     return {
       ...baseResult(req),

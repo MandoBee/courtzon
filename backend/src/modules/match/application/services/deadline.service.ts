@@ -5,22 +5,13 @@ import { invitationService } from './invitation.service.js';
 import { joinRequestService } from './join-request.service.js';
 import { matchEventPublisher } from '../events/match-event-publisher.js';
 import { createModuleLogger } from '../../../../shared/utils/logger.js';
-import type mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
+import { deadlineRepository } from '../../infrastructure/repositories/deadline.repository.js';
 
 const log = createModuleLogger('deadline-service');
 
 export class DeadlineService {
   async closeExpiredMatches(): Promise<number> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT m.id FROM matches m
-       JOIN public_match_details pmd ON pmd.match_id = m.id
-       WHERE m.status IN ('open', 'full')
-         AND pmd.deadline IS NOT NULL
-         AND pmd.deadline < NOW()`
-    );
+    const rows = await deadlineRepository.findExpiredOpenMatchIds();
 
     let closed = 0;
     for (const row of rows as any[]) {
@@ -45,10 +36,7 @@ export class DeadlineService {
       // Group 6 — ALS transaction context: invitation/join-request events emitted
       // inside this manual transaction are delivered only after commit.
       await runProvidedTransaction(conn, async () => {
-        await conn.execute(
-          "UPDATE matches SET status = 'closed', updated_at = NOW() WHERE id = ?",
-          [matchId]
-        );
+        await deadlineRepository.closeMatch(matchId, conn);
 
         await invitationService.expireByMatchId(matchId, conn);
         await joinRequestService.autoRejectPendingByMatchId(matchId, conn);
@@ -64,19 +52,10 @@ export class DeadlineService {
   }
 
   async voidEmptyMatches(): Promise<number> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT m.id FROM matches m
-       WHERE m.status = 'closed'
-         AND (SELECT COUNT(*) FROM match_participants WHERE match_id = m.id) <= 1
-         AND m.updated_at < DATE_SUB(NOW(), INTERVAL 7 DAY)`
-    );
+    const rows = await deadlineRepository.findVoidCandidateIds();
 
     for (const row of rows as any[]) {
-      await pool.execute(
-        "UPDATE matches SET status = 'void' WHERE id = ?",
-        [row.id]
-      );
+      await deadlineRepository.voidMatch(row.id);
     }
     return rows.length;
   }

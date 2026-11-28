@@ -96,6 +96,7 @@ class AcademySessionService {
   /** G5 — explicit admin start: scheduled → in_progress (conditional, atomic). */
   async start(id: number, actorId: number): Promise<any> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const session = await sessionRepository.getByIdForUpdate(id, conn);
@@ -107,6 +108,7 @@ class AcademySessionService {
 
       const startUtc = parseSessionStartUtc(session);
       await conn.commit();
+      committed = true;
 
       recordAudit({
         actorId,
@@ -124,7 +126,9 @@ class AcademySessionService {
 
       return sessionRepository.getById(id);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -134,6 +138,7 @@ class AcademySessionService {
   /** G5 — complete: in_progress → completed (conditional, atomic). */
   async complete(id: number, actorId: number): Promise<any> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const session = await sessionRepository.getByIdForUpdate(id, conn);
@@ -144,6 +149,7 @@ class AcademySessionService {
       if (!ok) throw new ConflictError('Session is no longer in progress', ErrorCodes.ACADEMY_SESSION_ALREADY_TRANSITIONED);
 
       await conn.commit();
+      committed = true;
 
       recordAudit({
         actorId,
@@ -158,7 +164,9 @@ class AcademySessionService {
 
       return sessionRepository.getById(id);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -168,6 +176,7 @@ class AcademySessionService {
   /** G5 — cancel: scheduled|in_progress → cancelled (conditional, atomic). */
   async cancel(id: number, actorId: number, reason?: string | null): Promise<any> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const session = await sessionRepository.getByIdForUpdate(id, conn);
@@ -178,6 +187,7 @@ class AcademySessionService {
       if (!ok) throw new ConflictError('Session cannot be cancelled in its current state', ErrorCodes.ACADEMY_SESSION_ALREADY_TRANSITIONED);
 
       await conn.commit();
+      committed = true;
 
       recordAudit({
         actorId,
@@ -197,7 +207,9 @@ class AcademySessionService {
 
       return sessionRepository.getById(id);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();

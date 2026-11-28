@@ -1,7 +1,14 @@
-import { getPool } from '../../../database/mysql.js';
+import type mysql from 'mysql2/promise';
 import { NotFoundError, ConflictError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import {
+  createTransactionContext,
+  discardTransactionHooks,
+  flushTransactionHooks,
+  runWithTransactionContext,
+  type TransactionContextHandle,
+} from '../../../database/database.transaction.js';
 import { financialEntitlementService } from '../../financial/application/financial-entitlement.service.js';
 import { unifiedSettlementRepository } from '../infrastructure/repositories/unified-settlement.repository.js';
 import { computeSettlementFinancials, type SettlementDirectionType } from './unified-settlement-calc.js';
@@ -14,6 +21,16 @@ export interface SettlementDetail {
   settlement: any;
   entitlements: any[];
   financials: ReturnType<typeof computeSettlementFinancials>;
+}
+
+/**
+ * Caller-owned transaction support. When `connection` is supplied, this service
+ * participates in the caller's transaction and NEVER begins, commits, rolls
+ * back or releases it. Used by booking settlement so settlement cannot commit
+ * independently of the booking it belongs to.
+ */
+export interface SettlementWriteOptions {
+  connection?: mysql.PoolConnection;
 }
 
 export const unifiedSettlementService = {
@@ -67,99 +84,123 @@ export const unifiedSettlementService = {
     requestedBy: number;
     requestedByRole: string;
     notes?: string;
-  }): Promise<SettlementDetail> {
-    const pool = getPool();
-    const conn = await pool.getConnection();
+  }, options?: SettlementWriteOptions): Promise<SettlementDetail> {
+    const outerConn = options?.connection;
+    const ownsTransaction = !outerConn;
+    const conn = outerConn ?? await unifiedSettlementRepository.acquireConnection();
+    const context: TransactionContextHandle | null = ownsTransaction
+      ? createTransactionContext(conn)
+      : null;
+    let txFinalized = false;
+
     try {
-      await conn.beginTransaction();
+      if (ownsTransaction) await conn.beginTransaction();
 
-      const eligible = await financialEntitlementService.getAvailableForOrganisation(data.orgId);
+      // A shared connection borrows the caller's ALS context (and its commit);
+      // a standalone call owns an explicit context so outbox writes are atomic.
+      const runWork = <T>(work: () => Promise<T>): Promise<T> =>
+        context ? runWithTransactionContext(context, work) : work();
 
-      let selectedIds: number[];
-      if (data.selectedEntitlementIds && data.selectedEntitlementIds.length > 0) {
-        // Explicit selection: verify each belongs to org + is AVAILABLE.
-        const idSet = new Set(data.selectedEntitlementIds.map(Number));
-        const selected = eligible.filter((e) => idSet.has(e.id));
-        if (selected.length !== idSet.size) {
-          throw new ConflictError('One or more selected entitlements are not eligible for settlement');
+      const settlementId = await runWork(async () => {
+        const eligible = await financialEntitlementService.getAvailableForOrganisation(data.orgId, conn);
+
+        let selectedIds: number[];
+        if (data.selectedEntitlementIds && data.selectedEntitlementIds.length > 0) {
+          // Explicit selection: verify each belongs to org + is AVAILABLE.
+          const idSet = new Set(data.selectedEntitlementIds.map(Number));
+          const selected = eligible.filter((e) => idSet.has(e.id));
+          if (selected.length !== idSet.size) {
+            throw new ConflictError('One or more selected entitlements are not eligible for settlement');
+          }
+          selectedIds = selected.map((e) => e.id);
+        } else {
+          // Default: all eligible, minus exclusions.
+          const excludedSet = new Set((data.excludeEntitlementIds || []).map(Number));
+          selectedIds = eligible.filter((e) => !excludedSet.has(e.id)).map((e) => e.id);
         }
-        selectedIds = selected.map((e) => e.id);
-      } else {
-        // Default: all eligible, minus exclusions.
-        const excludedSet = new Set((data.excludeEntitlementIds || []).map(Number));
-        selectedIds = eligible.filter((e) => !excludedSet.has(e.id)).map((e) => e.id);
-      }
 
-      if (selectedIds.length === 0) {
-        throw new ConflictError('No eligible AVAILABLE entitlements selected for settlement');
-      }
+        if (selectedIds.length === 0) {
+          throw new ConflictError('No eligible AVAILABLE entitlements selected for settlement');
+        }
 
-      const selectedEnts = eligible.filter((e) => selectedIds.includes(e.id));
-      const financials = computeSettlementFinancials(selectedEnts.map((e) => ({
-        id: e.id,
-        organisationId: e.organisation_id,
-        entitlementType: e.entitlement_type,
-        amount: Number(e.amount),
-        collector: e.collector,
-      })));
+        const selectedEnts = eligible.filter((e) => selectedIds.includes(e.id));
+        const financials = computeSettlementFinancials(selectedEnts.map((e) => ({
+          id: e.id,
+          organisationId: e.organisation_id,
+          entitlementType: e.entitlement_type,
+          amount: Number(e.amount),
+          collector: e.collector,
+        })));
 
-      const batchCode = data.batchCode || generateBatchCode(new Date());
+        const batchCode = data.batchCode || generateBatchCode(new Date());
 
-      const settlementId = await unifiedSettlementRepository.create({
-        organisationId: data.orgId,
-        branchId: null,
-        requestedBy: data.requestedBy,
-        requestedByRole: data.requestedByRole,
-        batchCode,
-        settlementType: 'unified',
-        organizationPosition: financials.orgOwedToCourtZon,
-        courtzonPosition: financials.courtzonOwedToOrg,
-        net: financials.net,
-        direction: financials.direction,
-        finalAmount: financials.finalAmount,
-        commissionAmount: financials.totalCommission,
-        grossAmount: round2(financials.totalOrgEarnings + financials.totalCommission),
-        courtzonFee: financials.totalCommission,
-        organizationNet: financials.totalOrgEarnings,
-        onlineNetTotal: financials.courtzonOwedToOrg,
-        codFeeTotal: financials.orgOwedToCourtZon,
-        notes: data.notes,
-      }, conn);
+        const newId = await unifiedSettlementRepository.create({
+          organisationId: data.orgId,
+          branchId: null,
+          requestedBy: data.requestedBy,
+          requestedByRole: data.requestedByRole,
+          batchCode,
+          settlementType: 'unified',
+          organizationPosition: financials.orgOwedToCourtZon,
+          courtzonPosition: financials.courtzonOwedToOrg,
+          net: financials.net,
+          direction: financials.direction,
+          finalAmount: financials.finalAmount,
+          commissionAmount: financials.totalCommission,
+          grossAmount: round2(financials.totalOrgEarnings + financials.totalCommission),
+          courtzonFee: financials.totalCommission,
+          organizationNet: financials.totalOrgEarnings,
+          onlineNetTotal: financials.courtzonOwedToOrg,
+          codFeeTotal: financials.orgOwedToCourtZon,
+          notes: data.notes,
+        }, conn);
 
-      // Reserve selected entitlements (ON_HOLD + settlement_id) and link them.
-      await financialEntitlementService.reserveForSettlement(selectedIds, settlementId, conn);
-      await unifiedSettlementRepository.linkEntitlements(settlementId, selectedIds, conn);
+        // Reserve selected entitlements (ON_HOLD + settlement_id) and link them.
+        await financialEntitlementService.reserveForSettlement(selectedIds, newId, conn);
+        await unifiedSettlementRepository.linkEntitlements(newId, selectedIds, conn);
 
-      await conn.commit();
-      conn.release();
+        // Durable outbox row joins the same transaction; delivery hooks run only
+        // after the owning transaction commits (or are discarded on rollback).
+        await eventBusV2.emit('settlement:created', {
+          settlementId: newId,
+          organisationId: data.orgId,
+          requestedBy: data.requestedBy,
+          batchCode,
+          entitlementCount: selectedIds.length,
+          courtzonOwedToOrg: financials.courtzonOwedToOrg,
+          orgOwedToCourtZon: financials.orgOwedToCourtZon,
+          net: financials.net,
+          direction: financials.direction,
+          finalAmount: financials.finalAmount,
+        });
 
-      eventBusV2.emit('settlement:created', {
-        settlementId,
-        organisationId: data.orgId,
-        requestedBy: data.requestedBy,
-        batchCode,
-        entitlementCount: selectedIds.length,
-        courtzonOwedToOrg: financials.courtzonOwedToOrg,
-        orgOwedToCourtZon: financials.orgOwedToCourtZon,
-        net: financials.net,
-        direction: financials.direction,
-        finalAmount: financials.finalAmount,
+        log.info({ settlementId: newId, orgId: data.orgId, selected: selectedIds.length, batchCode }, 'Unified settlement created');
+        return newId;
       });
 
-      log.info({ settlementId, orgId: data.orgId, selected: selectedIds.length, batchCode }, 'Unified settlement created');
-      return this.get(settlementId);
+      if (ownsTransaction) {
+        await conn.commit();
+        txFinalized = true;
+        await flushTransactionHooks(context!, 'unifiedSettlement.create');
+      }
+      return await this.get(settlementId, conn);
     } catch (err) {
-      await conn.rollback();
-      conn.release();
+      // Post-commit detail reads must never roll back a completed transaction.
+      if (ownsTransaction && !txFinalized) {
+        if (context) discardTransactionHooks(context);
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
+    } finally {
+      if (ownsTransaction) conn.release();
     }
   },
 
-  async get(settlementId: number): Promise<SettlementDetail> {
-    const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId);
+  async get(settlementId: number, conn?: mysql.PoolConnection): Promise<SettlementDetail> {
+    const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId, conn);
     if (!settlement) throw new NotFoundError('Settlement not found');
-    const entitlementIds = await unifiedSettlementRepository.findEntitlementIds(settlementId);
-    const ents = await fetchEntitlementsByIds(entitlementIds);
+    const entitlementIds = await unifiedSettlementRepository.findEntitlementIds(settlementId, conn);
+    const ents = await unifiedSettlementRepository.findEntitlementsByIds(entitlementIds, conn);
     const financials = computeSettlementFinancials(ents.map((e) => ({
       id: e.id,
       organisationId: e.organisation_id,
@@ -181,19 +222,32 @@ export const unifiedSettlementService = {
     paymentReference?: string;
     paidAmount?: number;
     paidBy: number;
-  }): Promise<SettlementDetail> {
-    const pool = getPool();
-    const conn = await pool.getConnection();
+  }, options?: SettlementWriteOptions): Promise<SettlementDetail> {
+    const outerConn = options?.connection;
+    const ownsTransaction = !outerConn;
+    const conn = outerConn ?? await unifiedSettlementRepository.acquireConnection();
+    const context: TransactionContextHandle | null = ownsTransaction
+      ? createTransactionContext(conn)
+      : null;
+    let txFinalized = false;
     try {
-      await conn.beginTransaction();
+      if (ownsTransaction) await conn.beginTransaction();
 
-      const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId);
+      const runWork = <T>(work: () => Promise<T>): Promise<T> =>
+        context ? runWithTransactionContext(context, work) : work();
+
+      return await runWork(async () => {
+      const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId, conn);
       if (!settlement) throw new NotFoundError('Settlement not found');
       if (settlement.settlement_status === 'completed' || settlement.settlement_status === 'paid') {
-        // Idempotent: already finalized.
-        await conn.rollback();
-        conn.release();
-        return this.get(settlementId);
+        // Idempotent: already finalized, no state change. A standalone call
+        // ends its own transaction; a shared call leaves the owner's open.
+        if (ownsTransaction) {
+          await conn.rollback();
+          txFinalized = true;
+          if (context) discardTransactionHooks(context);
+        }
+        return this.get(settlementId, conn);
       }
       if (!['requested', 'pending_approval', 'approved'].includes(settlement.settlement_status)) {
         throw new ConflictError(`Cannot record payment for settlement in status ${settlement.settlement_status}`);
@@ -237,10 +291,9 @@ export const unifiedSettlementService = {
         completed_at: new Date(),
       }, conn);
 
-      await conn.commit();
-      conn.release();
-
-      eventBusV2.emit('settlement:paid', {
+      // Durable outbox row joins the transaction; delivery waits for the
+      // owner's COMMIT, so listeners never observe an uncommitted payment.
+      await eventBusV2.emit('settlement:paid', {
         settlementId,
         organisationId: settlement.organisation_id,
         paidBy: data.paidBy,
@@ -258,12 +311,23 @@ export const unifiedSettlementService = {
         codFee: settlement.cod_fee_total != null ? Number(settlement.cod_fee_total) : 0,
       });
 
+      if (ownsTransaction) {
+        await conn.commit();
+        txFinalized = true;
+        await flushTransactionHooks(context!, 'unifiedSettlement.recordPayment');
+      }
+
       log.info({ settlementId, paidAmount, direction }, 'Unified settlement finalized as paid');
-      return this.get(settlementId);
+      return this.get(settlementId, conn);
+      });
     } catch (err) {
-      await conn.rollback();
-      conn.release();
+      if (ownsTransaction && !txFinalized) {
+        if (context) discardTransactionHooks(context);
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
+    } finally {
+      if (ownsTransaction) conn.release();
     }
   },
 
@@ -271,13 +335,22 @@ export const unifiedSettlementService = {
    * Cancel a settlement before payment, releasing the reserved entitlements back
    * to AVAILABLE. Only allowed before final payment.
    */
-  async cancel(settlementId: number, cancelledBy: number, reason?: string): Promise<SettlementDetail> {
-    const pool = getPool();
-    const conn = await pool.getConnection();
+  async cancel(settlementId: number, cancelledBy: number, reason?: string, options?: SettlementWriteOptions): Promise<SettlementDetail> {
+    const outerConn = options?.connection;
+    const ownsTransaction = !outerConn;
+    const conn = outerConn ?? await unifiedSettlementRepository.acquireConnection();
+    const context: TransactionContextHandle | null = ownsTransaction
+      ? createTransactionContext(conn)
+      : null;
+    let txFinalized = false;
     try {
-      await conn.beginTransaction();
+      if (ownsTransaction) await conn.beginTransaction();
 
-      const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId);
+      const runWork = <T>(work: () => Promise<T>): Promise<T> =>
+        context ? runWithTransactionContext(context, work) : work();
+
+      return await runWork(async () => {
+      const settlement = await unifiedSettlementRepository.findBySettlementId(settlementId, conn);
       if (!settlement) throw new NotFoundError('Settlement not found');
       if (['completed', 'paid', 'cancelled'].includes(settlement.settlement_status)) {
         throw new ConflictError(`Cannot cancel settlement in status ${settlement.settlement_status}`);
@@ -301,22 +374,31 @@ export const unifiedSettlementService = {
         rejected_reason: reason ?? null,
       }, conn);
 
-      await conn.commit();
-      conn.release();
-
-      eventBusV2.emit('settlement:cancelled', {
+      // Durable outbox row joins the transaction; delivery waits for commit.
+      await eventBusV2.emit('settlement:cancelled', {
         settlementId,
         organisationId: settlement.organisation_id,
         cancelledBy,
         reason: reason ?? null,
       });
 
+      if (ownsTransaction) {
+        await conn.commit();
+        txFinalized = true;
+        await flushTransactionHooks(context!, 'unifiedSettlement.cancel');
+      }
+
       log.info({ settlementId, cancelledBy }, 'Unified settlement cancelled');
-      return this.get(settlementId);
+      return this.get(settlementId, conn);
+      });
     } catch (err) {
-      await conn.rollback();
-      conn.release();
+      if (ownsTransaction && !txFinalized) {
+        if (context) discardTransactionHooks(context);
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
+    } finally {
+      if (ownsTransaction) conn.release();
     }
   },
 
@@ -344,17 +426,10 @@ export const unifiedSettlementService = {
     if (!settlements.length) return [];
 
     // Batch-fetch the settlement → entitlement links + entitlement rows.
-    const pool = getPool();
     const ids = settlements.map((s: any) => s.id);
-    const linkPlaceholders = ids.map(() => '?').join(',');
-    const [linkRows] = await pool.execute<any[]>(
-      `SELECT se.settlement_id, se.entitlement_id
-       FROM settlement_entitlements se
-       WHERE se.settlement_id IN (${linkPlaceholders})`,
-      ids,
-    );
+    const linkRows = await unifiedSettlementRepository.findSettlementEntitlementLinks(ids);
     const entitlementIds = linkRows.map((r: any) => r.entitlement_id);
-    const entitlements = entitlementIds.length ? await fetchEntitlementsByIds(entitlementIds) : [];
+    const entitlements = await unifiedSettlementRepository.findEntitlementsByIds(entitlementIds);
     const entById = new Map<number, any>(entitlements.map((e: any) => [e.id, e]));
     const linksBySettlement = new Map<number, number[]>();
     for (const link of linkRows) {
@@ -386,21 +461,4 @@ function generateBatchCode(date: Date): string {
   const day = String(date.getUTCDate()).padStart(2, '0');
   const seq = Math.floor(Math.random() * 999) + 1;
   return `SET-${y}-${m}-${day}-${String(seq).padStart(3, '0')}`;
-}
-
-async function fetchEntitlementsByIds(ids: number[]) {
-  if (!ids.length) return [];
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const placeholders = ids.map(() => '?').join(',');
-  const [rows] = await pool.execute<any[]>(
-    `SELECT * FROM financial_entitlements WHERE id IN (${placeholders}) ORDER BY id`,
-    ids,
-  );
-  return rows.map((row: any) => ({
-    ...row,
-    amount: Number(row.amount),
-    collector: row.collector ?? null,
-    metadata: row.metadata ? (typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata) : null,
-  }));
 }

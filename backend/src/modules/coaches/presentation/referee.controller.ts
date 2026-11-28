@@ -1,14 +1,11 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import type mysql from 'mysql2/promise';
-import { getPool } from '../../../database/mysql.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { refereeRepository } from '../infrastructure/repositories/referee.repository.js';
+import { coachPresentationRepository } from '../infrastructure/repositories/coach-presentation.repository.js';
 import { isProfessionalProfileKey } from '../../profiles/infrastructure/repositories/professional-profile.repository.js';
 import type { ProfessionalProfileInput } from '../../profiles/infrastructure/repositories/professional-profile.repository.js';
-
-type RowData = mysql.RowDataPacket[];
 
 function getUserId(request: FastifyRequest): number { return (request as any).userId; }
 function getUserAgent(request: FastifyRequest): string | undefined {
@@ -182,79 +179,24 @@ export async function getRefereeStatisticsHandler(request: FastifyRequest, reply
 
 export async function getCoachRevenueHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT cp.id FROM coach_profiles cp WHERE cp.user_id = ? AND cp.deleted_at IS NULL`,
-    [userId],
-  );
-  if (!rows.length) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
-  const coachId = rows[0].id;
-  const [sessions] = await pool.query<RowData>(
-    `SELECT cs.*, u.full_name AS player_name
-     FROM coach_sessions cs
-     LEFT JOIN users u ON u.id = cs.player_id
-     WHERE cs.coach_id = ?
-     ORDER BY cs.start_time DESC`,
-    [coachId],
-  );
+  const sessions = await coachPresentationRepository.getSessions(userId);
+  if (!sessions) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
   return reply.send({ data: sessions });
 }
 
 export async function getCoachRevenueSummaryHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    'SELECT id FROM coach_profiles WHERE user_id = ? AND deleted_at IS NULL',
-    [userId],
-  );
-  if (!rows.length) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
-  const coachId = rows[0].id;
-  const [[totals]] = await pool.query<RowData>(
-    `SELECT
-       COUNT(*) AS total_sessions,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN cs.price ELSE 0 END), 0) AS total_revenue,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN cs.coach_earnings ELSE 0 END), 0) AS total_coach_earnings,
-       COALESCE(SUM(CASE WHEN cs.status IN ('scheduled','confirmed','in_progress') THEN cs.price ELSE 0 END), 0) AS pending_revenue,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN 1 ELSE 0 END), 0) AS paid_count
-     FROM coach_sessions cs
-     WHERE cs.coach_id = ?`,
-    [coachId],
-  );
-  const [byMonth] = await pool.query<RowData>(
-    `SELECT
-       DATE_FORMAT(cs.start_time, '%Y-%m') AS month,
-       COUNT(*) AS session_count,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN cs.coach_earnings ELSE 0 END), 0) AS earnings
-     FROM coach_sessions cs
-     WHERE cs.coach_id = ?
-     GROUP BY DATE_FORMAT(cs.start_time, '%Y-%m')
-     ORDER BY month DESC`,
-    [coachId],
-  );
-  return reply.send({ summary: totals, byMonth });
+  const summary = await coachPresentationRepository.getRevenueSummary(userId);
+  if (!summary) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
+  return reply.send({ summary: summary.totals, byMonth: summary.byMonth });
 }
 
 // ── Coach Attendance ──
 
 export async function getCoachAttendanceHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    'SELECT id FROM coach_profiles WHERE user_id = ? AND deleted_at IS NULL',
-    [userId],
-  );
-  if (!rows.length) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
-  const coachId = rows[0].id;
-  const [[stats]] = await pool.query<RowData>(
-    `SELECT
-       COUNT(*) AS total,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
-       COALESCE(SUM(CASE WHEN cs.status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled,
-       COALESCE(SUM(CASE WHEN cs.status = 'no_show' THEN 1 ELSE 0 END), 0) AS no_show
-     FROM coach_sessions cs
-     WHERE cs.coach_id = ?`,
-    [coachId],
-  );
+  const stats = await coachPresentationRepository.getAttendance(userId);
+  if (!stats) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
   return reply.send(stats);
 }
 
@@ -262,27 +204,10 @@ export async function getCoachAttendanceHandler(request: FastifyRequest, reply: 
 
 export async function getCoachStatisticsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT cp.id, pp.rating_avg
-     FROM coach_profiles cp
-     LEFT JOIN professional_profiles pp ON pp.user_id = cp.user_id
-     WHERE cp.user_id = ? AND cp.deleted_at IS NULL`,
-    [userId],
-  );
-  if (!rows.length) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
-  const coachId = rows[0].id;
-  const ratingAvg = Number(rows[0].rating_avg || 0);
-  const [[stats]] = await pool.query<RowData>(
-    `SELECT
-       COUNT(*) AS total_sessions,
-       COALESCE(COUNT(DISTINCT cs.player_id), 0) AS total_players,
-       COALESCE(SUM(TIMESTAMPDIFF(HOUR, cs.start_time, cs.end_time)), 0) AS total_hours,
-       COALESCE(SUM(CASE WHEN cs.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_sessions
-     FROM coach_sessions cs
-     WHERE cs.coach_id = ?`,
-    [coachId],
-  );
+  const data = await coachPresentationRepository.getStatistics(userId);
+  if (!data) throw new NotFoundError(ErrorCodes.COACH_NOT_FOUND);
+  const ratingAvg = Number(data.profile[0].rating_avg || 0);
+  const stats = data.stats!;
   const totalSessions = Number(stats.total_sessions);
   const completionRate = totalSessions > 0 ? Math.round((Number(stats.completed_sessions) / totalSessions) * 100) : 0;
   return reply.send({

@@ -1,6 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { getPool } from '../../../database/mysql.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
@@ -10,9 +9,7 @@ import {
   listPushTokens,
   findPushToken,
 } from '../../notifications/application/device.service.js';
-import mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
+import { mobilePresentationRepository } from '../infrastructure/repositories/mobile-presentation.repository.js';
 
 const RegisterPushTokenSchema = z.object({
   token: z.string().trim().min(1).max(500),
@@ -113,44 +110,22 @@ export async function listPushTokensHandler(request: FastifyRequest, reply: Fast
 }
 
 export async function getLatestVersionHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const platform = query.platform || null;
-
-  let sql = `SELECT id, version, build_number, platform, min_version, is_forced, release_notes, download_url, created_at
-             FROM app_versions WHERE is_active = 1`;
-  const params: any[] = [];
-  if (platform) {
-    sql += ` AND platform = ?`;
-    params.push(platform);
-  }
-  sql += ` ORDER BY created_at DESC LIMIT 1`;
-
-  const [rows] = await pool.execute<RowData>(sql, params);
+  const rows = await mobilePresentationRepository.getLatestAppVersion(platform);
   return reply.send({ data: rows.length ? rows[0] : null });
 }
 
 export async function listAppVersionsHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM app_versions ORDER BY created_at DESC`
-  );
+  const rows = await mobilePresentationRepository.listAppVersions();
   return reply.send({ data: rows });
 }
 
 export async function createAppVersionHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = (request as any).userId;
   const body = request.body as any;
 
-  const [result] = await pool.execute<RowData>(
-    `INSERT INTO app_versions (version, build_number, platform, min_version, is_forced, is_active, release_notes, download_url)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [body.version, body.buildNumber || null, body.platform || null, body.minVersion || null,
-     body.isForced ? 1 : 0, body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1,
-     body.releaseNotes || null, body.downloadUrl || null]
-  );
-  const insertId = (result as any).insertId;
+  const insertId = await mobilePresentationRepository.createAppVersion(body);
 
   recordAudit({
     actorId: userId,
@@ -166,24 +141,14 @@ export async function createAppVersionHandler(request: FastifyRequest, reply: Fa
 }
 
 export async function updateAppVersionHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const userId = (request as any).userId;
   const body = request.body as any;
 
-  const [existing] = await pool.execute<RowData>(`SELECT * FROM app_versions WHERE id = ?`, [Number(id)]);
+  const existing = await mobilePresentationRepository.findAppVersion(Number(id));
   if (!existing.length) throw new NotFoundError('App version', ErrorCodes.APP_VERSION_NOT_FOUND);
 
-  await pool.execute<RowData>(
-    `UPDATE app_versions SET version = COALESCE(?, version), build_number = COALESCE(?, build_number),
-       platform = COALESCE(?, platform), min_version = COALESCE(?, min_version),
-       is_forced = COALESCE(?, is_forced), is_active = COALESCE(?, is_active),
-       release_notes = COALESCE(?, release_notes), download_url = COALESCE(?, download_url)
-     WHERE id = ?`,
-    [body.version ?? null, body.buildNumber ?? null, body.platform ?? null,
-     body.minVersion ?? null, body.isForced ?? null, body.isActive ?? null,
-     body.releaseNotes ?? null, body.downloadUrl ?? null, Number(id)]
-  );
+  await mobilePresentationRepository.updateAppVersion(Number(id), body);
 
   recordAudit({
     actorId: userId,
@@ -200,18 +165,9 @@ export async function updateAppVersionHandler(request: FastifyRequest, reply: Fa
 }
 
 export async function getAppConfigHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const platform = query.platform || null;
-
-  let sql = `SELECT config_key, config_value FROM app_config WHERE is_active = 1`;
-  const params: any[] = [];
-  if (platform) {
-    sql += ` AND (platform = ? OR platform IS NULL)`;
-    params.push(platform);
-  }
-
-  const [rows] = await pool.execute<RowData>(sql, params);
+  const rows = await mobilePresentationRepository.getAppConfig(platform);
   const config: Record<string, string> = {};
   for (const row of rows) {
     config[row.config_key as string] = row.config_value as string;
@@ -220,30 +176,19 @@ export async function getAppConfigHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function listAppConfigHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM app_config ORDER BY config_key ASC`
-  );
+  const rows = await mobilePresentationRepository.listAppConfig();
   return reply.send({ data: rows });
 }
 
 export async function updateAppConfigHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const userId = (request as any).userId;
   const body = request.body as any;
 
-  const [existing] = await pool.execute<RowData>(`SELECT * FROM app_config WHERE id = ?`, [Number(id)]);
+  const existing = await mobilePresentationRepository.findAppConfig(Number(id));
   if (!existing.length) throw new NotFoundError('App config', ErrorCodes.APP_VERSION_NOT_FOUND);
 
-  await pool.execute<RowData>(
-    `UPDATE app_config SET config_key = COALESCE(?, config_key), config_value = COALESCE(?, config_value),
-       description = COALESCE(?, description), platform = COALESCE(?, platform),
-       is_active = COALESCE(?, is_active)
-     WHERE id = ?`,
-    [body.configKey ?? null, body.configValue ?? null, body.description ?? null,
-     body.platform ?? null, body.isActive ?? null, Number(id)]
-  );
+  await mobilePresentationRepository.updateAppConfig(Number(id), body);
 
   recordAudit({
     actorId: userId,
@@ -260,17 +205,10 @@ export async function updateAppConfigHandler(request: FastifyRequest, reply: Fas
 }
 
 export async function createAppConfigHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = (request as any).userId;
   const body = request.body as any;
 
-  const [result] = await pool.execute<RowData>(
-    `INSERT INTO app_config (config_key, config_value, description, platform, is_active)
-     VALUES (?, ?, ?, ?, ?)`,
-    [body.configKey, body.configValue || '', body.description || null,
-     body.platform || null, body.isActive !== undefined ? (body.isActive ? 1 : 0) : 1]
-  );
-  const insertId = (result as any).insertId;
+  const insertId = await mobilePresentationRepository.createAppConfig(body);
 
   recordAudit({
     actorId: userId,
@@ -286,39 +224,17 @@ export async function createAppConfigHandler(request: FastifyRequest, reply: Fas
 }
 
 export async function getPushLogHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
   const offset = (page - 1) * limit;
 
-  const conditions: string[] = [];
-  const params: any[] = [];
-
-  if (query.status) { conditions.push('pl.status = ?'); params.push(query.status); }
-  if (query.platform) { conditions.push('pt.platform = ?'); params.push(query.platform); }
-  if (query.from) { conditions.push('pl.created_at >= ?'); params.push(query.from); }
-  if (query.to) { conditions.push('pl.created_at <= ?'); params.push(query.to); }
-
-  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-
-  const [countRows] = await pool.execute<RowData>(
-    `SELECT COUNT(*) AS total FROM push_log pl
-     LEFT JOIN push_tokens pt ON pt.id = pl.push_token_id
-     ${where}`,
-    params
-  );
-  const total = countRows[0].total;
-
-  const [rows] = await pool.query<RowData>(
-    `SELECT pl.*, pt.platform, pt.device_name, pt.token
-     FROM push_log pl
-     LEFT JOIN push_tokens pt ON pt.id = pl.push_token_id
-     ${where}
-     ORDER BY pl.created_at DESC
-     LIMIT ? OFFSET ?`,
-    [...params, limit, offset]
-  );
+  const { rows, total } = await mobilePresentationRepository.getPushLog({
+    status: query.status,
+    platform: query.platform,
+    from: query.from,
+    to: query.to,
+  }, limit, offset);
 
   return reply.send({
     data: rows,
@@ -327,38 +243,18 @@ export async function getPushLogHandler(request: FastifyRequest, reply: FastifyR
 }
 
 export async function getMobileDashboardHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-
-  const [totalTokens] = await pool.execute<RowData>(
-    `SELECT COUNT(*) AS total FROM push_tokens WHERE is_active = 1`
-  );
-
-  const [platformBreakdown] = await pool.execute<RowData>(
-    `SELECT platform, COUNT(*) AS count FROM push_tokens WHERE is_active = 1 GROUP BY platform`
-  );
-
-  const [pushStats] = await pool.execute<RowData>(
-    `SELECT
-       SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
-       SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
-       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-     FROM push_log WHERE DATE(created_at) = CURDATE()`
-  );
-
-  const [versionCount] = await pool.execute<RowData>(
-    `SELECT COUNT(*) AS total FROM app_versions`
-  );
+  const data = await mobilePresentationRepository.getDashboard();
 
   return reply.send({
     data: {
-      totalPushTokens: totalTokens[0].total,
-      platformBreakdown,
+      totalPushTokens: data.totalTokens[0].total,
+      platformBreakdown: data.platformBreakdown,
       pushToday: {
-        sent: pushStats[0].sent || 0,
-        delivered: pushStats[0].delivered || 0,
-        failed: pushStats[0].failed || 0,
+        sent: data.pushStats[0].sent || 0,
+        delivered: data.pushStats[0].delivered || 0,
+        failed: data.pushStats[0].failed || 0,
       },
-      totalAppVersions: versionCount[0].total,
+      totalAppVersions: data.versionCount[0].total,
     },
   });
 }

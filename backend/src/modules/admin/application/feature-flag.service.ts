@@ -1,45 +1,26 @@
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
-import { buildPagination, paginationClause } from '../../../shared/utils/pagination.js';
+import { buildPagination } from '../../../shared/utils/pagination.js';
 import { recordAudit } from '../../audit-log/index.js';
+import { featureFlagRepository } from '../infrastructure/repositories/feature-flag.repository.js';
+import type { FeatureFlagRow, FlagAssignment } from '../infrastructure/repositories/feature-flag.repository.js';
 
-type RowData = mysql.RowDataPacket[];
 const log = createModuleLogger('feature-flags');
-
-interface FeatureFlagRow {
-  id: number;
-  flag_key: string;
-  label: string;
-  description: string | null;
-  module: string;
-  is_enabled: number;
-  is_system: number;
-  created_at: string;
-  updated_at: string;
-}
 
 export class FeatureFlagService {
   async list(filters: {
     page?: number;
     limit?: number;
   }): Promise<{ data: FeatureFlagRow[]; pagination: { page: number; limit: number; total: number } }> {
-    const pool = getPool();
     const pag = buildPagination(filters.page, filters.limit);
 
-    const [countRows] = await pool.execute<RowData>('SELECT COUNT(*) as total FROM feature_flags');
-    const total = countRows[0]?.total || 0;
+    const total = await featureFlagRepository.count();
+    const rows = await featureFlagRepository.list(pag);
 
-    const [rows] = await pool.execute<RowData>(
-      `SELECT * FROM feature_flags ORDER BY module, flag_key${paginationClause(pag)}`,
-    );
-
-    return { data: rows as FeatureFlagRow[], pagination: { page: pag.page, limit: pag.limit, total } };
+    return { data: rows, pagination: { page: pag.page, limit: pag.limit, total } };
   }
 
   async toggle(id: number, enabled: boolean, userId: number): Promise<FeatureFlagRow> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [id]);
+    const rows = await featureFlagRepository.findById(id);
     if (!rows.length) {
       throw Object.assign(new Error('Feature flag not found'), { statusCode: 404 });
     }
@@ -47,7 +28,7 @@ export class FeatureFlagService {
     const flag = rows[0] as FeatureFlagRow;
     const beforeEnabled = !!flag.is_enabled;
 
-    await pool.execute('UPDATE feature_flags SET is_enabled = ? WHERE id = ?', [enabled ? 1 : 0, id]);
+    await featureFlagRepository.setEnabled(id, enabled);
 
     recordAudit({
       actorId: userId,
@@ -58,7 +39,7 @@ export class FeatureFlagService {
       afterState: { is_enabled: enabled },
     });
 
-    const [updatedRows] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [id]);
+    const updatedRows = await featureFlagRepository.findById(id);
     return updatedRows[0] as FeatureFlagRow;
   }
 
@@ -66,28 +47,23 @@ export class FeatureFlagService {
     data: { flagKey: string; label: string; description?: string; module?: string; isEnabled?: boolean },
     userId: number,
   ): Promise<FeatureFlagRow> {
-    const pool = getPool();
-    const [result] = await pool.execute<mysql.ResultSetHeader & RowData>(
-      `INSERT INTO feature_flags (flag_key, label, description, module, is_enabled)
-       VALUES (?, ?, ?, ?, ?)`,
-      [
-        data.flagKey,
-        data.label,
-        data.description || null,
-        data.module || 'general',
-        data.isEnabled ? 1 : 0,
-      ],
+    const id = await featureFlagRepository.insert(
+      data.flagKey,
+      data.label,
+      data.description || null,
+      data.module || 'general',
+      !!data.isEnabled,
     );
 
     recordAudit({
       actorId: userId,
       action: 'FEATURE_FLAG.CREATE',
       entityType: 'feature_flag',
-      entityId: result.insertId,
+      entityId: id,
       afterState: { flag_key: data.flagKey, label: data.label, module: data.module || 'general' },
     });
 
-    const [rows] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [result.insertId]);
+    const rows = await featureFlagRepository.findById(id);
     return rows[0] as FeatureFlagRow;
   }
 
@@ -96,15 +72,13 @@ export class FeatureFlagService {
     data: { flagKey?: string; label?: string; description?: string; module?: string; isEnabled?: boolean },
     userId: number,
   ): Promise<FeatureFlagRow> {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [id]);
+    const existing = await featureFlagRepository.findById(id);
     if (!existing.length) {
       throw Object.assign(new Error('Feature flag not found'), { statusCode: 404 });
     }
 
-    const fields: string[] = [];
-    const values: any[] = [];
-    const fieldMap: Record<string, string> = {
+    const assignments: FlagAssignment[] = [];
+    const fieldMap: Record<string, FlagAssignment['column']> = {
       flagKey: 'flag_key',
       label: 'label',
       description: 'description',
@@ -114,14 +88,13 @@ export class FeatureFlagService {
 
     for (const [key, col] of Object.entries(fieldMap)) {
       if ((data as any)[key] !== undefined) {
-        fields.push(`${col} = ?`);
-        values.push(col === 'is_enabled' ? ((data as any)[key] ? 1 : 0) : (data as any)[key]);
+        const raw = (data as any)[key];
+        assignments.push({ column: col, value: col === 'is_enabled' ? (raw ? 1 : 0) : raw });
       }
     }
 
-    if (fields.length) {
-      values.push(id);
-      await pool.execute(`UPDATE feature_flags SET ${fields.join(', ')} WHERE id = ?`, values);
+    if (assignments.length) {
+      await featureFlagRepository.updateFields(id, assignments);
     }
 
     recordAudit({
@@ -133,18 +106,17 @@ export class FeatureFlagService {
       afterState: data,
     });
 
-    const [rows] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [id]);
+    const rows = await featureFlagRepository.findById(id);
     return rows[0] as FeatureFlagRow;
   }
 
   async delete(id: number, userId: number): Promise<void> {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>('SELECT * FROM feature_flags WHERE id = ?', [id]);
+    const existing = await featureFlagRepository.findById(id);
     if (!existing.length) {
       throw Object.assign(new Error('Feature flag not found'), { statusCode: 404 });
     }
 
-    await pool.execute('DELETE FROM feature_flags WHERE id = ?', [id]);
+    await featureFlagRepository.remove(id);
 
     recordAudit({
       actorId: userId,

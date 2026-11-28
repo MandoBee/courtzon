@@ -49,7 +49,17 @@ import { WebhookProvider } from "./modules/notifications/infrastructure/provider
 import { bookingRepository } from "./modules/booking/infrastructure/repositories/booking.repository.js";
 import { paymentRepository } from "./modules/payment/infrastructure/repositories/payment.repository.js";
 import { OutboxPoller } from "./shared/event-bus/outbox-poller.js";
-import { eventBusV2 } from "./shared/event-bus/event-bus.v2.js";
+import {
+  eventBusV2,
+  handleOutboxRetry,
+  handleOutboxRetryDlqSweep,
+  OUTBOX_RETRY_DLQ_SWEEP_JOB,
+  OUTBOX_RETRY_JOB,
+} from "./shared/event-bus/event-bus.v2.js";
+import {
+  handleSubscriberDlqSweep,
+  SUBSCRIBER_DLQ_SWEEP_JOB,
+} from "./shared/event-bus/subscriber.worker.js";
 
 import { registerCommandHandler } from "./shared/workflow/command-handler-registry.js";
 import { workflowRegistry } from "./shared/workflow/workflow-registry.js";
@@ -108,6 +118,11 @@ export async function startNormalServer(): Promise<void> {
     registerHandler('process_notification_digest', handleProcessNotificationDigest);
     registerHandler('send_scheduled_notification', handleSendScheduledNotification);
     registerHandler('process_dead_letter', handleProcessDeadLetter);
+    // Outbox durability: restore published_events rows whose INSERT failed
+    // after the originating business transaction committed.
+    registerHandler(OUTBOX_RETRY_JOB, handleOutboxRetry);
+    registerHandler(OUTBOX_RETRY_DLQ_SWEEP_JOB, handleOutboxRetryDlqSweep);
+    registerHandler(SUBSCRIBER_DLQ_SWEEP_JOB, handleSubscriberDlqSweep);
     registerHandler('trigger_digest_processing', processDueDigests);
     registerHandler('hourly_digest' as any, handleHourlyDigest as any);
     registerHandler('daily_digest' as any, handleDailyDigest as any);
@@ -308,6 +323,22 @@ export async function startNormalServer(): Promise<void> {
     );
     outboxPoller.start();
     app.log.info('Outbox poller started');
+
+    // Durable fallback for outbox INSERT failures whose BullMQ retry job was
+    // lost during a Redis outage. Idempotent by published_events.event_id.
+    await queueService.add(OUTBOX_RETRY_DLQ_SWEEP_JOB, {}, {
+      repeat: { every: 60_000 },
+      removeOnComplete: true,
+      removeOnFail: { age: 86400 },
+    });
+
+    // Subscriber deliveries that exhausted BullMQ retries are persisted in the
+    // DLQ; replay them on a cadence instead of losing them to a log line.
+    await queueService.add(SUBSCRIBER_DLQ_SWEEP_JOB, {}, {
+      repeat: { every: 60_000 },
+      removeOnComplete: true,
+      removeOnFail: { age: 86400 },
+    });
 
     await queueService.add('cancel_expired_bookings', { cutoffMinutes: 5 }, {
       repeat: { every: 120_000 },

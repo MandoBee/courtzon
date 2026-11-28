@@ -1,10 +1,9 @@
 import { statisticsRepository } from '../infrastructure/repositories/statistics.repository.js';
+import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { leagueTeamRepository } from '../infrastructure/repositories/league-team.repository.js';
+import { fixtureRepository } from '../infrastructure/repositories/fixture.repository.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
-import { getPool } from '../../../database/mysql.js';
-import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export class StatisticsService {
   async getPlayerStats(filters: {
@@ -20,37 +19,16 @@ export class StatisticsService {
   }
 
   async recalculatePlayerStats(divisionId: number): Promise<void> {
-    const pool = getPool();
+    const divRow = await divisionRepository.findLeagueIdById(divisionId);
+    if (!divRow) throw new NotFoundError('Division', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
 
-    const [divRows] = await pool.query<RowData>(
-      'SELECT league_id FROM league_divisions WHERE id = ?',
-      [divisionId],
-    );
-    if (!divRows.length) throw new NotFoundError('Division', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
-
-    const [seasonRows] = await pool.query<RowData>(
-      `SELECT l.season_id FROM league_divisions ld
-       JOIN leagues l ON l.id = ld.league_id
-       WHERE ld.id = ?`,
-      [divisionId],
-    );
-    const seasonId = (seasonRows[0] as any)?.season_id;
+    const seasonId = await statisticsRepository.findSeasonIdByDivision(divisionId);
     if (!seasonId) throw new NotFoundError('Season', ErrorCodes.ACADEMY_PROGRAM_NOT_FOUND);
 
     await statisticsRepository.recalculatePlayerStats(divisionId, seasonId);
 
-    const [teams] = await pool.query<RowData>(
-      "SELECT id, player_ids FROM league_teams WHERE division_id = ? AND status = 'confirmed'",
-      [divisionId],
-    );
-
-    const [completedMatches] = await pool.query<RowData>(
-      `SELECT lm.home_team_id, lm.away_team_id, lr.home_score, lr.away_score
-       FROM league_matches lm
-       JOIN league_results lr ON lr.match_id = lm.id
-       WHERE lm.division_id = ? AND lm.status = 'completed'`,
-      [divisionId],
-    );
+    const teams = await leagueTeamRepository.findConfirmedWithPlayerIds(divisionId);
+    const completedMatches = await fixtureRepository.findCompletedMatchScoresByDivision(divisionId);
 
     for (const team of teams) {
       const playerIds: number[] = [];
@@ -103,37 +81,16 @@ export class StatisticsService {
   }
 
   async recalculateTeamStats(divisionId: number): Promise<void> {
-    const pool = getPool();
+    const divRow = await divisionRepository.findLeagueIdById(divisionId);
+    if (!divRow) throw new NotFoundError('Division', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
 
-    const [divRows] = await pool.query<RowData>(
-      'SELECT league_id FROM league_divisions WHERE id = ?',
-      [divisionId],
-    );
-    if (!divRows.length) throw new NotFoundError('Division', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
-
-    const [seasonRows] = await pool.query<RowData>(
-      `SELECT l.season_id FROM league_divisions ld
-       JOIN leagues l ON l.id = ld.league_id
-       WHERE ld.id = ?`,
-      [divisionId],
-    );
-    const seasonId = (seasonRows[0] as any)?.season_id;
+    const seasonId = await statisticsRepository.findSeasonIdByDivision(divisionId);
     if (!seasonId) throw new NotFoundError('Season', ErrorCodes.ACADEMY_PROGRAM_NOT_FOUND);
 
     await statisticsRepository.recalculateTeamStats(divisionId, seasonId);
 
-    const [teams] = await pool.query<RowData>(
-      "SELECT id FROM league_teams WHERE division_id = ? AND status = 'confirmed'",
-      [divisionId],
-    );
-
-    const [completedMatches] = await pool.query<RowData>(
-      `SELECT lm.home_team_id, lm.away_team_id, lr.home_score, lr.away_score
-       FROM league_matches lm
-       JOIN league_results lr ON lr.match_id = lm.id
-       WHERE lm.division_id = ? AND lm.status = 'completed'`,
-      [divisionId],
-    );
+    const teams = await leagueTeamRepository.findConfirmedIds(divisionId);
+    const completedMatches = await fixtureRepository.findCompletedMatchScoresByDivision(divisionId);
 
     for (const team of teams) {
       let played = 0;

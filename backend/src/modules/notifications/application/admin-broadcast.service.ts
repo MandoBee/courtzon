@@ -1,13 +1,9 @@
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { notificationBroadcastRepository } from '../infrastructure/repositories/notification-broadcast.repository.js';
 
 const log = createModuleLogger('admin-broadcast');
-
-type RowData = RowDataPacket[];
 
 export interface BroadcastPayload {
   title: string;
@@ -45,30 +41,20 @@ export async function sendBroadcast(
   createdBy: number,
   scheduledAt?: Date,
 ): Promise<number> {
-  const pool = getPool();
-
-  const [result] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO notification_broadcasts
-     (title, body, type, priority, action_key, route_pattern, image_urls, actions,
-      target_scope, target_value, created_by, scheduled_at, is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, NOW())`,
-    [
-      payload.title,
-      payload.body,
-      payload.type ?? 'info',
-      payload.priority ?? 'normal',
-      payload.actionKey ?? null,
-      payload.routePattern ?? null,
-      payload.imageUrls ? JSON.stringify(payload.imageUrls) : null,
-      payload.actions ? JSON.stringify(payload.actions) : null,
-      getScopeName(target),
-      getScopeValue(target),
-      createdBy,
-      scheduledAt ?? null,
-    ],
-  );
-
-  const broadcastId = result.insertId;
+  const broadcastId = await notificationBroadcastRepository.insert({
+    title: payload.title,
+    body: payload.body,
+    type: payload.type ?? 'info',
+    priority: payload.priority ?? 'normal',
+    actionKey: payload.actionKey ?? null,
+    routePattern: payload.routePattern ?? null,
+    imageUrls: payload.imageUrls ? JSON.stringify(payload.imageUrls) : null,
+    actions: payload.actions ? JSON.stringify(payload.actions) : null,
+    targetScope: getScopeName(target),
+    targetValue: getScopeValue(target),
+    createdBy,
+    scheduledAt: scheduledAt ?? null,
+  });
 
   if (scheduledAt) {
     await queueService.add('send_scheduled_notification', {
@@ -125,25 +111,9 @@ export async function getBroadcasts(
   limit: number = 50,
   offset: number = 0,
 ): Promise<any[]> {
-  const pool = getPool();
-  let sql = `SELECT * FROM notification_broadcasts`;
-  const params: any[] = [];
-
-  if (activeOnly) {
-    sql += ' WHERE is_active = TRUE';
-  }
-
-  sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
-  params.push(limit, offset);
-
-  const [rows] = await pool.execute<RowData>(sql, params);
-  return rows;
+  return await notificationBroadcastRepository.list(activeOnly, limit, offset);
 }
 
 export async function cancelBroadcast(broadcastId: number): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'UPDATE notification_broadcasts SET is_active = FALSE WHERE id = ?',
-    [broadcastId],
-  );
+  await notificationBroadcastRepository.cancel(broadcastId);
 }

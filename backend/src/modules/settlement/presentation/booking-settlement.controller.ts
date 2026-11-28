@@ -1,40 +1,16 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { bookingSettlementService } from '../../financial/application/booking-settlement.service.js';
 import { BookingSettleSchema, BookingRecoveryCollectSchema } from './settlement.dto.js';
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
+import { settlementPresentationRepository } from '../infrastructure/repositories/settlement-presentation.repository.js';
 import { formatZodErrorDetails } from '../../../shared/validation/zod-error.util.js';
 
-type RowData = mysql.RowDataPacket[];
-
 async function isSuperAdmin(userId: number): Promise<boolean> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT 1 FROM user_roles ur
-     JOIN roles r ON r.id = ur.role_id
-     WHERE ur.user_id = ? AND r.slug IN ('super_admin', 'super-admin')
-       AND ur.is_active = TRUE LIMIT 1`,
-    [userId],
-  );
-  return rows.length > 0;
+  return settlementPresentationRepository.isSuperAdmin(userId);
 }
 
 async function verifyOrgAccess(userId: number, orgId: number | null): Promise<boolean> {
   if (orgId == null) return false;
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT 1 FROM organisations WHERE id = ? AND owner_id = ? LIMIT 1`,
-    [orgId, userId],
-  );
-  if (rows.length) return true;
-  const [scopeRows] = await pool.execute<RowData>(
-    `SELECT 1 FROM user_role_scopes urs
-     JOIN user_roles ur ON ur.id = urs.user_role_id
-     WHERE ur.user_id = ? AND urs.scope_type = 'organisation' AND urs.scope_id = ?
-       AND ur.is_active = TRUE LIMIT 1`,
-    [userId, orgId],
-  );
-  return scopeRows.length > 0;
+  return settlementPresentationRepository.verifyOrgAccess(userId, orgId);
 }
 
 export async function listEligibleBookingsHandler(request: FastifyRequest, reply: FastifyReply) {

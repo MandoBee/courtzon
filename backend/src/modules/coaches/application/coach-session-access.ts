@@ -1,6 +1,6 @@
-import { getPool } from '../../../database/mysql.js';
 import { NotFoundError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { isPlatformAdmin } from '../../../shared/middleware/org-access.js';
+import { coachSessionDataRepository } from '../infrastructure/repositories/coach-session-data.repository.js';
 
 export type CoachSessionActorRole = 'coach' | 'player' | 'admin';
 
@@ -39,14 +39,7 @@ export async function authorizeCoachSessionMutation(
   userId: number,
   policy: SessionMutationPolicy,
 ): Promise<CoachSessionActor> {
-  const pool = getPool();
-  const [rows] = await pool.execute<any>(
-    `SELECT cs.*, cp.user_id AS coach_user_id
-     FROM coach_sessions cs
-     LEFT JOIN coach_profiles cp ON cp.id = cs.coach_id
-     WHERE cs.id = ?`,
-    [sessionId],
-  );
+  const rows = await coachSessionDataRepository.findSessionWithCoachOwner(sessionId);
   if (!rows.length) throw new NotFoundError('Coach session');
 
   const session = rows[0];

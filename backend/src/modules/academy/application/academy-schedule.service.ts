@@ -3,6 +3,7 @@
 // ============================================================================
 import { getPool } from '../../../database/mysql.js';
 import { academyScheduleRepository } from '../infrastructure/repositories/academy-schedule.repository.js';
+import { academyScheduleDataRepository } from '../infrastructure/repositories/academy-schedule-data.repository.js';
 import { groupRepository } from '../infrastructure/repositories/group.repository.js';
 import { programRepository } from '../infrastructure/repositories/program.repository.js';
 import { academyConflictService, type AcademyResourceView } from './academy-conflict.service.js';
@@ -14,8 +15,6 @@ import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { toDbReservationStatus, type AcademyScheduleWeekday, type AcademyConflictState } from '../domain/academy-schedule.types.js';
 import type mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
 
 const VALID_DAYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
 
@@ -76,9 +75,7 @@ async function loadScheduleAndCtx(scheduleId: number, conn?: mysql.PoolConnectio
   const program = await programRepository.getById(Number(group.program_id));
   if (!program) throw new NotFoundError('Academy program', ErrorCodes.ACADEMY_PROGRAM_NOT_FOUND);
 
-  const [branchRows] = await getPool().query<RowData>(
-    'SELECT id, timezone, opening_time, closing_time FROM branches WHERE id = ?', [schedule.branch_id],
-  );
+  const branchRows = await academyScheduleDataRepository.getScheduleBranch(schedule.branch_id);
   const branch = (branchRows[0] as any) || {};
 
   if (schedule.timezone !== (branch.timezone ?? 'UTC')) {
@@ -87,18 +84,11 @@ async function loadScheduleAndCtx(scheduleId: number, conn?: mysql.PoolConnectio
 
   let resource: AcademyResourceView | null = null;
   if (schedule.preferred_court_id) {
-    const [rr] = await getPool().query<RowData>(
-      'SELECT id, name, branch_id, is_active, deleted_at, opening_time, closing_time, sport_id FROM resources WHERE id = ? AND deleted_at IS NULL',
-      [schedule.preferred_court_id],
-    );
+    const rr = await academyScheduleDataRepository.getPreferredResource(schedule.preferred_court_id);
     resource = (rr[0] as AcademyResourceView) ?? null;
   }
 
-  const [courtRows] = await getPool().query<RowData>(
-    `SELECT id, name, branch_id, is_active, deleted_at, opening_time, closing_time, sport_id
-     FROM resources WHERE branch_id = ? AND deleted_at IS NULL AND is_active = 1`,
-    [schedule.branch_id],
-  );
+  const courtRows = await academyScheduleDataRepository.listActiveBranchCourts(Number(schedule.branch_id));
 
   const ctx = {
     schedule,
@@ -218,9 +208,7 @@ export class AcademyScheduleService {
       throw new ConflictError('local_start_time must be before local_end_time (overnight sessions not supported in G2)', ErrorCodes.ACADEMY_INVALID_SCOPE);
     }
 
-    const [branchRows] = await getPool().query<RowData>(
-      'SELECT id, timezone, is_active FROM branches WHERE id = ?', [data.branch_id],
-    );
+    const branchRows = await academyScheduleDataRepository.getCreateBranch(data.branch_id);
     const branch = branchRows[0] as any;
     if (!branch) throw new NotFoundError('Branch', ErrorCodes.ACADEMY_INVALID_SCOPE);
     const tz = data.timezone ?? branch.timezone;
@@ -228,10 +216,7 @@ export class AcademyScheduleService {
     TimeEngine.validateTimezone(tz);
 
     if (data.preferred_court_id) {
-      const [cr] = await getPool().query<RowData>(
-        "SELECT id, branch_id, is_active, deleted_at FROM resources WHERE id = ? AND deleted_at IS NULL AND is_active = 1",
-        [data.preferred_court_id],
-      );
+      const cr = await academyScheduleDataRepository.getActiveCourt(data.preferred_court_id);
       const court = cr[0] as any;
       if (!court) throw new NotFoundError('Court', ErrorCodes.ACADEMY_INVALID_SCOPE);
       if (Number(court.branch_id) !== Number(data.branch_id ?? branch.id))
@@ -284,9 +269,7 @@ export class AcademyScheduleService {
       throw new ConflictError('Timezone cannot be changed after schedule creation (must match the branch)', ErrorCodes.ACADEMY_INVALID_SCOPE);
     }
     if (data.preferred_court_id !== undefined && data.preferred_court_id) {
-      const [cr] = await getPool().query<RowData>(
-        "SELECT id, branch_id FROM resources WHERE id = ? AND deleted_at IS NULL AND is_active = 1", [data.preferred_court_id],
-      );
+      const cr = await academyScheduleDataRepository.getCourtBranch(data.preferred_court_id);
       const court = cr[0] as any;
       if (!court) throw new NotFoundError('Court', ErrorCodes.ACADEMY_INVALID_SCOPE);
       if (Number(court.branch_id) !== Number(existing.branch_id))
@@ -537,15 +520,11 @@ export class AcademyScheduleService {
     for (const w of newWeekdays) if (!VALID_DAYS.has(w)) throw new ConflictError(`Invalid weekday: ${w}`, ErrorCodes.ACADEMY_INVALID_SCOPE);
     const localCtx = { ...ctx };
     if (newCourt !== Number(existing.preferred_court_id)) {
-      const [cr] = await getPool().query<RowData>(
-        "SELECT id, name, branch_id, is_active, deleted_at, opening_time, closing_time, sport_id FROM resources WHERE id = ? AND deleted_at IS NULL AND is_active = 1", [newCourt],
-      );
+      const cr = await academyScheduleDataRepository.getFullActiveCourt(newCourt);
       localCtx.resource = (cr[0] as AcademyResourceView) ?? null;
     }
     if (newCourt && persist) {
-      const [cr] = await getPool().query<RowData>(
-        "SELECT id, branch_id, is_active, deleted_at FROM resources WHERE id = ? AND deleted_at IS NULL AND is_active = 1", [newCourt],
-      );
+      const cr = await academyScheduleDataRepository.getActiveCourt(newCourt);
       if (!(cr[0] as any)) throw new NotFoundError('Court', ErrorCodes.ACADEMY_INVALID_SCOPE);
     }
 

@@ -464,6 +464,9 @@ export const uiRegistry: UIElement[] = [
   { permissionKey: 'security.system-health', moduleSlug: 'settings', elementType: 'page', elementLabel: 'System Health', componentPath: 'pages/admin/security/SystemHealthPage.tsx' },
   { permissionKey: 'security.organisations', moduleSlug: 'settings', elementType: 'page', elementLabel: 'Org Security Overview', componentPath: 'pages/admin/security/OrganisationSecurityPage.tsx' },
   { permissionKey: 'security.role-audit', moduleSlug: 'settings', elementType: 'page', elementLabel: 'Role Permission Audit', componentPath: 'pages/admin/security/RoleAuditPage.tsx' },
+  // Existing seed permission (id 1). Registered so backend requirePermission(['platform.admin']) guards
+  // stay consistent with the UI registry; no new permission key or DB sync is introduced.
+  { permissionKey: 'platform.admin', moduleSlug: 'settings', elementType: 'action', elementLabel: 'Platform Admin Access' },
 
   // ==========================================================================
   // AUDIT MODULE

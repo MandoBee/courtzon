@@ -6,11 +6,8 @@ import { pricingEngine } from '../../booking/domain/pricing-engine.js';
 import { redisLock, createLockOwner } from '../../booking/infrastructure/redis/redis-lock.js';
 import { NotFoundError, ConflictError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
+import { schedulingBookingDataRepository } from '../infrastructure/repositories/scheduling-booking-data.repository.js';
 import { calculateCoachSessionPrice, calculateCoachEarningsSplit } from './coach-pricing.js';
-
-type RowData = mysql.RowDataPacket[];
 
 const log = createModuleLogger('scheduling');
 
@@ -300,13 +297,8 @@ export class SchedulingBookingService {
     startTime: string,
     endTime: string,
   ): Promise<boolean> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT id FROM coach_sessions
-       WHERE coach_id = ? AND DATE(start_time) = ?
-       AND status NOT IN ('cancelled', 'no_show', 'completed')
-       AND start_time < ? AND end_time > ?`,
-      [coachId, date, `${date}T${endTime}:00`, `${date}T${startTime}:00`],
+    const rows = await schedulingBookingDataRepository.findConflictingCoachSessions(
+      coachId, date, startTime, endTime,
     );
     return rows.length === 0;
   }

@@ -25,6 +25,8 @@ const state = {
   posted: new Set<string>(),
   /** event types actually written (one entry per successful createEntries call). */
   writes: [] as string[],
+  /** posting identities actually committed (one per successful createEntries call). */
+  sourceIds: [] as number[],
   emitted: [] as string[],
   subscriptions: [] as string[],
   commits: 0,
@@ -97,6 +99,7 @@ vi.mock('../infrastructure/repositories/ledger.repository.js', () => ({
       }
       state.posted.add(k);
       state.writes.push(String(entry.eventType));
+      state.sourceIds.push(Number(entry.sourceId));
       return entries.map((_e, i) => i + 1);
     }),
   },
@@ -134,6 +137,7 @@ vi.mock('../application/accounting-engine.service.js', () => ({
 import { postAccountingEvent, registerAccountingEventListeners, registerAccountingReplaySubscribers } from '../application/accounting-event.listener.js';
 import { registerRefundAccountingListeners } from '../application/refund-accounting.listener.js';
 import { glProjectionService } from '../application/gl-projection.service.js';
+import { accountingEngineService } from '../application/accounting-engine.service.js';
 
 const BASE_ARGS = [
   'booking_card_payment',
@@ -148,6 +152,7 @@ const BASE_ARGS = [
 function reset(clearHandlers = false) {
   state.posted.clear();
   state.writes.length = 0;
+  state.sourceIds.length = 0;
   state.emitted.length = 0;
   state.commits = 0;
   state.rollbacks = 0;
@@ -328,6 +333,28 @@ describe('P5-07 duplicate domain-event delivery', () => {
     expect(state.rollbacks).toBe(0); // second delivery skipped before any transaction
   });
 
+  it('settlement:paid accounting failure propagates so the durable replay can retry all legs', async () => {
+    const handler = state.handlers['settlement:paid'];
+    const payload = {
+      settlementId: 904,
+      amount: 250,
+      direction: 'courtzon_to_org',
+      organisationId: 55,
+      currency: 'EGP',
+    };
+    state.failNextWith = new Error('GL unavailable');
+
+    await expect(handler(payload)).rejects.toThrow('GL unavailable');
+    expect(state.posted.size).toBe(0);
+    expect(state.writes).toEqual([]);
+
+    // The replay worker will retry the same event; idempotency keys prevent
+    // duplicate journals for any leg that already committed.
+    await expect(handler(payload)).resolves.toBeUndefined();
+    expect(state.writes).toEqual(['settlement_paid', 'settlement_org_receipt']);
+    expect(state.commits).toBe(2);
+  });
+
   it('payment:gateway-settled delivered twice posts the clearing→bank journal once', async () => {
     const handler = state.handlers['payment:gateway-settled'];
     expect(handler).toBeTypeOf('function');
@@ -401,6 +428,7 @@ describe('Refund Engine accounting replay — institution-scoped liability/payou
 
     await handler(approval());
     expect(state.writes).toEqual(['refund_case_approved']);
+    expect(state.sourceIds).toEqual([77]);
     expect(state.organisationIds[0]).toEqual({ refund_expense: 7, refund_payable: 7 });
   });
 
@@ -421,6 +449,9 @@ describe('Refund Engine accounting replay — institution-scoped liability/payou
     await handler(payout({ payoutId: 56, amountCents: 4000 }));
 
     expect(state.writes).toEqual(['refund_case_payout', 'refund_case_payout']);
+    // Identity is the payout id, never the case id: both partial payouts on
+    // case 77 must produce distinct journals.
+    expect(state.sourceIds).toEqual([55, 56]);
     expect(state.organisationIds).toEqual([
       { refund_payable: 7, cash_bank: 7 },
       { refund_payable: 7, cash_bank: 7 },
@@ -435,6 +466,7 @@ describe('Refund Engine accounting replay — institution-scoped liability/payou
     await handler(approval({ caseId: 77, organisationId: 7 }));
 
     expect(state.writes).toEqual(['refund_case_approved', 'refund_case_approved']);
+    expect(state.sourceIds).toEqual([77, 88]);
     expect(state.organisationIds).toEqual([
       { refund_expense: 7, refund_payable: 7 },
       { refund_expense: 8, refund_payable: 8 },
@@ -447,5 +479,25 @@ describe('Refund Engine accounting replay — institution-scoped liability/payou
 
     expect(state.subscriptions).toContain('refund:case-approved');
     expect(state.subscriptions).toContain('refund:payout-confirmed');
+  });
+});
+
+describe('Zero-value accounting postings are valid no-ops', () => {
+  beforeEach(() => reset());
+
+  it('skips cleanly when all concept amounts resolve to zero ledger lines', async () => {
+    // 0% commission cash membership: CourtZon book has no economic activity.
+    vi.mocked(accountingEngineService.buildLedgerLines).mockReturnValueOnce([]);
+
+    const result = await postAccountingEvent(
+      'membership_cash_payment', 'membership', 9999, null,
+      { marketplace_receivable: 0, platform_commission: 0, tax_liability: 0 },
+      'EGP', 'zero-commission cash membership',
+    );
+
+    expect(result).toBe(false);
+    expect(state.writes).toEqual([]);
+    expect(state.commits).toBe(0);
+    expect(state.emitted).toEqual([]);
   });
 });

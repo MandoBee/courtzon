@@ -11,7 +11,7 @@ import { resolvePaymentRefundScope } from '../application/payment-refund-scope.j
 import { financialEntitlementService } from '../../financial/application/financial-entitlement.service.js';
 import { assertOrgAccess } from '../../settlement/presentation/unified-settlement.controller.js';
 import { getUserCountryScope } from '../../rbac/application/user-country-scope.js';
-import { getPool } from '../../../database/mysql.js';
+import { paymentPresentationRepository } from '../infrastructure/repositories/payment-presentation.repository.js';
 
 
 const log = createModuleLogger('payment-controller');
@@ -91,25 +91,12 @@ async function assertRestrictedMasterAdminCountryScope(
   const scope = await getUserCountryScope(userId);
   if (scope.isSystem || scope.countryId == null) return; // super_admin / unrestricted
 
-  const pool = getPool();
-  const [roleRows] = await pool.execute<any[]>(
-    `SELECT 1 FROM user_roles ur
-       JOIN roles r ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND r.slug = 'master-admin' AND r.organisation_id IS NULL
-        AND ur.is_active = TRUE AND r.deleted_at IS NULL
-        AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
-      LIMIT 1`,
-    [userId],
-  );
-  if (!(roleRows as any[]).length) return; // not a global master-admin
+  const isGlobalMasterAdmin = await paymentPresentationRepository.hasGlobalMasterAdminRole(userId);
+  if (!isGlobalMasterAdmin) return; // not a global master-admin
 
-  const placeholders = organisationIds.map(() => '?').join(',');
-  const [orgRows] = await pool.execute<any[]>(
-    `SELECT id, country_id FROM organisations WHERE id IN (${placeholders})`,
-    organisationIds,
-  );
+  const orgRows = await paymentPresentationRepository.getOrganisationCountries(organisationIds);
   const countryByOrg = new Map<number, number>(
-    (orgRows as any[]).map((row) => [Number(row.id), Number(row.country_id)]),
+    orgRows.map((row) => [Number(row.id), Number(row.country_id)]),
   );
 
   for (const orgId of organisationIds) {
@@ -269,38 +256,8 @@ export async function recoverHandler(request: FastifyRequest, reply: FastifyRepl
 }
 
 export async function healthHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = await import('../../../database/mysql.js').then(m => m.getPool());
-  const [pendingRows] = await pool.execute<any[]>(
-    `SELECT payment_status, COUNT(*) as cnt
-     FROM payment_transactions
-     WHERE payment_status IN ('created','pending','processing')
-     GROUP BY payment_status`
-  );
-  const [staleRows] = await pool.execute<any[]>(
-    `SELECT COUNT(*) as cnt FROM payment_transactions
-     WHERE payment_status IN ('created','pending','processing')
-       AND created_at < NOW() - INTERVAL 15 MINUTE`
-  );
-  const [recentFailed] = await pool.execute<any[]>(
-    `SELECT COUNT(*) as cnt FROM payment_transactions
-     WHERE payment_status = 'failed' AND created_at > NOW() - INTERVAL 1 HOUR`
-  );
-  const [lastWebhook] = await pool.execute<any[]>(
-    `SELECT MAX(updated_at) as last_at FROM payment_transactions
-     WHERE payment_status IN ('paid', 'failed', 'cancelled', 'refunded')`
-  );
-  const [successRate] = await pool.execute<any[]>(
-    `SELECT
-       COUNT(*) as total,
-       SUM(CASE WHEN payment_status = 'paid' THEN 1 ELSE 0 END) as paid,
-       SUM(CASE WHEN payment_status = 'failed' THEN 1 ELSE 0 END) as failed,
-       SUM(CASE WHEN payment_status = 'refunded' THEN 1 ELSE 0 END) as refunded
-     FROM payment_transactions
-     WHERE created_at > NOW() - INTERVAL 7 DAY`
-  );
-  const [migrationRows] = await pool.execute<any[]>(
-    `SELECT filename FROM migration_history ORDER BY id DESC LIMIT 1`
-  );
+  const { pendingRows, staleRows, recentFailed, lastWebhook, successRate, migrationRows } =
+    await paymentPresentationRepository.getHealthData();
 
   const provider = process.env.PAYMENT_GATEWAY_PROVIDER || 'mock';
   let gatewayConnectivity: 'ok' | 'dns_failed' | 'unreachable' | 'unknown' = 'unknown';
@@ -327,7 +284,13 @@ export async function healthHandler(_request: FastifyRequest, reply: FastifyRepl
   }
   const gatewayConfigured = provider === 'mock'
     ? true
-    : !!(process.env.PAYMOB_API_KEY && process.env.PAYMOB_SECRET && process.env.PAYMOB_HMAC_SECRET);
+    : !!(
+      process.env.PAYMOB_API_KEY
+      && process.env.PAYMOB_SECRET
+      && process.env.PAYMOB_PUBLIC_KEY
+      && process.env.PAYMOB_MERCHANT_ID
+      && process.env.PAYMOB_HMAC_SECRET
+    );
 
   const expectedMigration = getExpectedMigration();
   const dbMigration = migrationRows[0]?.filename || 'none';
@@ -376,18 +339,20 @@ export async function reconciliationHistoryHandler(request: FastifyRequest, repl
 }
 
 export async function productionReadinessHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = (await import('../../../database/mysql.js')).getPool();
   const checks: Record<string, { status: 'PASS' | 'WARNING' | 'FAIL'; detail: string }> = {};
 
   // 1. Gateway configured
   const provider = process.env.PAYMENT_GATEWAY_PROVIDER || 'mock';
   const hasApiKey = !!process.env.PAYMOB_API_KEY;
   const hasSecret = !!process.env.PAYMOB_SECRET;
-  const hasHmac = !!process.env.PAYMOB_HMAC_SECRET;
   const hasPublicKey = !!process.env.PAYMOB_PUBLIC_KEY;
+  const hasMerchantId = !!process.env.PAYMOB_MERCHANT_ID;
+  const hasHmac = !!process.env.PAYMOB_HMAC_SECRET;
   checks.gateway_configured = {
-    status: provider !== 'mock' && hasApiKey && hasSecret && hasHmac ? 'PASS' : 'FAIL',
-    detail: provider === 'mock' ? 'Using mock gateway — not production ready' : `Provider: ${provider}, API key: ${hasApiKey ? '✓' : '✗'}, Secret: ${hasSecret ? '✓' : '✗'}, HMAC: ${hasHmac ? '✓' : '✗'}`,
+    status: provider !== 'mock' && hasApiKey && hasSecret && hasPublicKey && hasMerchantId && hasHmac ? 'PASS' : 'FAIL',
+    detail: provider === 'mock'
+      ? 'Using mock gateway — not production ready'
+      : `Provider: ${provider}, API key: ${hasApiKey ? '✓' : '✗'}, Secret: ${hasSecret ? '✓' : '✗'}, Public key: ${hasPublicKey ? '✓' : '✗'}, Merchant ID: ${hasMerchantId ? '✓' : '✗'}, HMAC: ${hasHmac ? '✓' : '✗'}`,
   };
 
   // 2. Webhook reachable
@@ -398,11 +363,7 @@ export async function productionReadinessHandler(_request: FastifyRequest, reply
   };
 
   // 3. DB schema aligned (payment_status enum has all states)
-  const [enumRow] = await pool.execute<any[]>(
-    `SELECT COLUMN_TYPE FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'payment_transactions' AND COLUMN_NAME = 'payment_status'`
-  );
-  const enumType = enumRow[0]?.COLUMN_TYPE || '';
+  const enumType = await paymentPresentationRepository.getPaymentStatusColumnType();
   checks.db_schema_aligned = {
     status: enumType.includes('processing') ? 'PASS' : 'FAIL',
     detail: enumType.includes('processing') ? 'Payment status ENUM has all 8 states' : 'Payment status ENUM missing states — run migration 034',
@@ -458,8 +419,7 @@ export async function productionReadinessHandler(_request: FastifyRequest, reply
   };
 
   // 8. Migration history up to date
-  const [migRows] = await pool.execute<any[]>('SELECT filename FROM migration_history ORDER BY id DESC LIMIT 1');
-  const lastMigration = migRows[0]?.filename || 'none';
+  const lastMigration = await paymentPresentationRepository.getLatestMigrationFilename();
   checks.migrations_applied = {
     status: lastMigration !== 'none' ? 'PASS' : 'WARNING',
     detail: `Last migration: ${lastMigration}`,

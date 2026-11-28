@@ -36,7 +36,8 @@ jobs:
             echo "No backup files found — running fresh migration + seed as baseline"
             cd backend
             npm ci --ignore-scripts
-            node scripts/migrate.js --fresh --seed
+            node scripts/migrate.js --fresh --confirm-destructive-fresh
+            node scripts/seed.js
             echo "Creating a reference backup for future validation..."
             mkdir -p ../backups
             mysqldump --single-transaction --routines --triggers --events \

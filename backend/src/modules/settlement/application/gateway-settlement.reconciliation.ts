@@ -1,7 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { recordAudit } from '../../audit-log/index.js';
-import type { Pool } from 'mysql2/promise';
+import { reportAuditPersistenceFailure } from '../../audit-log/infrastructure/audit-failure.observability.js';
+import { gatewaySettlementReconciliationRepository } from '../infrastructure/repositories/gateway-settlement-reconciliation.repository.js';
 
 const log = createModuleLogger('gateway-settlement-reconciliation');
 
@@ -83,21 +83,20 @@ function emptyCheck(
  */
 export class GatewaySettlementReconciliationService {
   async run(options: { limit?: number } = {}): Promise<GatewaySettlementReconciliationReport> {
-    const pool = getPool();
     const startedAt = new Date();
     const runId = `gs-recon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const limit = Math.max(1, Math.floor(Number(options.limit) || 500));
 
     const checks: GatewaySettlementCheck[] = [
-      await this.checkHeaderTotalsVsActiveLines(pool, limit),
-      await this.checkTransactionCountVsActiveLines(pool, limit),
-      await this.checkActiveLineOwnership(pool, limit),
-      await this.checkPaymentLinkageConsistency(pool, limit),
-      await this.checkRefundedPaymentStillActive(pool, limit),
-      await this.checkLinePaymentSettlementMismatch(pool, limit),
-      await this.checkRefundedTournamentStillMarkedSettled(pool, limit),
-      await this.checkTournamentNotSettledAfterDrawLock(pool, limit),
-      await this.checkDuplicateActiveOwnership(pool, limit),
+      await this.checkHeaderTotalsVsActiveLines(limit),
+      await this.checkTransactionCountVsActiveLines(limit),
+      await this.checkActiveLineOwnership(limit),
+      await this.checkPaymentLinkageConsistency(limit),
+      await this.checkRefundedPaymentStillActive(limit),
+      await this.checkLinePaymentSettlementMismatch(limit),
+      await this.checkRefundedTournamentStillMarkedSettled(limit),
+      await this.checkTournamentNotSettledAfterDrawLock(limit),
+      await this.checkDuplicateActiveOwnership(limit),
     ];
 
     let itemsChecked = 0;
@@ -145,7 +144,13 @@ export class GatewaySettlementReconciliationService {
         },
       });
     } catch (err) {
-      log.error({ err, runId }, 'Failed to audit gateway settlement reconciliation run');
+      // Report-only run: an audit miss must not abort reconciliation.
+      reportAuditPersistenceFailure(err, {
+        source: 'settlement_reconciliation_audit',
+        action: 'GATEWAY_SETTLEMENT.RECONCILIATION',
+        entityType: 'gateway_settlement',
+        entityId: runId,
+      });
     }
 
     // Audit every DISCREPANCY individually so the drift is traceable per entity.
@@ -169,7 +174,12 @@ export class GatewaySettlementReconciliationService {
           },
         });
       } catch (err) {
-        log.error({ err, runId, check: check.key }, 'Failed to audit gateway settlement reconciliation discrepancy');
+        reportAuditPersistenceFailure(err, {
+          source: 'settlement_reconciliation_audit',
+          action: 'GATEWAY_SETTLEMENT.RECONCILIATION_DISCREPANCY',
+          entityType: check.key,
+          entityId: runId,
+        });
       }
     }
 
@@ -178,35 +188,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 1. Header monetary totals vs the sum of the batch's ACTIVE lines ──
-  private async checkHeaderTotalsVsActiveLines(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkHeaderTotalsVsActiveLines(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'header_totals_vs_active_lines',
       'Batch header totals vs active lines',
       'gateway_settlements.gross_amount / gateway_fee_amount / net_amount must equal the sum of the batch ACTIVE settlement lines. Released (dismantled) lines are excluded because they were already deducted.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT gs.id, gs.batch_code, gs.gross_amount, gs.gateway_fee_amount, gs.net_amount,
-              COALESCE(agg.active_gross, 0) AS active_gross,
-              COALESCE(agg.active_fee, 0)   AS active_fee,
-              COALESCE(agg.active_net, 0)   AS active_net
-       FROM gateway_settlements gs
-       LEFT JOIN (
-         SELECT gateway_settlement_id,
-                SUM(gross_amount)       AS active_gross,
-                SUM(gateway_fee_amount) AS active_fee,
-                SUM(net_amount)         AS active_net
-         FROM gateway_settlement_transactions
-         WHERE active_payment_transaction_id IS NOT NULL
-         GROUP BY gateway_settlement_id
-       ) agg ON agg.gateway_settlement_id = gs.id
-       WHERE gs.settlement_status = 'completed'
-       ORDER BY gs.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findHeaderTotalsVsActiveLines(limit);
+    check.itemsChecked = rows.length;
 
     for (const r of rows as any[]) {
       const dGross = round2(r.gross_amount) - round2(r.active_gross);
@@ -228,26 +218,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 2. transaction_count vs the number of ACTIVE lines ──
-  private async checkTransactionCountVsActiveLines(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkTransactionCountVsActiveLines(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'transaction_count_vs_active_lines',
       'transaction_count vs active line count',
       'gateway_settlements.transaction_count must equal the number of ACTIVE lines. A dismantle decrements both together, so a mismatch means an incomplete dismantle or a manual edit.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT gs.id, gs.batch_code, gs.transaction_count,
-              (SELECT COUNT(*) FROM gateway_settlement_transactions gst
-                WHERE gst.gateway_settlement_id = gs.id
-                  AND gst.active_payment_transaction_id IS NOT NULL) AS active_lines
-       FROM gateway_settlements gs
-       WHERE gs.settlement_status = 'completed'
-       ORDER BY gs.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findTransactionCountVsActiveLines(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       if (Number(r.transaction_count) === Number(r.active_lines)) continue;
       check.issuesFound++;
@@ -265,24 +244,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 3. An ACTIVE line must be active FOR ITS OWN payment ──
-  private async checkActiveLineOwnership(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkActiveLineOwnership(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'active_line_ownership',
       'Active line ownership',
       'active_payment_transaction_id must equal the line payment_transaction_id. A mismatch means the partial-unique key is owned by a different payment than the line settles, so reversing/releasing the line would affect the wrong payment.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT id, gateway_settlement_id, payment_transaction_id, active_payment_transaction_id
-       FROM gateway_settlement_transactions
-       WHERE active_payment_transaction_id IS NOT NULL
-         AND active_payment_transaction_id <> payment_transaction_id
-       ORDER BY id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findActiveLineOwnership(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -299,29 +269,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 4. payment.gateway_settlement_id must match an ACTIVE line ──
-  private async checkPaymentLinkageConsistency(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkPaymentLinkageConsistency(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'payment_settlement_linkage',
       'Payment ↔ settlement linkage',
       'A payment marked gateway-settled must own an ACTIVE line in exactly the batch it points at. A missing/released active line means the payment is presented as settled while the batch no longer accounts for it.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.payment_status, pt.gateway_settlement_id, pt.gateway_settled_at
-       FROM payment_transactions pt
-       WHERE pt.gateway_settlement_id IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM gateway_settlement_transactions gst
-           WHERE gst.payment_transaction_id = pt.id
-             AND gst.gateway_settlement_id = pt.gateway_settlement_id
-             AND gst.active_payment_transaction_id IS NOT NULL
-         )
-       ORDER BY pt.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findPaymentLinkageGaps(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -338,25 +294,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 5. A refunded payment must never remain an ACTIVE line ──
-  private async checkRefundedPaymentStillActive(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkRefundedPaymentStillActive(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'refunded_payment_still_active',
       'Refunded payment still active in a batch',
       'A refunded payment must not hold an ACTIVE settlement line. Its money has already left CourtZon, so the batch would keep double-counting it and a later reversal would un-settle a dead payment.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT gst.id AS line_id, gst.gateway_settlement_id, gst.payment_transaction_id, pt.payment_status
-       FROM gateway_settlement_transactions gst
-       JOIN payment_transactions pt ON pt.id = gst.payment_transaction_id
-       WHERE gst.active_payment_transaction_id IS NOT NULL
-         AND pt.payment_status = 'refunded'
-       ORDER BY gst.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findRefundedPaymentsStillActive(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -373,26 +319,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 6. An ACTIVE line must agree with the payment's own settlement pointer ──
-  private async checkLinePaymentSettlementMismatch(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkLinePaymentSettlementMismatch(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'line_payment_settlement_mismatch',
       'Line ↔ payment settlement pointer mismatch',
       'An ACTIVE line requires its payment to point back at the same batch. A NULL or different gateway_settlement_id means the payment is simultaneously counted in a batch and marked un-settled.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT gst.id AS line_id, gst.gateway_settlement_id, gst.payment_transaction_id,
-              pt.gateway_settlement_id AS payment_settlement_id, pt.payment_status
-       FROM gateway_settlement_transactions gst
-       JOIN payment_transactions pt ON pt.id = gst.payment_transaction_id
-       WHERE gst.active_payment_transaction_id IS NOT NULL
-         AND (pt.gateway_settlement_id IS NULL OR pt.gateway_settlement_id <> gst.gateway_settlement_id)
-       ORDER BY gst.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findLinePaymentSettlementMismatches(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -409,25 +344,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 7. A refunded TOURNAMENT payment must never still be gateway-settled ──
-  private async checkRefundedTournamentStillMarkedSettled(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkRefundedTournamentStillMarkedSettled(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'refunded_tournament_still_settled',
       'Refunded tournament payment still gateway-settled',
       'A refunded tournament registration payment must have been detached from its gateway settlement. If it is still linked, the batch would reverse a payment that was already paid out of the bank.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, pt.gateway_settlement_id, pt.gateway_settled_at
-       FROM payment_transactions pt
-       WHERE pt.reference_type = 'tournament'
-         AND pt.payment_status = 'refunded'
-         AND pt.gateway_settlement_id IS NOT NULL
-       ORDER BY pt.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findRefundedTournamentPaymentsStillSettled(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -444,32 +369,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 8. Tournament CARD payment stuck un-settled after the draw is locked ──
-  private async checkTournamentNotSettledAfterDrawLock(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkTournamentNotSettledAfterDrawLock(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'tournament_payment_unsettled_after_draw_lock',
       'Tournament payment not gateway-settled after draw lock',
       'Once the current draw is LOCKED, tournament refunds are closed (G11.3), so a CARD payment that is still not gateway-settled can never release its entitlement and the organisation is stuck waiting for a settlement that was never recorded.',
       'WARNING',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, pt.amount, pt.currency, pt.gateway_reference
-       FROM payment_transactions pt
-       WHERE pt.reference_type = 'tournament'
-         AND pt.payment_status = 'paid'
-         AND pt.payment_method IN ('card', 'online')
-         AND pt.gateway_settlement_id IS NULL
-         AND EXISTS (
-           SELECT 1
-           FROM tournament_registrations tr
-           JOIN tournament_draws d ON d.tournament_id = tr.tournament_id AND d.is_current = 1
-           WHERE tr.id = pt.reference_id AND d.status = 'locked'
-         )
-       ORDER BY pt.id DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findTournamentPaymentsUnsettledAfterDrawLock(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {
@@ -486,27 +394,15 @@ export class GatewaySettlementReconciliationService {
   }
 
   // ── 9. A payment must own at most ONE active settlement line ──
-  private async checkDuplicateActiveOwnership(pool: Pool, limit: number): Promise<GatewaySettlementCheck> {
+  private async checkDuplicateActiveOwnership(limit: number): Promise<GatewaySettlementCheck> {
     const check = emptyCheck(
       'duplicate_active_settlement_ownership',
       'Duplicate active settlement ownership',
       'A payment may be settled by at most one ACTIVE line. The uk_gst_active_payment unique key prevents this, so a hit means the index was bypassed (manual import, dump restore) and the money is counted twice.',
       'CRITICAL',
     );
-    const [rows] = await pool.execute<any[]>(
-      `SELECT active_payment_transaction_id AS payment_id, COUNT(*) AS line_count,
-              GROUP_CONCAT(id ORDER BY id) AS line_ids,
-              GROUP_CONCAT(gateway_settlement_id ORDER BY id) AS settlement_ids
-       FROM gateway_settlement_transactions
-       WHERE active_payment_transaction_id IS NOT NULL
-       GROUP BY active_payment_transaction_id
-       HAVING COUNT(*) > 1
-       ORDER BY line_count DESC
-       LIMIT ${limit}`,
-      // limit is an already-validated safe integer (Math.max/Math.floor); MySQL rejects a
-        // parameterised LIMIT in a prepared statement, so it is inlined.
-    );
-    check.itemsChecked = (rows as any[]).length;
+    const rows = await gatewaySettlementReconciliationRepository.findDuplicateActiveOwnership(limit);
+    check.itemsChecked = rows.length;
     for (const r of rows as any[]) {
       check.issuesFound++;
       if (check.issues.length < MAX_ISSUES_PER_CHECK) {

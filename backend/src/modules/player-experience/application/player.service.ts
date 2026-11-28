@@ -1,6 +1,13 @@
-import { getPool } from '../../../database/mysql.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { playerProfileRepository } from '../infrastructure/repositories/player-profile.repository.js';
+import { playerNavRepository } from '../infrastructure/repositories/player-nav.repository.js';
+import { playerDashboardRepository } from '../infrastructure/repositories/player-dashboard.repository.js';
+import { playerStatisticsRepository } from '../infrastructure/repositories/player-statistics.repository.js';
+import { playerProfileDataRepository } from '../infrastructure/repositories/player-profile-data.repository.js';
+import { playerSearchRepository } from '../infrastructure/repositories/player-search.repository.js';
+import { playerFavoritesRepository } from '../infrastructure/repositories/player-favorites.repository.js';
+import { playerDevicesRepository } from '../infrastructure/repositories/player-devices.repository.js';
+import { playerAchievementsRepository } from '../infrastructure/repositories/player-achievements.repository.js';
 import type {
   PlayerDashboardData, PlayerActivityItem, PlayerStatisticsSummary, PlayerNavSummary,
   PlayerSearchResult, QRProfileData, PlayerFavorite, PlayerDevice, PlayerAchievement,
@@ -13,71 +20,8 @@ class PlayerService {
    * authenticated user only — no client-supplied ids are ever trusted.
    */
   async getNavSummary(userId: number): Promise<PlayerNavSummary> {
-    const pool = getPool();
-
-    // bookings: upcoming, active bookings only (excludes past/cancelled/expired)
-    const [[bookingsRow]] = await pool.execute<any[]>(
-      "SELECT COUNT(*) AS cnt FROM bookings WHERE user_id = ? AND start_at_utc > NOW() AND booking_status IN ('confirmed','pending')",
-      [userId],
-    );
-
-    // matches: invitations awaiting an action. Only count invitations for
-    // matches that are still joinable (open/full) and where the user is not
-    // already on the roster — a started/ended match or an already-resolved
-    // (joined) invitation must not keep the badge visible.
-    const [[matchesRow]] = await pool.execute<any[]>(
-      `SELECT COUNT(*) AS cnt
-       FROM invitations i
-       JOIN matches m ON m.id = i.match_id
-       WHERE i.user_id = ? AND i.status = 'sent'
-         AND (i.expires_at IS NULL OR i.expires_at > NOW())
-         AND m.status IN ('open', 'full')
-         AND NOT EXISTS (
-           SELECT 1 FROM match_participants mp
-           WHERE mp.match_id = i.match_id AND mp.user_id = i.user_id
-         )`,
-      [userId],
-    );
-
-    // tournaments: public, active/ongoing, not yet ended
-    const [[tournamentsRow]] = await pool.execute<any[]>(
-      `SELECT COUNT(*) AS cnt FROM tournaments
-       WHERE is_public = 1 AND deleted_at IS NULL AND archived_at IS NULL
-         AND status IN ('open','in_progress','published','registration_open','registration_closed','running')
-         AND (end_date IS NULL OR end_date >= CURDATE())`,
-      [userId],
-    );
-
-    // academies: joinable (published/open) programs the user has not enrolled in
-    const [[academiesRow]] = await pool.execute<any[]>(
-      `SELECT COUNT(*) AS cnt FROM academy_programs
-       WHERE is_public = 1 AND status IN ('published','open')
-         AND id NOT IN (
-           SELECT program_id FROM academy_enrollments
-           WHERE player_id = ? AND status IN ('pending','confirmed','waiting')
-         )`,
-      [userId],
-    );
-
-    // chat: messages never read (after last_read_at, excluding own messages)
-    const [[chatRow]] = await pool.execute<any[]>(
-      `SELECT COUNT(*) AS cnt
-       FROM messages m
-       JOIN conversation_participants cp
-         ON cp.conversation_id = m.conversation_id AND cp.user_id = ?
-       WHERE m.sender_id <> ? AND m.deleted_at IS NULL
-         AND (cp.last_read_at IS NULL OR m.created_at > cp.last_read_at)`,
-      [userId, userId],
-    );
-
-    // marketplace: active order lifecycle only (delivered/cancelled resolve the
-    // badge; pending/confirmed/processing/shipped need attention)
-    const [[ordersRow]] = await pool.execute<any[]>(
-      `SELECT COUNT(*) AS cnt FROM orders
-       WHERE buyer_id = ? AND deleted_at IS NULL
-         AND status IN ('pending','confirmed','processing','shipped')`,
-      [userId],
-    );
+    const { bookingsRow, matchesRow, tournamentsRow, academiesRow, chatRow, ordersRow } =
+      await playerNavRepository.loadNavCounters(userId);
 
     return {
       bookings: Number(bookingsRow?.cnt ?? 0),
@@ -90,25 +34,9 @@ class PlayerService {
   }
 
   async getDashboard(userId: number): Promise<PlayerDashboardData> {
-    const pool = getPool();
-    const [[walletRow]] = await pool.execute<any[]>('SELECT COALESCE(balance, 0) AS balance FROM user_wallets WHERE user_id = ?', [userId]);
-    const [[notifRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND is_read = 0', [userId]);
-    const [[bookingsRow]] = await pool.execute<any[]>("SELECT COUNT(*) AS cnt FROM bookings WHERE user_id = ? AND start_at_utc > NOW() AND booking_status IN ('confirmed','pending')", [userId]);
-    const [[matchesRow]] = await pool.execute<any[]>("SELECT COUNT(*) AS cnt FROM tournament_matches WHERE (player1_id = ? OR player2_id = ?) AND start_time > NOW() AND status = 'scheduled'", [userId, userId]);
-    const [[academyRow]] = await pool.execute<any[]>("SELECT COUNT(*) AS cnt FROM academy_enrollments WHERE player_id = ? AND status = 'confirmed'", [userId]);
-    const [[tournRow]] = await pool.execute<any[]>("SELECT COUNT(*) AS cnt FROM tournament_registrations WHERE player_id = ? AND status IN ('registered','confirmed')", [userId]);
-    const [[leagueRow]] = await pool.execute<any[]>("SELECT COUNT(*) AS cnt FROM league_teams WHERE captain_id = ? AND status = 'confirmed'", [userId]);
-
-    const [activityRows] = await pool.execute<any[]>(
-      `SELECT 'booking' AS type, 'Upcoming Booking' AS title, NULL AS description, start_at_utc AS timestamp, booking_status AS status, id AS reference_id, 'booking' AS reference_type
-       FROM bookings WHERE user_id = ? AND start_at_utc > NOW()
-       UNION ALL
-       SELECT 'tournament' AS type, t.name AS title, NULL AS description, tm.start_time AS timestamp, tm.status, tm.id, 'tournament_match'
-       FROM tournament_matches tm JOIN tournaments t ON t.id = tm.tournament_id
-       WHERE (tm.player1_id = ? OR tm.player2_id = ?) AND tm.start_time > NOW()
-       ORDER BY timestamp ASC LIMIT 10`,
-      [userId, userId, userId],
-    );
+    const {
+      walletRow, notifRow, bookingsRow, matchesRow, academyRow, tournRow, leagueRow, activityRows,
+    } = await playerDashboardRepository.loadDashboardRows(userId);
 
     return {
       wallet_balance: Number(walletRow?.balance ?? 0),
@@ -131,31 +59,13 @@ class PlayerService {
   }
 
   async getUpcoming(userId: number): Promise<any[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT 'booking' AS type, b.id, b.start_at_utc AS start_time, b.booking_status AS status
-       FROM bookings b WHERE b.user_id = ? AND b.start_at_utc > NOW()
-       UNION ALL
-       SELECT 'match', tm.id, tm.start_time, tm.status
-       FROM tournament_matches tm WHERE (tm.player1_id = ? OR tm.player2_id = ?) AND tm.start_time > NOW() AND tm.status = 'scheduled'
-       UNION ALL
-       SELECT 'academy', ae.id, ae.enrolled_at, ae.status
-       FROM academy_enrollments ae WHERE ae.player_id = ? AND ae.status = 'confirmed'
-       ORDER BY start_time ASC LIMIT 50`,
-      [userId, userId, userId, userId],
-    );
-    return rows;
+    return playerDashboardRepository.findUpcomingRows(userId);
   }
 
   async getStatistics(userId: number): Promise<PlayerStatisticsSummary> {
-    const pool = getPool();
-    const [[bookingsRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM bookings WHERE user_id = ?', [userId]);
-    const [[matchesRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM tournament_matches WHERE (player1_id = ? OR player2_id = ?) AND status = \'completed\'', [userId, userId]);
-    const [[academyRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM academy_enrollments WHERE player_id = ?', [userId]);
-    const [[tournRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM tournament_registrations WHERE player_id = ?', [userId]);
-    const [[followersRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?', [userId]);
-    const [[followingRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?', [userId]);
-    const [[walletRow]] = await pool.execute<any[]>('SELECT COALESCE(balance, 0) AS balance FROM user_wallets WHERE user_id = ?', [userId]);
+    const {
+      bookingsRow, matchesRow, academyRow, tournRow, followersRow, followingRow, walletRow,
+    } = await playerStatisticsRepository.loadStatisticsCounters(userId);
 
     return {
       total_bookings: Number(bookingsRow?.cnt ?? 0),
@@ -170,13 +80,11 @@ class PlayerService {
   }
 
   async getQRProfile(userId: number): Promise<QRProfileData> {
-    const pool = getPool();
-    const [[userRow]] = await pool.execute<any[]>('SELECT id, full_name, avatar_url, created_at, is_public FROM users WHERE id = ?', [userId]);
+    const userRow = await playerProfileDataRepository.findQrUserRow(userId);
     if (!userRow) throw new Error('User not found');
 
-    const [[bookingsRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM bookings WHERE user_id = ?', [userId]);
-    const [[matchesRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM tournament_matches WHERE (player1_id = ? OR player2_id = ?) AND status = \'completed\'', [userId, userId]);
-    const [[followersRow]] = await pool.execute<any[]>('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?', [userId]);
+    const { bookingsRow, matchesRow, followersRow } =
+      await playerProfileDataRepository.findQrProfileCounters(userId);
 
     return {
       id: userRow.id,
@@ -192,24 +100,13 @@ class PlayerService {
   }
 
   async searchPlayers(query: string, page = 1, limit = 20, currentUserId?: number): Promise<{ data: PlayerSearchResult[]; total: number }> {
-    const pool = getPool();
     const offset = (page - 1) * limit;
     const like = `%${query}%`;
 
-    const [[countRow]] = await pool.execute<any[]>(
-      "SELECT COUNT(*) AS total FROM users WHERE full_name LIKE ? AND account_status = 'active' AND deleted_at IS NULL", [like],
-    );
+    const countRow = await playerSearchRepository.countActivePlayers(like);
     const total = countRow?.total ?? 0;
 
-    const [rows] = await pool.query<any[]>(
-      `SELECT u.id, u.full_name, u.email, u.avatar_url, u.is_public,
-              (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = u.id) AS is_following
-       FROM users u
-       WHERE u.full_name LIKE ? AND u.account_status = 'active' AND u.deleted_at IS NULL
-       ORDER BY u.full_name ASC
-       LIMIT ? OFFSET ?`,
-      [currentUserId ?? 0, like, limit, offset],
-    );
+    const rows = await playerSearchRepository.findActivePlayers(currentUserId ?? 0, like, limit, offset);
 
     return {
       data: rows.map((r: any) => ({
@@ -225,13 +122,7 @@ class PlayerService {
   }
 
   async getPlayerProfile(playerId: number, currentUserId?: number): Promise<any> {
-    const pool = getPool();
-    const [[userRow]] = await pool.execute<any[]>(
-      `SELECT u.id, u.full_name, u.email, u.avatar_url, u.gender, u.is_public, u.created_at,
-              (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = u.id) AS is_following
-       FROM users u WHERE u.id = ? AND u.account_status = 'active' AND u.deleted_at IS NULL`,
-      [currentUserId ?? 0, playerId],
-    );
+    const userRow = await playerProfileDataRepository.findActivePlayerRow(playerId, currentUserId ?? 0);
     if (!userRow) throw new Error('Player not found');
     return {
       id: userRow.id,
@@ -246,15 +137,7 @@ class PlayerService {
   }
 
   async getFavoriteClubs(userId: number): Promise<PlayerFavorite[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT o.id, o.name, o.logo_url AS image_url, o.description, uf.created_at
-       FROM user_follows uf
-       JOIN organisations o ON o.id = uf.following_id
-       WHERE uf.follower_id = ?
-       ORDER BY uf.created_at DESC`,
-      [userId],
-    );
+    const rows = await playerFavoritesRepository.findFollowedClubs(userId);
     return rows.map((r: any) => ({
       id: r.id,
       type: 'club' as const,
@@ -266,25 +149,15 @@ class PlayerService {
   }
 
   async addFavoriteClub(userId: number, orgId: number): Promise<void> {
-    const pool = getPool();
-    await pool.execute('INSERT IGNORE INTO user_follows (follower_id, following_id) VALUES (?, ?)', [userId, orgId]);
+    await playerFavoritesRepository.followClub(userId, orgId);
   }
 
   async removeFavoriteClub(userId: number, orgId: number): Promise<void> {
-    const pool = getPool();
-    await pool.execute('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?', [userId, orgId]);
+    await playerFavoritesRepository.unfollowClub(userId, orgId);
   }
 
   async getFavoriteCoaches(userId: number): Promise<PlayerFavorite[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT u.id, u.full_name AS name, u.avatar_url AS image_url, uf.created_at
-       FROM user_follows uf
-       JOIN users u ON u.id = uf.following_id
-       WHERE uf.follower_id = ? AND u.account_status = 'active' AND u.deleted_at IS NULL
-       ORDER BY uf.created_at DESC`,
-      [userId],
-    );
+    const rows = await playerFavoritesRepository.findFollowedCoaches(userId);
     return rows.map((r: any) => ({
       id: r.id,
       type: 'coach' as const,
@@ -295,16 +168,11 @@ class PlayerService {
   }
 
   async removeFavoriteCoach(userId: number, coachId: number): Promise<void> {
-    const pool = getPool();
-    await pool.execute('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?', [userId, coachId]);
+    await playerFavoritesRepository.unfollowCoach(userId, coachId);
   }
 
   async getDevices(userId: number): Promise<PlayerDevice[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      'SELECT id, device_name, device_type, os, browser, last_seen_at AS last_active_at, created_at FROM user_devices WHERE user_id = ? ORDER BY last_seen_at DESC',
-      [userId],
-    );
+    const rows = await playerDevicesRepository.findDevices(userId);
     return rows.map((r: any) => ({
       id: r.id,
       device_name: r.device_name ?? undefined,
@@ -317,22 +185,12 @@ class PlayerService {
   }
 
   async removeDevice(userId: number, deviceId: number): Promise<void> {
-    const pool = getPool();
-    const [result] = await pool.execute<any>('DELETE FROM user_devices WHERE id = ? AND user_id = ?', [deviceId, userId]);
-    if (result.affectedRows === 0) throw new Error('Device not found or does not belong to you');
+    const affectedRows = await playerDevicesRepository.deleteOwnedDevice(userId, deviceId);
+    if (affectedRows === 0) throw new Error('Device not found or does not belong to you');
   }
 
   async getAchievements(userId: number): Promise<PlayerAchievement[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT uta.id, uta.achievement_key AS \`key\`, a.title, a.description, a.icon_url, uta.unlocked_at,
-              uta.progress, a.max_progress
-       FROM user_targeted_achievements uta
-       JOIN achievements a ON a.achievement_key = uta.achievement_key
-       WHERE uta.user_id = ? AND uta.is_hidden = 0
-       ORDER BY uta.unlocked_at DESC`,
-      [userId],
-    );
+    const rows = await playerAchievementsRepository.findVisibleAchievements(userId);
     if (rows.length > 0) {
       return rows.map((r: any) => ({
         id: r.id,

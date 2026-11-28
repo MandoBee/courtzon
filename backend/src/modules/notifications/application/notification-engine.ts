@@ -1,6 +1,7 @@
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { dispatchToUser, dispatchByRole, dispatchByOrg, dispatchByPermission } from './dispatcher.service.js';
 import { notificationRepository } from '../infrastructure/repositories/notification.repository.js';
+import { notificationExternalDataRepository } from '../infrastructure/repositories/notification-external-data.repository.js';
 import { tournamentNotificationService } from './tournament-notification.service.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import type { NotificationAction } from '@courtzon/shared';
@@ -90,11 +91,7 @@ const eventGroups: EventGroupConfig[] = [
         }, { aggregateType: 'match', aggregateId: String(0), aggregateVersion: 1 });
       }
       const { scheduleBookingReminder } = await import('./scheduler.service.js');
-      const { getPool } = await import('../../../database/mysql.js');
-      const pool = getPool();
-      const [bkRows] = await pool.execute<any>(
-        'SELECT user_id, start_at_utc FROM bookings WHERE id = ?', [data.bookingId],
-      );
+      const bkRows = await notificationExternalDataRepository.findBookingForReminder(data.bookingId);
       if (bkRows.length) {
         const bk = bkRows[0];
         const startDate = new Date(bk.start_at_utc);
@@ -588,14 +585,7 @@ const eventGroups: EventGroupConfig[] = [
       // Notify all organizations with active relationships to this coach
       if (data.coachId) {
         try {
-          const { getPool } = await import('../../../database/mysql.js');
-          const pool = getPool();
-          const [orgRows] = await pool.execute(
-            `SELECT DISTINCT o.id, o.name FROM coach_org_agreements coa
-             JOIN organisations o ON o.id = coa.organisation_id
-             WHERE coa.coach_id = ? AND coa.status = 'active'`,
-            [data.coachId]
-          ) as any;
+          const orgRows = await notificationExternalDataRepository.findActiveCoachOrganisations(data.coachId) as any;
           const statusLabels: Record<string, string> = {
             'coach:platform-suspended': 'suspended by CourtZon and is temporarily unavailable',
             'coach:platform-activated': 'reactivated and is available again',

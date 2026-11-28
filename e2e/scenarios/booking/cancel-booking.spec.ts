@@ -62,11 +62,16 @@ test.describe('Cancel Booking', () => {
     const cancelTrigger = page.getByRole('button', { name: /cancel/i }).first();
     await cancelTrigger.click();
 
-    const reasonInput = page.locator('input').first();
+    const reasonInput = page.getByPlaceholder('Reason for cancellation');
     await reasonInput.fill('B2 automated cancellation');
 
-    const confirmCancel = page.getByRole('button', { name: /cancel/i }).first();
+    // The inline confirm button renders its untranslated key while `cancel` is
+    // also the trigger label. Wait for the confirm key explicitly so a second
+    // click cannot land on the still-mounted trigger and collapse the form.
+    const confirmCancel = page.getByRole('button', { name: /cancel_confirm/i }).first();
+    await confirmCancel.waitFor({ state: 'visible' });
     await confirmCancel.click();
+    await expect(page.getByText('booking.cancel_success')).toBeVisible({ timeout: 15_000 });
 
     // The detail page does not invalidate its own `['booking', id]` query
     // (`BookingDetailPage.tsx:70-75`), so reload to read the persisted state.

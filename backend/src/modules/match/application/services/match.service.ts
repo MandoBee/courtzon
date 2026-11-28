@@ -2,6 +2,9 @@ import { getPool } from '../../../../database/mysql.js';
 import { runProvidedTransaction } from '../../../../database/database.transaction.js';
 import type mysql from 'mysql2/promise';
 import { matchRepository } from '../../infrastructure/repositories/match.repository.js';
+import { matchLifecycleRepository } from '../../infrastructure/repositories/match-lifecycle.repository.js';
+import { participantRepository } from '../../infrastructure/repositories/participant.repository.js';
+import { waitingListRepository } from '../../infrastructure/repositories/waiting-list.repository.js';
 import { matchEventPublisher } from '../events/match-event-publisher.js';
 import { matchmakingService } from './matchmaking.service.js';
 import { invitationService } from './invitation.service.js';
@@ -17,8 +20,6 @@ import type { MatchResultOutcome, MatchResultSubmissionStatus } from '../../../m
 import { matchResultRepository } from '../../../match-result/infrastructure/match-result.repository.js';
 import { AppError } from '../../../../shared/errors/app-error.js';
 import { createModuleLogger } from '../../../../shared/utils/logger.js';
-
-type RowData = mysql.RowDataPacket[];
 
 const log = createModuleLogger('match');
 
@@ -37,21 +38,13 @@ export class MatchService {
 
     const pool = getPool();
 
-    const [existing] = await pool.execute<RowData>(
-      'SELECT id FROM matches WHERE booking_id = ?', [bookingId]
-    );
+    const existing = await matchLifecycleRepository.findMatchIdByBooking(bookingId);
     if (existing.length) {
       log.info({ bookingId, matchId: (existing[0] as any).id }, 'Match already exists for booking — skipping');
       return null;
     }
 
-    const [rows] = await pool.execute<RowData>(
-      `SELECT b.id, b.user_id, b.resource_id, r.sport_id,
-              b.booking_date, b.start_time, b.end_time
-       FROM bookings b
-       JOIN resources r ON r.id = b.resource_id
-       WHERE b.id = ?`, [bookingId]
-    );
+    const rows = await matchLifecycleRepository.findBookingForMatch(bookingId);
     if (!rows.length) {
       log.warn({ bookingId }, 'Booking not found in database for match creation');
       return null;
@@ -61,6 +54,9 @@ export class MatchService {
     const bk = rows[0] as any;
 
     const conn = await pool.getConnection();
+    // Set once COMMIT succeeds; post-commit reads/events must never turn into a
+    // ROLLBACK on the same (already committed) connection.
+    let committed = false;
     try {
       await conn.beginTransaction();
 
@@ -86,19 +82,17 @@ export class MatchService {
       // matches keep a NULL side (legacy fallback preserved).
       const hostSide = assignNextParticipantSide(formatSnapshot, []);
 
-      const [matchResult] = await conn.execute<mysql.ResultSetHeader>(
-        `INSERT INTO matches (type, status, booking_id, sport_id, format_id, format_snapshot, rule_set_id, rule_snapshot)
-         VALUES ('public', 'open', ?, ?, ?, ?, ?, ?)`,
-        [bookingId, bk.sport_id, formatId, formatSnapshot ? JSON.stringify(formatSnapshot) : null, ruleSetId, ruleSnapshot ? JSON.stringify(ruleSnapshot) : null]
+      const matchId = await matchLifecycleRepository.insertPublicMatch(
+        bookingId,
+        bk.sport_id,
+        formatId,
+        formatSnapshot ? JSON.stringify(formatSnapshot) : null,
+        ruleSetId,
+        ruleSnapshot ? JSON.stringify(ruleSnapshot) : null,
+        conn,
       );
-      const matchId = matchResult.insertId;
 
-      const [mmRows] = await conn.execute<RowData>(
-        `SELECT min_age, max_age, target_gender, target_level_id,
-                max_players, deadline, auto_apply
-         FROM booking_matchmaking_requests WHERE booking_id = ?`, [bookingId]
-      );
-      const mm = (mmRows as any[])[0] || {};
+      const mm: any = await matchLifecycleRepository.findBookingMatchmakingRequest(bookingId, conn) || {};
       // max_players on the booking request is the number of ADDITIONAL players
       // to accept (EXCLUDING the creator/host). public_match_details.max_players
       // is compared against participantCount (which INCLUDES the host), so we
@@ -106,24 +100,29 @@ export class MatchService {
       const additionalPlayers = Number(mm.max_players) > 0 ? Number(mm.max_players) : 2;
       const totalMaxPlayers = additionalPlayers + 1;
 
-      await conn.execute(
-        `INSERT INTO public_match_details
-         (match_id, creator_id, visibility, auto_accept, max_players,
-          min_age, max_age, target_gender, target_level_id, deadline)
-         VALUES (?, ?, 'public', ?, ?, ?, ?, ?, ?, ?)`,
-        [matchId, bk.user_id, mm.auto_apply || 0, totalMaxPlayers,
-         mm.min_age || null, mm.max_age || null,
-         mm.target_gender || 'any', mm.target_level_id || null,
-         mm.deadline || null]
+      await matchLifecycleRepository.insertPublicDetails(
+        matchId,
+        bk.user_id,
+        mm.auto_apply || 0,
+        totalMaxPlayers,
+        mm.min_age || null,
+        mm.max_age || null,
+        mm.target_gender || 'any',
+        mm.target_level_id || null,
+        mm.deadline || null,
+        conn,
       );
 
-      await conn.execute(
-        `INSERT INTO match_participants (match_id, user_id, role, side, team_index, joined_at)
-         VALUES (?, ?, 'host', ?, ?, NOW())`,
-        [matchId, bk.user_id, hostSide?.side ?? null, hostSide?.teamIndex ?? null]
+      await participantRepository.insertHost(
+        matchId,
+        bk.user_id,
+        hostSide?.side ?? null,
+        hostSide?.teamIndex ?? null,
+        conn,
       );
 
       await conn.commit();
+      committed = true;
 
       const match = await matchRepository.findById(matchId);
       if (!match) {
@@ -151,7 +150,9 @@ export class MatchService {
 
       return match;
     } catch (err) {
-      await conn.rollback();
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -159,7 +160,7 @@ export class MatchService {
   }
 
   /**
-   * Group 5A — create a Match for a tournament (the Tournament engine is an
+   * Group 5A - create a Match for a tournament (the Tournament engine is an
    * ORCHESTRATOR of the shared Match domain). This is the SAME Match entity,
    * format/rule freezing and participant-side assignment used everywhere else —
    * no parallel match system.
@@ -183,28 +184,34 @@ export class MatchService {
     const pool = getPool();
     const external = input.conn;
     const conn = external ?? await pool.getConnection();
+    let committed = false;
     try {
       if (!external) await conn.beginTransaction();
 
-      const [matchResult] = await conn.execute<mysql.ResultSetHeader>(
-        `INSERT INTO matches (type, status, booking_id, sport_id, tournament_id, format_id, format_snapshot, rule_set_id, rule_snapshot)
-         VALUES ('public', 'closed', NULL, ?, ?, ?, ?, ?, ?)`,
-        [input.sportId, input.tournamentId, input.formatId,
-         JSON.stringify(input.formatSnapshot), input.ruleSetId, JSON.stringify(input.ruleSnapshot)],
-      );
-      const matchId = matchResult.insertId;
+      const matchId = await matchLifecycleRepository.insertTournamentMatch({
+        sportId: input.sportId,
+        tournamentId: input.tournamentId,
+        formatId: input.formatId,
+        formatSnapshot: input.formatSnapshot,
+        ruleSetId: input.ruleSetId,
+        ruleSnapshot: input.ruleSnapshot,
+      }, conn);
 
-      for (const p of input.participants) {
-        await conn.execute(
-          `INSERT INTO match_participants (match_id, user_id, role, side, team_index, joined_at)
-           VALUES (?, ?, ?, ?, ?, NOW())`,
-          [matchId, p.userId, p.role ?? 'joiner', p.side, p.teamIndex],
-        );
-      }
+      await participantRepository.insertSeeds(
+        matchId,
+        input.participants.map((p) => ({
+          userId: p.userId,
+          role: p.role ?? 'joiner',
+          side: p.side,
+          teamIndex: p.teamIndex,
+        })),
+        conn,
+      );
 
       if (!external) await conn.commit();
+      committed = true;
 
-      // G9-C — read back through the SAME connection when the caller owns the
+      // G9-C - read back through the SAME connection when the caller owns the
       // transaction: an uncommitted row is invisible to a separate pool
       // connection, so a cross-connection read would wrongly report "not found".
       const match = await matchRepository.findById(matchId, external);
@@ -227,7 +234,9 @@ export class MatchService {
 
       return match;
     } catch (err) {
-      if (!external) await conn.rollback();
+      if (!external && !committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       if (!external) conn.release();
@@ -293,10 +302,7 @@ export class MatchService {
 
         match.transition('cancelled');
 
-        await conn.execute(
-          "UPDATE matches SET status = 'cancelled', updated_at = NOW() WHERE id = ?",
-          [matchId]
-        );
+        await matchLifecycleRepository.markCancelled(matchId, conn);
 
         await invitationService.expireByMatchId(matchId, conn);
         await joinRequestService.autoRejectPendingByMatchId(matchId, conn);
@@ -308,12 +314,8 @@ export class MatchService {
           match.participants.map((p) => p.userId).filter((id): id is number => id != null),
         )];
 
-        await conn.execute(
-          'DELETE FROM match_participants WHERE match_id = ?', [matchId]
-        );
-        await conn.execute(
-          'DELETE FROM waiting_list WHERE match_id = ?', [matchId]
-        );
+        await participantRepository.deleteByMatchId(matchId, conn);
+        await waitingListRepository.deleteByMatchId(matchId, conn);
 
         await matchEventPublisher.publish({
           type: 'match:cancelled',
@@ -387,10 +389,7 @@ export class MatchService {
           return;
         }
         match.transition('cancelled');
-        await conn.execute(
-          "UPDATE matches SET status = 'cancelled', updated_at = NOW() WHERE id = ?",
-          [matchId],
-        );
+        await matchLifecycleRepository.markCancelled(matchId, conn);
         // NON-DESTRUCTIVE — match_participants are preserved (roster/history).
         await matchEventPublisher.publish({
           type: 'match:cancelled',
@@ -413,10 +412,7 @@ export class MatchService {
 
         match.transition('closed');
 
-        await conn.execute(
-          "UPDATE matches SET status = 'closed', updated_at = NOW() WHERE id = ?",
-          [matchId]
-        );
+        await matchLifecycleRepository.markClosed(matchId, conn);
 
         await invitationService.expireByMatchId(matchId, conn);
 

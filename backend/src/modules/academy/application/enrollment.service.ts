@@ -49,6 +49,7 @@ class EnrollmentService {
     player_id: number; program_id: number; group_id?: number; membership_id?: number;
   }): Promise<any> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
 
@@ -90,11 +91,14 @@ class EnrollmentService {
       }, conn);
 
       await conn.commit();
+      committed = true;
       const enrollment = await enrollmentRepository.getById(id);
       await this.notifyEnrollResult(enrollment, program);
       return enrollment;
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -132,6 +136,7 @@ class EnrollmentService {
    */
   async cancel(id: number): Promise<void> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const enrollment = await enrollmentRepository.getByIdForUpdate(id, conn);
@@ -146,9 +151,12 @@ class EnrollmentService {
       }
 
       await conn.commit();
+      committed = true;
       await this.notifyLifecycle(enrollment, 'academy:enrollment-cancelled');
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -164,6 +172,7 @@ class EnrollmentService {
    */
   async complete(id: number): Promise<void> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const enrollment = await enrollmentRepository.getByIdForUpdate(id, conn);
@@ -178,9 +187,12 @@ class EnrollmentService {
       }
 
       await conn.commit();
+      committed = true;
       await this.notifyLifecycle(enrollment, 'academy:enrollment-completed');
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -254,6 +266,7 @@ class EnrollmentService {
    */
   async promote(id: number, actorId: number, opts: PromoteOptions = {}): Promise<any> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
 
@@ -301,6 +314,7 @@ class EnrollmentService {
       if (!updated) throw new ConflictError('Enrollment could not be promoted', ErrorCodes.ACADEMY_INVALID_TRANSITION);
 
       await conn.commit();
+      committed = true;
 
       await recordAudit({
         actorId,
@@ -325,7 +339,9 @@ class EnrollmentService {
 
       return enrollmentRepository.getById(id);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();

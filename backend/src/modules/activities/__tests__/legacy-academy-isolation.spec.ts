@@ -30,7 +30,7 @@ describe('PHASE 0/G2 — RBAC consumer uses the NEW Academy model', () => {
 });
 
 describe('PHASE 0/G2 — CRM consumer uses player_id (not user_id)', () => {
-  const src = () => read('../../crm/presentation/crm.controller.ts');
+  const src = () => read('../../crm/infrastructure/repositories/crm-presentation.repository.ts');
 
   it('never queries academy_enrollments by the removed user_id column', () => {
     expect(src()).not.toMatch(/academy_enrollments (?:ae )?WHERE ae?\.?user_id/);
@@ -44,7 +44,7 @@ describe('PHASE 0/G2 — CRM consumer uses player_id (not user_id)', () => {
 });
 
 describe('PHASE 0/G2 — Player Academy counts use the new status model', () => {
-  const src = () => read('../../player-experience/application/player.service.ts');
+  const src = () => read('../../player-experience/infrastructure/repositories/player-dashboard.repository.ts');
 
   it('never filters academy_enrollments by the removed legacy status `active`', () => {
     expect(src()).not.toMatch(/academy_enrollments\b[\s\S]{0,120}status = 'active'/);
@@ -57,17 +57,17 @@ describe('PHASE 0/G2 — Player Academy counts use the new status model', () => 
 });
 
 describe('PHASE 0/G2 — Org portal Academy counts use the new model', () => {
-  const src = () => read('../../organisations/presentation/org-portal.controller.ts');
+  const src = () => read('../../organisations/infrastructure/repositories/org-portal-presentation.repository.ts');
 
-  it('listOrgAcademiesHandler no longer joins the removed category_id / legacy status', () => {
-    const fn = src().match(/listOrgAcademiesHandler[\s\S]*?ORDER BY ap\.created_at DESC/)?.[0] ?? '';
+  it('listOrgAcademies no longer joins the removed category_id / legacy status', () => {
+    const fn = src().match(/listOrgAcademies[\s\S]*?ORDER BY ap\.created_at DESC/)?.[0] ?? '';
     expect(fn).not.toContain('academy_categories');
     expect(fn).not.toContain('ap.category_id');
     expect(fn).not.toContain("ae.status = 'enrolled'");
   });
 
   it('counts enrolled as status = confirmed and waiting as status = waiting', () => {
-    const fn = src().match(/listOrgAcademiesHandler[\s\S]*?ORDER BY ap\.created_at DESC/)?.[0] ?? '';
+    const fn = src().match(/listOrgAcademies[\s\S]*?ORDER BY ap\.created_at DESC/)?.[0] ?? '';
     expect(fn).toContain("ae.status = 'confirmed'");
     expect(fn).toContain("ae.status = 'waiting'");
   });

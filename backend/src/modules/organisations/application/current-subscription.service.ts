@@ -20,9 +20,8 @@
 
 import type mysql from 'mysql2/promise';
 import { getPool } from '../../../database/mysql.js';
-import { nonExpiredSubscriptionCondition, deriveEffectiveStatus } from '../../../shared/utils/subscription-validator.js';
-
-type RowData = mysql.RowDataPacket[];
+import { deriveEffectiveStatus } from '../../../shared/utils/subscription-validator.js';
+import { currentSubscriptionRepository } from '../infrastructure/repositories/current-subscription.repository.js';
 
 // ── Canonical DTO ─────────────────────────────────────────────
 
@@ -102,36 +101,11 @@ export async function getCurrentSubscription(
   // subscription that governs today — every screen must agree on what
   // "current" means. Only when no effective row exists do we fall back to the
   // newest row of any status (expired/cancelled) for truthful admin display.
-  let rows: RowData = [];
-  if (options?.includeInactive) {
-    [rows] = await db.execute<RowData>(
-      `SELECT os.*
-       FROM organisation_subscriptions os
-       WHERE os.organisation_id = ? AND ${nonExpiredSubscriptionCondition('os')}
-       ORDER BY os.created_at DESC
-       LIMIT 1`,
-      [orgId],
-    );
-    if (!rows.length) {
-      [rows] = await db.execute<RowData>(
-        `SELECT os.*
-         FROM organisation_subscriptions os
-         WHERE os.organisation_id = ?
-         ORDER BY os.created_at DESC
-         LIMIT 1`,
-        [orgId],
-      );
-    }
-  } else {
-    [rows] = await db.execute<RowData>(
-      `SELECT os.*
-       FROM organisation_subscriptions os
-       WHERE os.organisation_id = ? AND ${nonExpiredSubscriptionCondition('os')}
-       ORDER BY os.created_at DESC
-       LIMIT 1`,
-      [orgId],
-    );
-  }
+  const rows = await currentSubscriptionRepository.findCurrentRows(
+    db,
+    orgId,
+    options?.includeInactive as boolean,
+  );
 
   if (!rows.length) {
     const empty: CurrentSubscription = {
@@ -193,10 +167,7 @@ export async function getCurrentSubscription(
   // name (e.g. a bare `{}` from suspend/resume or legacy rows) — the resolver
   // must never return 'Unknown' while a valid plan_id still exists.
   if (sub.plan_id && (!planName || isInternal === null)) {
-    const [planRows] = await db.execute<RowData>(
-      `SELECT sp.plan_name, sp.is_internal FROM subscription_plans sp WHERE sp.id = ?`,
-      [sub.plan_id],
-    );
+    const planRows = await currentSubscriptionRepository.findPlanIdentity(db, sub.plan_id);
     if (planRows.length) {
       if (!planName) planName = planRows[0].plan_name || '';
       if (isInternal === null) isInternal = !!planRows[0].is_internal;
@@ -205,14 +176,7 @@ export async function getCurrentSubscription(
 
   // Features / rates come from the live tables only when there is no snapshot at all.
   if (!fromSnapshot && sub.plan_id) {
-    const [featRows] = await db.execute<RowData>(
-      `SELECT sf.feature_key, sf.label, spf.value, sf.value_type
-       FROM subscription_plan_features spf
-       JOIN subscription_features sf ON sf.id = spf.feature_id
-       WHERE spf.plan_id = ?
-       ORDER BY sf.sort_order ASC`,
-      [sub.plan_id],
-    );
+    const featRows = await currentSubscriptionRepository.findPlanFeatures(db, sub.plan_id);
     features = featRows.map((f: any) => ({
       featureKey: f.feature_key,
       label: f.label,
@@ -220,10 +184,7 @@ export async function getCurrentSubscription(
       valueType: f.value_type,
     }));
 
-    const [rateRows] = await db.execute<RowData>(
-      `SELECT applicable_entity, amount, rate_type FROM subscription_plan_rates WHERE plan_id = ?`,
-      [sub.plan_id],
-    );
+    const rateRows = await currentSubscriptionRepository.findPlanRates(db, sub.plan_id);
     commissionRates = rateRows.map((r: any) => ({
       entity: r.applicable_entity,
       amount: Number(r.amount),

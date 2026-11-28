@@ -1,8 +1,10 @@
+import type mysql from 'mysql2/promise';
 import { getPool } from '../../../../database/mysql.js';
 import type { PlayerStatAttributes, TeamStatAttributes } from '../../domain/league.types.js';
 
-type RowData = import('mysql2').RowDataPacket[];
-type ResultSet = import('mysql2').ResultSetHeader;
+type RowData = mysql.RowDataPacket[];
+type ResultSet = mysql.ResultSetHeader;
+type Executor = mysql.Pool | mysql.PoolConnection;
 
 export class StatisticsRepository {
   async getPlayerStats(filters: {
@@ -90,6 +92,20 @@ export class StatisticsRepository {
       'DELETE FROM team_statistics WHERE division_id = ?',
       [divisionId],
     );
+  }
+
+  private resolve(executor?: Executor): Executor {
+    return executor ?? getPool();
+  }
+
+  async findSeasonIdByDivision(divisionId: number, executor?: Executor): Promise<number | undefined> {
+    const [rows] = await this.resolve(executor).query<RowData>(
+      `SELECT l.season_id FROM league_divisions ld
+       JOIN leagues l ON l.id = ld.league_id
+       WHERE ld.id = ?`,
+      [divisionId],
+    );
+    return (rows[0] as any)?.season_id;
   }
 }
 

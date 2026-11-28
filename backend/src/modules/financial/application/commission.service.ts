@@ -1,12 +1,10 @@
-import type mysql from 'mysql2/promise';
-import { getPool } from '../../../database/mysql.js';
 import { getCurrentSubscription, clearSubscriptionCache, getCommissionRate } from '../../organisations/application/current-subscription.service.js';
 import { commissionEntityLookupKeys } from '../../../shared/services/commission-mappers.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { commissionRateRepository } from '../infrastructure/repositories/commission-rate.repository.js';
 
 const log = createModuleLogger('commission');
-type RowData = mysql.RowDataPacket[];
 
 interface CommissionResult {
   rate: number;
@@ -18,17 +16,8 @@ interface CommissionResult {
 }
 
 export class CommissionService {
-  private pool: mysql.Pool;
-
-  constructor() {
-    this.pool = getPool();
-  }
-
   private async resolveOrgId(branchOrOrgId: number): Promise<number> {
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT organisation_id FROM branches WHERE id = ? AND deleted_at IS NULL`,
-      [branchOrOrgId]
-    );
+    const rows = await commissionRateRepository.findOrganisationId(branchOrOrgId);
     return rows.length ? rows[0].organisation_id : branchOrOrgId;
   }
 
@@ -48,13 +37,7 @@ export class CommissionService {
     const lookupKeys = commissionEntityLookupKeys(entityType);
 
     if (planId) {
-      const placeholders = lookupKeys.map(() => '?').join(', ');
-      const [rows] = await this.pool.execute<RowData>(
-        `SELECT amount, rate_type FROM subscription_plan_rates
-         WHERE plan_id = ? AND applicable_entity IN (${placeholders})
-         LIMIT 1`,
-        [planId, ...lookupKeys]
-      );
+      const rows = await commissionRateRepository.findPlanRates(planId, lookupKeys);
       if (rows.length) {
         return { rate: Number(rows[0].amount), rateType: rows[0].rate_type };
       }
@@ -84,13 +67,7 @@ export class CommissionService {
     // If snapshot didn't have rates, fall back to live subscription_plan_rates
     if (rate === 0 && !sub.fromSnapshot && sub.planId) {
       const lookupKeys = commissionEntityLookupKeys(entityType);
-      const placeholders = lookupKeys.map(() => '?').join(', ');
-      const [rows] = await this.pool.execute<RowData>(
-        `SELECT amount, rate_type FROM subscription_plan_rates
-         WHERE plan_id = ? AND applicable_entity IN (${placeholders})
-         LIMIT 1`,
-        [sub.planId, ...lookupKeys]
-      );
+      const rows = await commissionRateRepository.findPlanRates(sub.planId, lookupKeys);
       if (rows.length) {
         rate = Number(rows[0].amount);
         rateType = rows[0].rate_type;

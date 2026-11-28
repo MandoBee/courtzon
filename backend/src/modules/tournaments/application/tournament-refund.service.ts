@@ -1,4 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
 import { withTransaction } from '../../../database/database.transaction.js';
 import type { PoolConnection } from 'mysql2/promise';
 import { AppError, ConflictError, NotFoundError } from '../../../shared/errors/app-error.js';
@@ -6,6 +5,7 @@ import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
 import { tournamentRefundRequestRepository } from '../infrastructure/repositories/tournament-refund-request.repository.js';
+import { participantDrawRepository } from '../infrastructure/repositories/participant-draw.repository.js';
 import { gatewaySettlementService } from '../../settlement/application/gateway-settlement.service.js';
 import { emitTournamentScoped } from './tournament-realtime-scope.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
@@ -50,12 +50,7 @@ function isRegistrationOwner(registration: any, playerId: number, participant: R
 
 /** Row-lock the CURRENT draw row and report whether it is LOCKED. */
 async function currentDrawIsLocked(tournamentId: number, conn?: PoolConnection): Promise<boolean> {
-  const db = conn ?? getPool();
-  const [rows] = await db.execute(
-    `SELECT status FROM tournament_draws WHERE tournament_id = ? AND is_current = 1 FOR UPDATE`,
-    [tournamentId],
-  );
-  return (rows as any[])[0]?.status === 'locked';
+  return participantDrawRepository.isCurrentDrawLocked(tournamentId, conn);
 }
 
 async function assertDrawNotLockedAtExecution(tournamentId: number, conn: PoolConnection): Promise<void> {
@@ -322,12 +317,7 @@ class TournamentRefundService {
     if (!registration) return null;
     const participant = await tournamentRepository.findParticipantByRegistration(registrationId);
     if (!isRegistrationOwner(registration as any, playerId, participant)) return null;
-    const [rows] = await getPool().execute(
-      `SELECT * FROM tournament_registration_refund_requests
-       WHERE registration_id = ? ORDER BY id DESC LIMIT 1`,
-      [registrationId],
-    );
-    return (rows as any[])[0] ?? null;
+    return tournamentRefundRequestRepository.findLatestRawByRegistration(registrationId);
   }
 
   /**

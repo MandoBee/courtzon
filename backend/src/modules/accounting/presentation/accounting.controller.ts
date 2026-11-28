@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { getPool } from '../../../database/mysql.js';
+import { accountingPresentationRepository } from '../infrastructure/repositories/accounting-presentation.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { AppError, NotFoundError, ConflictError, ForbiddenError } from '../../../shared/errors/app-error.js';
@@ -10,9 +10,6 @@ import { coaValidator } from '../../financial/application/coa-validator.service.
 import { glProjectionService } from '../../financial/application/gl-projection.service.js';
 import { yearClosingService } from '../application/year-closing.service.js';
 import { calculateFiscalYearNetIncome } from '../application/year-close.netincome.js';
-import mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
 
 interface CoaNode {
   id: number;
@@ -41,26 +38,20 @@ interface ReportLine {
 }
 
 async function buildHierarchicalReport(
-  pool: mysql.Pool,
-  dateFilter: string,
-  params: any[],
+  from: any,
+  to: any,
   typeFilter: string[] | null,
   organisationId: number | null = null,
 ): Promise<ReportLine[]> {
-  // 1. Fetch COA tree (global + org-owned if scoped)
-  const coaAllParams: any[] = [];
-  let coaWhere = 'organisation_id IS NULL';
-  if (organisationId != null) {
-    coaWhere = '(organisation_id IS NULL OR organisation_id = ?)';
-    coaAllParams.push(organisationId);
-  }
-  const [coaRows] = await pool.execute<RowData>(
-    `SELECT id, code, name, type, normal_side, parent_id, organisation_id, is_system
-     FROM chart_of_accounts
-     WHERE ${coaWhere} AND is_active = 1
-     ORDER BY code`,
-    coaAllParams
-  );
+  // Data reads and SQL construction are owned by the repository. The unscoped
+  // (platform) report still aggregates EVERY ledger row and every active account,
+  // including org-owned ones (CZ-P6-001); org-scoped reports remain restricted.
+  const { coaRows, glRows } = await accountingPresentationRepository.getHierarchyReportData({
+    from,
+    to,
+    typeFilter,
+    organisationId,
+  });
 
   const coaMap = new Map<number, CoaNode>();
   const roots: CoaNode[] = [];
@@ -75,30 +66,6 @@ async function buildHierarchicalReport(
       roots.push(node);
     }
   }
-
-  // 2. Fetch GL balances grouped by account
-  let typeClause = '';
-  if (typeFilter) {
-    const placeholders = typeFilter.map(() => '?').join(',');
-    typeClause = ` AND a.type IN (${placeholders})`;
-    params.push(...typeFilter);
-  }
-
-  let orgClause = '';
-  if (organisationId != null) {
-    orgClause = ' AND gl.organisation_id = ?';
-    params.push(organisationId);
-  }
-
-  const [glRows] = await pool.execute<RowData>(
-    `SELECT gl.account_id, COALESCE(SUM(gl.debit), 0) AS total_debits,
-            COALESCE(SUM(gl.credit), 0) AS total_credits
-     FROM general_ledger gl
-     JOIN chart_of_accounts a ON a.id = gl.account_id
-     WHERE 1=1${dateFilter}${typeClause}${orgClause}
-     GROUP BY gl.account_id`,
-    params
-  );
 
   const leafBalances = new Map<number, { debits: number; credits: number }>();
   for (const r of glRows as any[]) {
@@ -174,39 +141,23 @@ async function buildHierarchicalReport(
 }
 
 export async function getDashboardHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-
-  const [[coaCount]] = await pool.execute<RowData>('SELECT COUNT(*) AS cnt FROM chart_of_accounts WHERE is_active = 1');
-  const [[openPeriods]] = await pool.execute<RowData>("SELECT COUNT(*) AS cnt FROM accounting_periods WHERE status = 'open'");
-  const [[draftInvoices]] = await pool.execute<RowData>("SELECT COUNT(*) AS cnt FROM invoices WHERE status = 'draft'");
-  const [[issuedInvoices]] = await pool.execute<RowData>("SELECT COUNT(*) AS cnt FROM invoices WHERE status = 'issued'");
-  const [[paidInvoices]] = await pool.execute<RowData>("SELECT COUNT(*) AS cnt FROM invoices WHERE status = 'paid'");
-  const [[cancelledInvoices]] = await pool.execute<RowData>("SELECT COUNT(*) AS cnt FROM invoices WHERE status = 'cancelled'");
-  const [[taxCount]] = await pool.execute<RowData>('SELECT COUNT(*) AS cnt FROM tax_rates WHERE is_active = 1');
+  const counts = await accountingPresentationRepository.getDashboardCounts();
 
   return reply.send({
     data: {
-      total_accounts: Number((coaCount as any).cnt),
-      open_periods: Number((openPeriods as any).cnt),
-      draft_invoices: Number((draftInvoices as any).cnt),
-      issued_invoices: Number((issuedInvoices as any).cnt),
-      paid_invoices: Number((paidInvoices as any).cnt),
-      cancelled_invoices: Number((cancelledInvoices as any).cnt),
-      tax_rates: Number((taxCount as any).cnt),
+      total_accounts: Number((counts.coaCount as any).cnt),
+      open_periods: Number((counts.openPeriods as any).cnt),
+      draft_invoices: Number((counts.draftInvoices as any).cnt),
+      issued_invoices: Number((counts.issuedInvoices as any).cnt),
+      paid_invoices: Number((counts.paidInvoices as any).cnt),
+      cancelled_invoices: Number((counts.cancelledInvoices as any).cnt),
+      tax_rates: Number((counts.taxCount as any).cnt),
     },
   });
 }
 
 export async function listAccountsHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT a.*, p.name AS parent_name, p.code AS parent_code,
-            (SELECT COUNT(*) FROM chart_of_accounts WHERE parent_id = a.id AND is_active = 1) AS child_count
-     FROM chart_of_accounts a
-     LEFT JOIN chart_of_accounts p ON p.id = a.parent_id
-     WHERE a.is_active = 1
-     ORDER BY a.code`
-  );
+  const rows = await accountingPresentationRepository.listAccounts();
   // Compute approximate level from hierarchy
   const levelMap = new Map<number | null, number>();
   for (const r of rows as any[]) {
@@ -231,25 +182,19 @@ export async function listAccountsHandler(_request: FastifyRequest, reply: Fasti
 }
 
 export async function createAccountHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const userId = (request as any).userId;
 
   const parentId = body.parent_id ?? body.parentId ?? null;
   const orgId = body.organisation_id ?? body.organisationId ?? null;
 
-  const [existing] = await pool.execute<RowData>(
-    `SELECT id FROM chart_of_accounts WHERE code = ? AND (organisation_id = ? OR (? IS NULL AND organisation_id IS NULL))`,
-    [body.code, orgId, orgId]
-  );
+  const existing = await accountingPresentationRepository.findAccountByCodeAndOrg(body.code, orgId);
   if (existing.length) {
     throw new ConflictError('Account code already exists', ErrorCodes.ACCOUNT_CODE_EXISTS);
   }
 
   if (parentId != null) {
-    const [parent] = await pool.execute<RowData>(
-      'SELECT id, is_system, is_active FROM chart_of_accounts WHERE id = ?', [parentId]
-    );
+    const parent = await accountingPresentationRepository.findAccountParent(parentId);
     if (!(parent as any[]).length) {
       throw new AppError('Parent account does not exist', 400, 'VALIDATION_ERROR');
     }
@@ -266,12 +211,7 @@ export async function createAccountHandler(request: FastifyRequest, reply: Fasti
   const normalSide = body.normal_side ?? body.normalSide ?? null;
   const isSystem = body.is_system ?? body.isSystem ?? 0;
 
-  const [result] = await pool.execute<RowData>(
-    `INSERT INTO chart_of_accounts (code, name, type, normal_side, parent_id, is_system, is_active, organisation_id, description)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [body.code, body.name, body.type, normalSide, parentId, isSystem, body.isActive ?? 1, orgId, body.description || null]
-  );
-  const insertId = (result as any).insertId;
+  const insertId = await accountingPresentationRepository.insertAccount(body, normalSide, parentId, isSystem, orgId);
 
   recordAudit({
     actorId: userId,
@@ -287,14 +227,11 @@ export async function createAccountHandler(request: FastifyRequest, reply: Fasti
 }
 
 export async function updateAccountHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const body = request.body as any;
   const userId = (request as any).userId;
 
-  const [existing] = await pool.execute<RowData>(
-    `SELECT * FROM chart_of_accounts WHERE id = ?`, [Number(id)]
-  );
+  const existing = await accountingPresentationRepository.getAccountById(Number(id));
   if (!existing.length) {
     throw new NotFoundError('Account', ErrorCodes.ACCOUNT_NOT_FOUND);
   }
@@ -325,19 +262,13 @@ export async function updateAccountHandler(request: FastifyRequest, reply: Fasti
   // Never allow deactivating an account that is still referenced by active
   // event mappings — doing so would silently break accounting posting.
   if (wantsDeactivate) {
-    const [refs] = await pool.execute<RowData>(
-      `SELECT COUNT(*) AS cnt FROM accounting_event_mapping_lines WHERE account_id = ? AND is_active = 1`,
-      [Number(id)],
-    );
+    const refs = await accountingPresentationRepository.countActiveMappingsForAccount(Number(id));
     if (Number((refs as any[])[0].cnt) > 0) {
       throw new AppError('Account is referenced by active event mappings and cannot be deactivated', 409, 'CONFLICT');
     }
   }
 
-  await pool.execute<RowData>(
-    `UPDATE chart_of_accounts SET name = COALESCE(?, name), description = COALESCE(?, description), is_active = COALESCE(?, is_active) WHERE id = ?`,
-    [body.name ?? null, body.description ?? null, body.isActive ?? null, Number(id)]
-  );
+  await accountingPresentationRepository.updateAccount(Number(id), body);
 
   recordAudit({
     actorId: userId,
@@ -364,39 +295,19 @@ export async function updateAccountHandler(request: FastifyRequest, reply: Fasti
  * the global catalog or other organisations.
  */
 export async function listOrgAccountsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const organisationId = request.query && (request.query as any).organisationId
     ? Number((request.query as any).organisationId) : null;
   if (organisationId == null) {
     throw new AppError('organisationId query param is required', 400, 'VALIDATION_ERROR');
   }
 
-  const [global] = await pool.execute<RowData>(
-    `SELECT a.*, p.name AS parent_name, p.code AS parent_code,
-            (SELECT COUNT(*) FROM chart_of_accounts WHERE parent_id = a.id AND is_active = 1) AS child_count
-     FROM chart_of_accounts a
-     LEFT JOIN chart_of_accounts p ON p.id = a.parent_id
-     WHERE a.organisation_id IS NULL AND a.is_active = 1
-     ORDER BY a.code`
-  );
+  const global = await accountingPresentationRepository.listGlobalAccounts();
 
-  const [customs] = await pool.execute<RowData>(
-    `SELECT account_id, is_visible, display_name
-     FROM organisation_coa_customizations WHERE organisation_id = ?`,
-    [organisationId],
-  );
+  const customs = await accountingPresentationRepository.listCustomizations(organisationId);
   const customMap = new Map<number, any>();
   for (const c of customs as any[]) customMap.set(c.account_id, c);
 
-  const [orgAccts] = await pool.execute<RowData>(
-    `SELECT a.*, p.name AS parent_name, p.code AS parent_code,
-            (SELECT COUNT(*) FROM chart_of_accounts WHERE parent_id = a.id AND is_active = 1) AS child_count
-     FROM chart_of_accounts a
-     LEFT JOIN chart_of_accounts p ON p.id = a.parent_id
-     WHERE a.organisation_id = ? AND a.is_active = 1
-     ORDER BY a.code`,
-    [organisationId],
-  );
+  const orgAccts = await accountingPresentationRepository.listOrgOwnedAccounts(organisationId);
 
   const decorate = (rows: any[]) => rows.map((r: any) => {
     const c = customMap.get(r.id);
@@ -446,7 +357,6 @@ export async function listOrgAccountsHandler(request: FastifyRequest, reply: Fas
 
 /** Upsert a per-organisation visibility/rename override for a global L4 account. */
 export async function upsertOrgCustomizationHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { accountId } = request.params as any;
   const body = request.body as any;
   const userId = (request as any).userId;
@@ -456,9 +366,7 @@ export async function upsertOrgCustomizationHandler(request: FastifyRequest, rep
     throw new AppError('organisationId is required', 400, 'VALIDATION_ERROR');
   }
 
-  const [acct] = await pool.execute<RowData>(
-    'SELECT id, organisation_id FROM chart_of_accounts WHERE id = ?', [Number(accountId)],
-  );
+  const acct = await accountingPresentationRepository.getAccountOwnership(Number(accountId));
   if (!(acct as any[]).length) {
     throw new NotFoundError('Account', ErrorCodes.ACCOUNT_NOT_FOUND);
   }
@@ -471,12 +379,7 @@ export async function upsertOrgCustomizationHandler(request: FastifyRequest, rep
   const isVisible = body.isVisible == null ? 1 : (body.isVisible ? 1 : 0);
   const displayName = body.displayName ?? null;
 
-  await pool.execute(
-    `INSERT INTO organisation_coa_customizations (organisation_id, account_id, is_visible, display_name)
-     VALUES (?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE is_visible = VALUES(is_visible), display_name = VALUES(display_name)`,
-    [organisationId, Number(accountId), isVisible, displayName],
-  );
+  await accountingPresentationRepository.upsertCustomization(organisationId, Number(accountId), isVisible, displayName);
 
   recordAudit({
     actorId: userId,
@@ -493,7 +396,6 @@ export async function upsertOrgCustomizationHandler(request: FastifyRequest, rep
 
 /** Remove an organisation's override, restoring the global default presentation. */
 export async function resetOrgCustomizationHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { accountId } = request.params as any;
   const organisationId = (request.query as any).organisationId
     ? Number((request.query as any).organisationId) : null;
@@ -503,10 +405,7 @@ export async function resetOrgCustomizationHandler(request: FastifyRequest, repl
     throw new AppError('organisationId query param is required', 400, 'VALIDATION_ERROR');
   }
 
-  await pool.execute(
-    'DELETE FROM organisation_coa_customizations WHERE organisation_id = ? AND account_id = ?',
-    [organisationId, Number(accountId)],
-  );
+  await accountingPresentationRepository.deleteCustomization(organisationId, Number(accountId));
 
   recordAudit({
     actorId: userId,
@@ -541,21 +440,8 @@ function scopedRequest(request: FastifyRequest): FastifyRequest {
 }
 
 export async function orgDashboardHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const orgId = orgIdFromRequest(request);
-
-  const [[visibleAccounts]] = await pool.execute<RowData>(
-    `SELECT COUNT(*) AS cnt FROM chart_of_accounts a
-     WHERE (a.organisation_id = ? AND a.is_active = 1)
-        OR (a.organisation_id IS NULL AND a.is_active = 1 AND a.is_system = 1
-            AND NOT EXISTS (SELECT 1 FROM organisation_coa_customizations c
-                            WHERE c.organisation_id = ? AND c.account_id = a.id AND c.is_visible = 0))`,
-    [orgId, orgId],
-  );
-  const [[draftInvoices]] = await pool.execute<RowData>(`SELECT COUNT(*) AS cnt FROM invoices WHERE organisation_id = ? AND status = 'draft'`, [orgId]);
-  const [[issuedInvoices]] = await pool.execute<RowData>(`SELECT COUNT(*) AS cnt FROM invoices WHERE organisation_id = ? AND status = 'issued'`, [orgId]);
-  const [[paidInvoices]] = await pool.execute<RowData>(`SELECT COUNT(*) AS cnt FROM invoices WHERE organisation_id = ? AND status = 'paid'`, [orgId]);
-  const [[cancelledInvoices]] = await pool.execute<RowData>(`SELECT COUNT(*) AS cnt FROM invoices WHERE organisation_id = ? AND status = 'cancelled'`, [orgId]);
+  const counts = await accountingPresentationRepository.getOrgDashboardCounts(orgId);
 
   let netIncome = 0;
   try {
@@ -565,11 +451,11 @@ export async function orgDashboardHandler(request: FastifyRequest, reply: Fastif
 
   return reply.send({
     data: {
-      visible_accounts: Number((visibleAccounts as any).cnt),
-      draft_invoices: Number((draftInvoices as any).cnt),
-      issued_invoices: Number((issuedInvoices as any).cnt),
-      paid_invoices: Number((paidInvoices as any).cnt),
-      cancelled_invoices: Number((cancelledInvoices as any).cnt),
+      visible_accounts: Number((counts.visibleAccounts as any).cnt),
+      draft_invoices: Number((counts.draftInvoices as any).cnt),
+      issued_invoices: Number((counts.issuedInvoices as any).cnt),
+      paid_invoices: Number((counts.paidInvoices as any).cnt),
+      cancelled_invoices: Number((counts.cancelledInvoices as any).cnt),
       net_income: Math.round(netIncome * 100) / 100,
     },
   });
@@ -654,16 +540,11 @@ export async function orgYearCloseReopenHandler(request: FastifyRequest, reply: 
  * hidden by the org's COA customisation), and is an L4 postable account.
  */
 async function validateOrgJournalAccounts(organisationId: number, accountIds: number[]): Promise<void> {
-  const pool = getPool();
   const ids = [...new Set(accountIds.filter((n) => Number.isFinite(n) && n > 0))];
   if (ids.length === 0) {
     throw new AppError('At least one valid account is required', 400, 'VALIDATION_ERROR');
   }
-  const placeholders = ids.map(() => '?').join(',');
-  const [rows] = await pool.execute<RowData>(
-    `SELECT id, organisation_id, is_active FROM chart_of_accounts WHERE id IN (${placeholders})`,
-    ids,
-  );
+  const rows = await accountingPresentationRepository.findAccountsByIds(ids);
   const found = new Map((rows as any[]).map((r: any) => [r.id, r]));
   for (const id of ids) {
     const acct = found.get(id);
@@ -673,10 +554,7 @@ async function validateOrgJournalAccounts(organisationId: number, accountIds: nu
       throw new AppError(`Account ${id} belongs to another organisation`, 403, 'FORBIDDEN');
     }
     if (acct.organisation_id == null) {
-      const [hidden] = await pool.execute<RowData>(
-        `SELECT 1 FROM organisation_coa_customizations WHERE organisation_id = ? AND account_id = ? AND is_visible = 0 LIMIT 1`,
-        [organisationId, id],
-      );
+      const hidden = await accountingPresentationRepository.findHiddenCustomization(organisationId, id);
       if ((hidden as any[]).length) {
         throw new AppError(`Account ${id} is hidden for this organisation`, 400, 'VALIDATION_ERROR');
       }
@@ -704,23 +582,9 @@ export async function orgJournalCreateHandler(request: FastifyRequest, reply: Fa
 
 /** Organisation-scoped manual journal list (own journals only). */
 export async function orgJournalListHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const organisationId = orgIdFromRequest(request);
   const query = request.query as any;
-  const conditions = ['gl.organisation_id = ?', "gl.reference_type = 'journal'"];
-  const params: any[] = [organisationId];
-  if (query.from) { conditions.push('gl.entry_date >= ?'); params.push(query.from); }
-  if (query.to) { conditions.push('gl.entry_date <= ?'); params.push(query.to); }
-
-  const [rows] = await pool.execute<RowData>(
-    `SELECT gl.*, a.code AS account_code, a.name AS account_name
-     FROM general_ledger gl
-     JOIN chart_of_accounts a ON a.id = gl.account_id
-     WHERE ${conditions.join(' AND ')}
-     ORDER BY gl.entry_date DESC, gl.id DESC
-     LIMIT 500`,
-    params,
-  );
+  const rows = await accountingPresentationRepository.listOrgJournal(organisationId, { from: query.from, to: query.to });
   return reply.send({ data: rows });
 }
 
@@ -745,21 +609,13 @@ export async function orgJournalEntriesHandler(request: FastifyRequest, reply: F
 }
 
 export async function listPeriodsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
-
-  const orgWhere = organisationId != null ? 'organisation_id = ?' : '1=1';
-  const params: any[] = organisationId != null ? [organisationId] : [];
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM accounting_periods WHERE ${orgWhere} ORDER BY fiscal_year DESC, period_number DESC`,
-    params
-  );
+  const rows = await accountingPresentationRepository.listPeriods(organisationId);
   return reply.send({ data: rows });
 }
 
 export async function generatePeriodsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const query = request.query as any;
   const userId = (request as any).userId;
@@ -769,11 +625,7 @@ export async function generatePeriodsHandler(request: FastifyRequest, reply: Fas
   const organisationId = query.organisationId ? Number(query.organisationId)
     : body.organisationId ? Number(body.organisationId) : null;
 
-  const orgWhere = organisationId != null ? 'organisation_id = ?' : 'organisation_id IS NULL';
-  const orgParams: any[] = organisationId != null ? [organisationId] : [];
-  const [existing] = await pool.execute<RowData>(
-    `SELECT id FROM accounting_periods WHERE fiscal_year = ? AND ${orgWhere}`, [fiscalYear, ...orgParams]
-  );
+  const existing = await accountingPresentationRepository.findPeriodsForFiscalYear(fiscalYear, organisationId);
   if (existing.length) {
     return reply.status(409).send({ error: 'CONFLICT', message: `Periods already exist for fiscal year ${fiscalYear}` });
   }
@@ -790,22 +642,7 @@ export async function generatePeriodsHandler(request: FastifyRequest, reply: Fas
     ]);
   }
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    for (const p of periods) {
-      await conn.execute(
-        `INSERT INTO accounting_periods (organisation_id, fiscal_year, period_number, start_date, end_date) VALUES (?, ?, ?, ?, ?)`,
-        p
-      );
-    }
-    await conn.commit();
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  await accountingPresentationRepository.createAccountingPeriods(periods);
 
   recordAudit({
     actorId: userId,
@@ -821,7 +658,6 @@ export async function generatePeriodsHandler(request: FastifyRequest, reply: Fas
 }
 
 export async function closePeriodHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const query = request.query as any;
   const userId = (request as any).userId;
@@ -829,12 +665,8 @@ export async function closePeriodHandler(request: FastifyRequest, reply: Fastify
   // the period must belong to that organisation — another org's (or a platform)
   // period is never touched.
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
-  const orgWhere = organisationId != null ? ' AND organisation_id = ?' : '';
-  const orgParams: any[] = organisationId != null ? [organisationId] : [];
 
-  const [existing] = await pool.execute<RowData>(
-    `SELECT * FROM accounting_periods WHERE id = ?${orgWhere}`, [Number(id), ...orgParams]
-  );
+  const existing = await accountingPresentationRepository.findPeriodById(Number(id), organisationId);
   if (!existing.length) {
     throw new NotFoundError('Period', ErrorCodes.PERIOD_NOT_FOUND);
   }
@@ -842,10 +674,7 @@ export async function closePeriodHandler(request: FastifyRequest, reply: Fastify
     throw new AppError('Period is already closed', 409, 'CONFLICT', { code: ErrorCodes.PERIOD_ALREADY_CLOSED });
   }
 
-  await pool.execute<RowData>(
-    `UPDATE accounting_periods SET status = 'closed', closed_at = NOW(), closed_by = ? WHERE id = ?${orgWhere}`,
-    [userId, Number(id), ...orgParams]
-  );
+  await accountingPresentationRepository.closePeriod(Number(id), organisationId, userId);
 
   recordAudit({
     actorId: userId,
@@ -862,19 +691,14 @@ export async function closePeriodHandler(request: FastifyRequest, reply: Fastify
 }
 
 export async function openPeriodHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const query = request.query as any;
   const userId = (request as any).userId;
   // Organisation-scoped open: when organisationId is injected (scopedRequest)
   // the period must belong to that organisation.
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
-  const orgWhere = organisationId != null ? ' AND organisation_id = ?' : '';
-  const orgParams: any[] = organisationId != null ? [organisationId] : [];
 
-  const [existing] = await pool.execute<RowData>(
-    `SELECT * FROM accounting_periods WHERE id = ?${orgWhere}`, [Number(id), ...orgParams]
-  );
+  const existing = await accountingPresentationRepository.findPeriodById(Number(id), organisationId);
   if (!existing.length) {
     throw new NotFoundError('Period', ErrorCodes.PERIOD_NOT_FOUND);
   }
@@ -882,10 +706,7 @@ export async function openPeriodHandler(request: FastifyRequest, reply: FastifyR
     throw new AppError('Locked periods require year-close reopen authorization. Use POST /admin/accounting/year-close/reopen', 403, 'FORBIDDEN');
   }
 
-  await pool.execute<RowData>(
-    `UPDATE accounting_periods SET status = 'open', closed_at = NULL, closed_by = NULL WHERE id = ?${orgWhere}`,
-    [Number(id), ...orgParams]
-  );
+  await accountingPresentationRepository.openPeriod(Number(id), organisationId);
 
   recordAudit({
     actorId: userId,
@@ -903,53 +724,21 @@ export async function openPeriodHandler(request: FastifyRequest, reply: FastifyR
 
 // ── Tax Summary Handler ──
 export async function taxSummaryHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
   const userId = (request as any).userId;
   await validateOrgAccess(userId, organisationId);
 
-  let where = organisationId != null ? 'i.organisation_id = ?' : '1=1';
-  const params: any[] = [];
-  if (organisationId != null) params.push(organisationId);
-  if (query.from) { where += ' AND i.issue_date >= ?'; params.push(query.from); }
-  if (query.to) { where += ' AND i.issue_date <= ?'; params.push(query.to); }
-
-  const [salesStats] = await pool.execute<RowData>(
-    `SELECT ii.tax_treatment, ii.price_type, ii.tax_rate,
-            COUNT(DISTINCT i.id) AS invoice_count, SUM(ii.net_amount) AS total_net, SUM(ii.tax_amount) AS total_tax
-     FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
-     WHERE i.invoice_type = 'sales' AND i.status IN ('issued','paid','partially_paid') AND ${where}
-     GROUP BY ii.tax_treatment, ii.price_type, ii.tax_rate ORDER BY ii.tax_rate`,
-    params
-  );
-
-  const [purchaseStats] = await pool.execute<RowData>(
-    `SELECT ii.tax_treatment, SUM(ii.net_amount) AS total_net, SUM(ii.tax_amount) AS total_tax
-     FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
-     WHERE i.invoice_type = 'purchase' AND i.status IN ('issued','paid','partially_paid') AND ${where}
-     GROUP BY ii.tax_treatment`,
-    params
-  );
+  const filter = { organisationId, from: query.from, to: query.to };
+  const salesStats = await accountingPresentationRepository.getSalesTaxStats(filter);
+  const purchaseStats = await accountingPresentationRepository.getPurchaseTaxStats(filter);
 
   // Resolve effective tax accounts through the mapping architecture (concepts:
   // tax_liability, input_tax). No hard-coded account codes/names/IDs.
   const { accountingEngineService } = await import('../../financial/application/accounting-engine.service.js');
   const taxAccountIds = await accountingEngineService.resolveTaxAccountIds(organisationId);
 
-  const [accountingTax] = taxAccountIds.length > 0
-    ? await pool.execute<RowData>(
-        `SELECT coa.code, coa.name, coa.type,
-                COALESCE(SUM(gl.debit), 0) AS total_debits, COALESCE(SUM(gl.credit), 0) AS total_credits
-         FROM chart_of_accounts coa
-         LEFT JOIN general_ledger gl ON gl.account_id = coa.id ${organisationId != null ? 'AND gl.organisation_id = ?' : ''}
-         WHERE coa.id IN (${taxAccountIds.map(() => '?').join(',')})
-           AND coa.is_active = 1
-         GROUP BY coa.id, coa.code, coa.name, coa.type
-         ORDER BY coa.code`,
-        organisationId != null ? [organisationId, ...taxAccountIds] : taxAccountIds
-      )
-    : [];
+  const accountingTax = await accountingPresentationRepository.getAccountingTaxBalances(organisationId, taxAccountIds);
 
   return reply.send({
     data: {
@@ -962,97 +751,36 @@ export async function taxSummaryHandler(request: FastifyRequest, reply: FastifyR
 
 async function validateOrgAccess(userId: number, orgId: number | null): Promise<void> {
   if (orgId == null) return;
-  const pool = getPool();
 
-  const [ownerRows] = await pool.execute<RowData>(
-    `SELECT 1 FROM organisations WHERE id = ? AND owner_id = ? AND deleted_at IS NULL LIMIT 1`,
-    [orgId, userId],
-  );
-  if ((ownerRows as any[]).length) return;
-
-  const [memberRows] = await pool.execute<RowData>(
-    `SELECT 1 FROM user_organisations WHERE user_id = ? AND organisation_id = ? LIMIT 1`,
-    [userId, orgId],
-  );
-  if ((memberRows as any[]).length) return;
+  if (await accountingPresentationRepository.isOrganisationOwner(orgId, userId)) return;
+  if (await accountingPresentationRepository.isOrganisationMember(userId, orgId)) return;
 
   // Org staff assigned through the org portal hold org-scoped roles, not a
   // user_organisations row. Accept them the same way requireOrganisationAccess does.
-  const [scopedRows] = await pool.execute<RowData>(
-    `SELECT 1 FROM user_role_scopes urs
-     JOIN user_roles ur ON ur.id = urs.user_role_id
-     WHERE ur.user_id = ? AND urs.scope_type = 'organisation' AND urs.scope_id = ? AND ur.is_active = TRUE
-     LIMIT 1`,
-    [userId, orgId],
-  );
-  if ((scopedRows as any[]).length) return;
+  if (await accountingPresentationRepository.hasOrganisationRoleScope(userId, orgId)) return;
 
   throw new AppError('You do not have access to this organisation', 403, 'FORBIDDEN');
 }
 
-async function createDualEntry(
-  conn: mysql.PoolConnection,
-  p: {
-    sourceType: string; sourceId: number; eventType: string;
-    orgId: number | null; periodId: number; accountId: number;
-    entryDate: string; debit: number; credit: number;
-    refType: string; refId: string | number | null; userId: number;
-    description?: string | null;
-  },
-): Promise<void> {
-  const side: 'debit' | 'credit' = p.debit > 0 ? 'debit' : 'credit';
-  const amount = p.debit > 0 ? p.debit : p.credit;
-  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
-  const desc = p.description || '';
-
-  const [leResult] = await conn.execute<RowData>(
-    `INSERT INTO ledger_entries (transaction_id, source_type, source_id, event_type, period_id, organisation_id, chart_account_id, account_type, side, amount, currency, description, reference_id, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'EGP', ?, ?, ?)`,
-    [`dual_${p.sourceType}_${p.sourceId}_${Date.now()}`, p.sourceType, p.sourceId,
-     p.eventType, p.periodId, p.orgId, p.accountId, side, amount,
-     desc, String(p.accountId), now],
-  );
-  const leId = (leResult as any).insertId;
-
-  await conn.execute(
-    `INSERT INTO general_ledger (ledger_entry_id, organisation_id, period_id, account_id, entry_date, debit, credit, balance, reference_type, reference_id, description, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-    [leId, p.orgId, p.periodId, p.accountId, p.entryDate,
-     p.debit, p.credit, p.refType, p.refId, desc, p.userId],
-  );
-}
-
 export async function getTrialBalanceHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const userId = (request as any).userId;
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
 
   await validateOrgAccess(userId, organisationId);
 
-  let dateFilter = '';
-  const params: any[] = [];
-  if (query.from) { dateFilter += ' AND gl.entry_date >= ?'; params.push(query.from); }
-  if (query.to) { dateFilter += ' AND gl.entry_date <= ?'; params.push(query.to); }
-
-  const rows = await buildHierarchicalReport(pool, dateFilter, params, null, organisationId);
+  const rows = await buildHierarchicalReport(query.from, query.to, null, organisationId);
   return reply.send({ data: rows });
 }
 
 export async function getIncomeStatementHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const userId = (request as any).userId;
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
-  const params: any[] = [];
 
   await validateOrgAccess(userId, organisationId);
 
-  let dateFilter = '';
-  if (query.from) { dateFilter += ' AND gl.entry_date >= ?'; params.push(query.from); }
-  if (query.to) { dateFilter += ' AND gl.entry_date <= ?'; params.push(query.to); }
-
-  const rows = await buildHierarchicalReport(pool, dateFilter, params, ['revenue','expense','contra_revenue','contra_expense'], organisationId);
+  const rows = await buildHierarchicalReport(query.from, query.to, ['revenue','expense','contra_revenue','contra_expense'], organisationId);
 
   // Use shared canonical net income calculation when fiscal year is implied (no custom date range)
   let netIncome: number, netRevenue: number, netExpense: number, totalRevenue: number, totalExpense: number, totalContraRevenue: number, totalContraExpense: number;
@@ -1103,23 +831,17 @@ export async function getIncomeStatementHandler(request: FastifyRequest, reply: 
 }
 
 export async function getBalanceSheetHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
   const userId = (request as any).userId;
   const organisationId = query.organisationId ? Number(query.organisationId) : null;
-  const params: any[] = [];
 
   await validateOrgAccess(userId, organisationId);
 
-  let dateFilter = '';
-  if (query.asOf) { dateFilter = ' AND gl.entry_date <= ?'; params.push(query.asOf); }
-
-  const rows = await buildHierarchicalReport(pool, dateFilter, params, ['asset','liability','equity','contra_asset','contra_liability','contra_equity'], organisationId);
+  const rows = await buildHierarchicalReport(undefined, query.asOf, ['asset','liability','equity','contra_asset','contra_liability','contra_equity'], organisationId);
   return reply.send({ data: rows });
 }
 
 export async function getAccountLedgerHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { accountId } = request.params as any;
   const query = request.query as any;
   const userId = (request as any).userId;
@@ -1127,29 +849,20 @@ export async function getAccountLedgerHandler(request: FastifyRequest, reply: Fa
 
   await validateOrgAccess(userId, organisationId);
 
-  const [account] = await pool.execute<RowData>(
-    `SELECT * FROM chart_of_accounts WHERE id = ?`, [Number(accountId)]
-  );
+  const account = await accountingPresentationRepository.getAccountById(Number(accountId));
   if (!account.length) {
     throw new NotFoundError('Account', ErrorCodes.ACCOUNT_NOT_FOUND);
   }
 
-  let dateFilter = '';
-  let orgFilter = '';
-  const params: any[] = [Number(accountId)];
-  if (query.from) { dateFilter += ' AND entry_date >= ?'; params.push(query.from); }
-  if (query.to) { dateFilter += ' AND entry_date <= ?'; params.push(query.to); }
-  if (organisationId != null) { orgFilter = ' AND organisation_id = ?'; params.push(organisationId); }
-
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM general_ledger WHERE account_id = ?${dateFilter}${orgFilter} ORDER BY entry_date ASC, id ASC`,
-    params
-  );
+  const rows = await accountingPresentationRepository.getAccountLedgerEntries(Number(accountId), {
+    from: query.from,
+    to: query.to,
+    organisationId,
+  });
   return reply.send({ data: { account: account[0], entries: rows } });
 }
 
 export async function createJournalEntryHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const userId = (request as any).userId;
   const organisationId = body.organisationId ? Number(body.organisationId) : null;
@@ -1197,96 +910,57 @@ export async function createJournalEntryHandler(request: FastifyRequest, reply: 
   const refType = body.referenceType || 'journal';
   const refId = body.referenceId || null;
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  const lines = body.entries.map((entry: any) => {
+    const debit = Number(entry.debit || 0);
+    const credit = Number(entry.credit || 0);
+    return {
+      accountId: entry.accountId,
+      debit,
+      credit,
+      side: debit > 0 ? ('debit' as const) : ('credit' as const),
+      amount: debit > 0 ? debit : credit,
+      description: entry.description || body.description || null,
+    };
+  });
 
-    // Unique journal source_id: each manual journal is a distinct "source" so the
-    // (source_type, source_id, event_type, chart_account_id, side) dedup key does
-    // not collide across journals that reuse the same account/side.
-    const [seqRows] = await conn.execute<RowData>(
-      `SELECT COALESCE(MAX(source_id), 0) + 1 AS n FROM ledger_entries WHERE source_type = 'journal'`,
-    );
-    const journalSourceId = Number((seqRows as any[])[0].n);
+  // Unique journal source_id, canonical ledger_entries + general_ledger
+  // projection, commit/rollback/release and FOR UPDATE-free concurrency guard
+  // are all owned by the repository.
+  const { entryIds, journalSourceId } = await accountingPresentationRepository.createJournalTransaction({
+    transactionId,
+    periodId,
+    organisationId,
+    entryDate: body.entryDate,
+    refType,
+    refId,
+    userId,
+    now,
+    lines,
+  });
 
-      // 1. Create canonical ledger_entries
-      const entryIds: number[] = [];
-      for (const entry of body.entries) {
-        const debit = Number(entry.debit || 0);
-        const credit = Number(entry.credit || 0);
-        const side = debit > 0 ? 'debit' : 'credit';
-        const amount = debit > 0 ? debit : credit;
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.JOURNAL.CREATE',
+    entityType: 'journal_entry',
+    entityId: entryIds[0],
+    afterState: { entryDate: body.entryDate, lineCount: body.entries.length, totalDebits, totalCredits, organisationId },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-        const [leResult] = await conn.execute<RowData>(
-          `INSERT INTO ledger_entries (transaction_id, source_type, source_id, event_type, period_id, organisation_id, chart_account_id, account_type, side, amount, currency, description, reference_id, recorded_at)
-           VALUES (?, 'journal', ?, 'manual_journal', ?, ?, ?, NULL, ?, ?, 'EGP', ?, ?, ?)`,
-          [
-            transactionId,
-            journalSourceId,
-            periodId,
-            organisationId,
-            entry.accountId,
-            side,
-            amount,
-            entry.description || body.description || null,
-            String(journalSourceId),
-            now,
-          ]
-        );
-        const leId = (leResult as any).insertId;
-        entryIds.push(leId);
+  // Post-COMMIT realtime signal (same event as the automatic posting path):
+  // finance/accounting surfaces may refetch now that the entry is durable.
+  // organisationId is null for platform-wide manual entries (admin only) and
+  // the org id for organisation manual journals — the socket mapper routes
+  // org entries to the organisation room so org views refresh immediately.
+  eventBusV2.emit('accounting:entry-recorded', {
+    eventType: 'manual_journal',
+    sourceType: 'journal',
+    sourceId: journalSourceId,
+    organisationId,
+  });
 
-        // 2. Project to general_ledger with ledger_entry_id
-        await conn.execute(
-          `INSERT INTO general_ledger (ledger_entry_id, organisation_id, period_id, account_id, entry_date, debit, credit, balance, reference_type, reference_id, description, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-          [
-            leId,
-            organisationId,
-            periodId,
-            entry.accountId,
-            body.entryDate,
-            debit,
-            credit,
-            refType,
-            refId,
-            entry.description || body.description || null,
-            userId,
-          ]
-        );
-      }
-
-    await conn.commit();
-
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.JOURNAL.CREATE',
-      entityType: 'journal_entry',
-      entityId: entryIds[0],
-      afterState: { entryDate: body.entryDate, lineCount: body.entries.length, totalDebits, totalCredits, organisationId },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
-
-    // Post-COMMIT realtime signal (same event as the automatic posting path):
-    // finance/accounting surfaces may refetch now that the entry is durable.
-    // organisationId is null for platform-wide manual entries (admin only) and
-    // the org id for organisation manual journals — the socket mapper routes
-    // org entries to the organisation room so org views refresh immediately.
-    eventBusV2.emit('accounting:entry-recorded', {
-      eventType: 'manual_journal',
-      sourceType: 'journal',
-      sourceId: journalSourceId,
-      organisationId,
-    });
-
-    return reply.status(201).send({ data: { ids: entryIds } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.status(201).send({ data: { ids: entryIds } });
 }
 
 /**
@@ -1324,113 +998,53 @@ export async function resolveJournalEntityScope(
     throw new AppError('Invalid entity id', 400, 'VALIDATION_ERROR');
   }
 
-  const pool = getPool();
-  const [orgRows] = await pool.execute<RowData>(
-    `SELECT id FROM organisations WHERE id = ? AND deleted_at IS NULL LIMIT 1`, [entityId],
-  );
-  if (!(orgRows as any[]).length) {
+  const { result, organisationExists, sellerExists } = await accountingPresentationRepository.resolveJournalEntityScope(entityType, entityId);
+  if (!organisationExists) {
     throw new NotFoundError('Organisation', ErrorCodes.ORGANISATION_NOT_FOUND);
   }
-  if (entityType === 'merchant') {
-    const [sellerRows] = await pool.execute<RowData>(
-      `SELECT DISTINCT p.seller_id FROM products p
-       WHERE p.seller_id = ? AND p.seller_type = 'org' AND p.deleted_at IS NULL LIMIT 1`, [entityId],
-    );
-    if (!(sellerRows as any[]).length) {
-      throw new NotFoundError('Merchant', ErrorCodes.ORGANISATION_NOT_FOUND);
-    }
+  if (entityType === 'merchant' && !sellerExists) {
+    throw new NotFoundError('Merchant', ErrorCodes.ORGANISATION_NOT_FOUND);
   }
 
   if (!(await isPlatformAdmin(userId)) && !(await canAccessOrganisation(userId, entityId))) {
     throw new ForbiddenError('Access to this organisation denied');
   }
-  return { condition: 'gl.organisation_id = ?', params: [entityId] };
+  return result;
 }
 
 export async function listJournalEntriesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
-  const params: any[] = [];
-  const conditions: string[] = [];
-
-  // Canonical organisation scoping: when an organisationId is provided the SAME
-  // query is restricted to that organisation's own ledger. Super Admin calls
-  // omit it → unchanged (all organisations + platform rows).
-  if (query.organisationId) { conditions.push('gl.organisation_id = ?'); params.push(Number(query.organisationId)); }
 
   // Canonical entity scope (CourtZon / organisation / merchant / all). Validated
   // server-side and applied to the SAME general_ledger organisation_id column.
+  // Canonical organisation scoping is applied by the repository as well.
   const entityScope = await resolveJournalEntityScope(query, (request as any).userId);
-  if (entityScope.condition) {
-    conditions.push(entityScope.condition);
-    params.push(...entityScope.params);
-  }
-
-  if (query.periodId) { conditions.push('gl.period_id = ?'); params.push(Number(query.periodId)); }
-  if (query.accountId) { conditions.push('gl.account_id = ?'); params.push(Number(query.accountId)); }
-  if (query.from) { conditions.push('gl.entry_date >= ?'); params.push(query.from); }
-  if (query.to) { conditions.push('gl.entry_date <= ?'); params.push(query.to); }
-  if (query.dateFrom) { conditions.push('gl.entry_date >= ?'); params.push(query.dateFrom); }
-  if (query.dateTo) { conditions.push('gl.entry_date <= ?'); params.push(query.dateTo); }
-  if (query.referenceType) { conditions.push('gl.reference_type = ?'); params.push(query.referenceType); }
-  if (query.referenceId) { conditions.push('gl.reference_id = ?'); params.push(Number(query.referenceId)); }
-
-  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
+  const filter = {
+    organisationId: query.organisationId,
+    entityScope,
+    periodId: query.periodId,
+    accountId: query.accountId,
+    from: query.from,
+    to: query.to,
+    dateFrom: query.dateFrom,
+    dateTo: query.dateTo,
+    referenceType: query.referenceType,
+    referenceId: query.referenceId,
+  };
 
   const groupKey = (r: any) =>
     `${String(r.entry_date ?? '')}|${r.description ?? ''}|${r.reference_type ?? ''}|${String(r.reference_id ?? '')}|${String(r.organisation_id ?? '')}`;
 
   if (query.grouped) {
-    const page = Math.max(1, Number(query.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 25));
-    const offset = (page - 1) * pageSize;
-
-    // Group rows into complete journal entries by the business composite key
-    // (entry date + reference + description). All selected non-aggregated
-    // columns are part of the GROUP BY so this is compatible with
-    // ONLY_FULL_GROUP_BY.
-    const [countResult] = await pool.execute<RowData>(
-      `SELECT COUNT(*) AS total FROM (
-         SELECT 1
-         FROM general_ledger gl ${where}
-         GROUP BY gl.entry_date, gl.description, gl.reference_type, gl.reference_id, gl.organisation_id
-       ) sub`,
-      params
-    );
-    const total = Number((countResult as any[])[0]?.total || 0);
-
-    const [groupRows] = await pool.query<RowData>(
-      `SELECT MIN(gl.id) AS group_id, gl.entry_date, gl.description, gl.reference_type, gl.reference_id, gl.organisation_id
-       FROM general_ledger gl ${where}
-       GROUP BY gl.entry_date, gl.description, gl.reference_type, gl.reference_id, gl.organisation_id
-       ORDER BY gl.entry_date DESC, group_id DESC
-       LIMIT ? OFFSET ?`,
-      [...params, pageSize, offset]
-    );
+    // Grouping, pagination/sorting and line hydration are owned by the repository.
+    const { groupRows, lineRows, total, page, pageSize } =
+      await accountingPresentationRepository.listJournalEntriesGrouped(filter, query.page, query.pageSize);
 
     if (!groupRows.length) {
       return reply.send({ data: [], total, page, pageSize });
     }
 
     const groupIds = (groupRows as any[]).map((r: any) => Number(r.group_id));
-
-    const groupKeyConditions: string[] = [];
-    const groupKeyParams: any[] = [];
-    for (const g of groupRows as any[]) {
-      groupKeyConditions.push(
-        `(gl.entry_date = ? AND gl.description <=> ? AND gl.reference_type <=> ? AND gl.reference_id <=> ? AND gl.organisation_id <=> ?)`
-      );
-      groupKeyParams.push(g.entry_date, g.description ?? null, g.reference_type ?? null, g.reference_id ?? null, g.organisation_id ?? null);
-    }
-
-    const [lineRows] = await pool.execute<RowData>(
-      `SELECT gl.*, a.code AS account_code, a.name AS account_name
-       FROM general_ledger gl
-       JOIN chart_of_accounts a ON a.id = gl.account_id
-       WHERE (${groupKeyConditions.join(' OR ')})
-       ORDER BY gl.entry_date DESC, gl.id ASC`,
-      groupKeyParams
-    );
 
     const groupMap = new Map<number, any>();
     const lineKeyToGroup = new Map<string, number>();
@@ -1463,49 +1077,26 @@ export async function listJournalEntriesHandler(request: FastifyRequest, reply: 
     return reply.send({ data, total, page, pageSize });
   }
 
-  const [rows] = await pool.execute<RowData>(
-    `SELECT gl.*, a.code AS account_code, a.name AS account_name
-     FROM general_ledger gl
-     JOIN chart_of_accounts a ON a.id = gl.account_id
-     ${where}
-     ORDER BY gl.entry_date DESC, gl.id DESC
-     LIMIT 500`,
-    params
-  );
+  const rows = await accountingPresentationRepository.listJournalEntriesFlat(filter);
   return reply.send({ data: rows });
 }
 
 /** Read-only CSV export of GL journal entries — same filters, all rows (no LIMIT). */
 export async function exportJournalEntriesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
-  const params: any[] = [];
-  const conditions: string[] = [];
 
   // Canonical entity scope (CourtZon / organisation / merchant / all) — same
   // server-side validation as the list endpoint, so exports honour the filter.
   const entityScope = await resolveJournalEntityScope(query, (request as any).userId);
-  if (entityScope.condition) {
-    conditions.push(entityScope.condition);
-    params.push(...entityScope.params);
-  }
-
-  if (query.periodId) { conditions.push('gl.period_id = ?'); params.push(Number(query.periodId)); }
-  if (query.accountId) { conditions.push('gl.account_id = ?'); params.push(Number(query.accountId)); }
-  if (query.from) { conditions.push('gl.entry_date >= ?'); params.push(query.from); }
-  if (query.to) { conditions.push('gl.entry_date <= ?'); params.push(query.to); }
-  if (query.referenceType) { conditions.push('gl.reference_type = ?'); params.push(query.referenceType); }
-  if (query.referenceId) { conditions.push('gl.reference_id = ?'); params.push(Number(query.referenceId)); }
-
-  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-  const [rows] = await pool.execute<RowData>(
-    `SELECT gl.*, a.code AS account_code, a.name AS account_name
-     FROM general_ledger gl
-     JOIN chart_of_accounts a ON a.id = gl.account_id
-     ${where}
-     ORDER BY gl.entry_date DESC, gl.id DESC`,
-    params
-  );
+  const rows = await accountingPresentationRepository.exportJournalEntries({
+    entityScope,
+    periodId: query.periodId,
+    accountId: query.accountId,
+    from: query.from,
+    to: query.to,
+    referenceType: query.referenceType,
+    referenceId: query.referenceId,
+  });
 
   const headers = [
     'Entry ID', 'Date', 'Account Code', 'Account Name', 'Organisation ID',
@@ -1533,27 +1124,18 @@ export async function exportJournalEntriesHandler(request: FastifyRequest, reply
 }
 
 export async function listInvoicesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const query = request.query as any;
-  const params: any[] = [];
-  const conditions: string[] = [];
-
-  if (query.status) { conditions.push('i.status = ?'); params.push(query.status); }
-  if (query.invoiceType) { conditions.push('i.invoice_type = ?'); params.push(query.invoiceType); }
-  if (query.organisationId) { conditions.push('i.organisation_id = ?'); params.push(Number(query.organisationId)); }
-  if (query.from) { conditions.push('i.issue_date >= ?'); params.push(query.from); }
-  if (query.to) { conditions.push('i.issue_date <= ?'); params.push(query.to); }
-
-  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-  const [rows] = await pool.execute<RowData>(
-    `SELECT i.* FROM invoices i ${where} ORDER BY i.created_at DESC LIMIT 500`,
-    params
-  );
+  const rows = await accountingPresentationRepository.listInvoices({
+    status: query.status,
+    invoiceType: query.invoiceType,
+    organisationId: query.organisationId,
+    from: query.from,
+    to: query.to,
+  });
   return reply.send({ data: rows });
 }
 
 export async function createInvoiceHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const userId = (request as any).userId;
 
@@ -1602,87 +1184,46 @@ export async function createInvoiceHandler(request: FastifyRequest, reply: Fasti
   });
   const total = Math.round((subtotal + taxAmount) * 100) / 100;
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  const invoiceId = await accountingPresentationRepository.createInvoiceTransaction({
+    invoice: body,
+    items,
+    subtotal,
+    taxAmount,
+    total,
+    userId,
+  });
 
-    const [invResult] = await conn.execute<RowData>(
-      `INSERT INTO invoices (organisation_id, user_id, invoice_number, invoice_type, status, issue_date, due_date, subtotal, tax_amount, total, notes, reference_type, reference_id, created_by)
-       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        body.organisationId || null,
-        body.userId || null,
-        body.invoiceNumber,
-        body.invoiceType || 'sales',
-        body.issueDate,
-        body.dueDate || null,
-        subtotal,
-        taxAmount,
-        total,
-        body.notes || null,
-        body.referenceType || null,
-        body.referenceId || null,
-        userId,
-      ]
-    );
-    const invoiceId = (invResult as any).insertId;
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.INVOICE.CREATE',
+    entityType: 'invoices',
+    entityId: invoiceId,
+    afterState: { invoiceNumber: body.invoiceNumber, total },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-    for (const item of items) {
-      await conn.execute(
-        `INSERT INTO invoice_items (invoice_id, description, quantity, unit_price, price_type, tax_treatment, net_amount, tax_rate, tax_amount, tax_rate_id, total) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [invoiceId, item.description, item.quantity, item.unitPrice,
-         item.priceType, item.taxTreatment, item.netAmount,
-         item.taxRate, item.taxAmount, item.taxRateId, item.total]
-      );
-    }
-
-    await conn.commit();
-
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.INVOICE.CREATE',
-      entityType: 'invoices',
-      entityId: invoiceId,
-      afterState: { invoiceNumber: body.invoiceNumber, total },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
-
-    return reply.status(201).send({ data: { id: invoiceId } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.status(201).send({ data: { id: invoiceId } });
 }
 
 export async function getInvoiceHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
 
-  const [invoices] = await pool.execute<RowData>(
-    `SELECT * FROM invoices WHERE id = ?`, [Number(id)]
-  );
+  const invoices = await accountingPresentationRepository.getInvoiceById(Number(id));
   if (!invoices.length) {
     throw new NotFoundError('Invoice', ErrorCodes.INVOICE_NOT_FOUND);
   }
 
-  const [items] = await pool.execute<RowData>(
-    `SELECT * FROM invoice_items WHERE invoice_id = ?`, [Number(id)]
-  );
+  const items = await accountingPresentationRepository.getInvoiceItems(Number(id));
 
   return reply.send({ data: { ...invoices[0], items } });
 }
 
 export async function issueInvoiceHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const userId = (request as any).userId;
 
-  const [invoices] = await pool.execute<RowData>(
-    `SELECT * FROM invoices WHERE id = ?`, [Number(id)]
-  );
+  const invoices = await accountingPresentationRepository.getInvoiceById(Number(id));
   if (!invoices.length) {
     throw new NotFoundError('Invoice', ErrorCodes.INVOICE_NOT_FOUND);
   }
@@ -1691,10 +1232,7 @@ export async function issueInvoiceHandler(request: FastifyRequest, reply: Fastif
     throw new AppError('Only draft invoices can be issued', 400, 'VALIDATION_ERROR');
   }
 
-  const [periods] = await pool.execute<RowData>(
-    `SELECT id FROM accounting_periods WHERE ? BETWEEN start_date AND end_date AND status = 'open' LIMIT 1`,
-    [inv.issue_date]
-  );
+  const periods = await accountingPresentationRepository.findOpenPeriodForDate(inv.issue_date);
   if (!periods.length) {
     throw new AppError('No open accounting period for the invoice date', 400, 'VALIDATION_ERROR');
   }
@@ -1721,15 +1259,9 @@ export async function issueInvoiceHandler(request: FastifyRequest, reply: Fastif
     conceptToAccount.set(m.concept, m.accountId);
   }
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-
-    await conn.execute(
-      `UPDATE invoices SET status = 'issued' WHERE id = ?`, [Number(id)]
-    );
-    const periodId = periods[0].id;
-
+  const periodId = periods[0].id;
+  const buildEntries = () => {
+    const base = { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, entryDate: inv.issue_date, refType: 'invoice', refId: Number(id), userId };
     if (eventType === 'purchase_invoice_issue') {
       const expenseId = conceptToAccount.get('expense');
       const payableId = conceptToAccount.get('accounts_payable');
@@ -1741,92 +1273,53 @@ export async function issueInvoiceHandler(request: FastifyRequest, reply: Fastif
       const netAmt = Number(inv.total) - taxAmt;
       // Dr Expense (net) + Dr Input Tax (tax) = Cr Accounts Payable (total).
       // Mirrors the cancel path and the purchase_invoice_issue concept mapping.
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: expenseId,
-        entryDate: inv.issue_date, debit: netAmt, credit: 0,
-        refType: 'invoice', refId: Number(id), userId,
-        description: `Purchase invoice ${inv.invoice_number} (net)`,
-      });
+      const entries: any[] = [
+        { ...base, accountId: expenseId, debit: netAmt, credit: 0, description: `Purchase invoice ${inv.invoice_number} (net)` },
+      ];
       if (inputTaxId && inputTaxId !== expenseId && taxAmt > 0) {
-        await createDualEntry(conn, {
-          sourceType: 'invoice', sourceId: Number(id), eventType,
-          orgId, periodId, accountId: inputTaxId,
-          entryDate: inv.issue_date, debit: taxAmt, credit: 0,
-          refType: 'invoice', refId: Number(id), userId,
-          description: `Input tax on purchase invoice ${inv.invoice_number}`,
-        });
+        entries.push({ ...base, accountId: inputTaxId, debit: taxAmt, credit: 0, description: `Input tax on purchase invoice ${inv.invoice_number}` });
       }
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: payableId,
-        entryDate: inv.issue_date, debit: 0, credit: Number(inv.total),
-        refType: 'invoice', refId: Number(id), userId,
-        description: `Purchase invoice ${inv.invoice_number}`,
-      });
-    } else {
-      const receivableId = conceptToAccount.get('receivable');
-      const revenueId = conceptToAccount.get('revenue');
-      const taxLiabilityId = conceptToAccount.get('tax_liability');
-      if (!receivableId || !revenueId) {
-        throw new AppError('Missing required account mapping for invoice_issue', 500, 'CONFIG_ERROR');
-      }
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: receivableId,
-        entryDate: inv.issue_date, debit: Number(inv.total), credit: 0,
-        refType: 'invoice', refId: Number(id), userId,
-        description: `Invoice ${inv.invoice_number}`,
-      });
-      const netRevenue = Number(inv.subtotal || inv.total - inv.tax_amount);
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: revenueId,
-        entryDate: inv.issue_date, debit: 0, credit: netRevenue,
-        refType: 'invoice', refId: Number(id), userId,
-        description: `Invoice ${inv.invoice_number} (net revenue)`,
-      });
-      if (taxLiabilityId && Number(inv.tax_amount) > 0) {
-        await createDualEntry(conn, {
-          sourceType: 'invoice', sourceId: Number(id), eventType,
-          orgId, periodId, accountId: taxLiabilityId,
-          entryDate: inv.issue_date, debit: 0, credit: Number(inv.tax_amount),
-          refType: 'invoice', refId: Number(id), userId,
-          description: `Tax on invoice ${inv.invoice_number}`,
-        });
-      }
+      entries.push({ ...base, accountId: payableId, debit: 0, credit: Number(inv.total), description: `Purchase invoice ${inv.invoice_number}` });
+      return entries;
     }
+    const receivableId = conceptToAccount.get('receivable');
+    const revenueId = conceptToAccount.get('revenue');
+    const taxLiabilityId = conceptToAccount.get('tax_liability');
+    if (!receivableId || !revenueId) {
+      throw new AppError('Missing required account mapping for invoice_issue', 500, 'CONFIG_ERROR');
+    }
+    const netRevenue = Number(inv.subtotal || inv.total - inv.tax_amount);
+    const entries: any[] = [
+      { ...base, accountId: receivableId, debit: Number(inv.total), credit: 0, description: `Invoice ${inv.invoice_number}` },
+      { ...base, accountId: revenueId, debit: 0, credit: netRevenue, description: `Invoice ${inv.invoice_number} (net revenue)` },
+    ];
+    if (taxLiabilityId && Number(inv.tax_amount) > 0) {
+      entries.push({ ...base, accountId: taxLiabilityId, debit: 0, credit: Number(inv.tax_amount), description: `Tax on invoice ${inv.invoice_number}` });
+    }
+    return entries;
+  };
 
-    await conn.commit();
+  await accountingPresentationRepository.issueInvoiceTransaction(Number(id), periodId, { buildEntries });
 
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.INVOICE.ISSUE',
-      entityType: 'invoices',
-      entityId: Number(id),
-      afterState: { status: 'issued', invoiceNumber: inv.invoice_number },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.INVOICE.ISSUE',
+    entityType: 'invoices',
+    entityId: Number(id),
+    afterState: { status: 'issued', invoiceNumber: inv.invoice_number },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-    return reply.send({ data: { id: Number(id), status: 'issued' } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.send({ data: { id: Number(id), status: 'issued' } });
 }
 
 export async function recordInvoicePaymentHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const body = request.body as any;
   const userId = (request as any).userId;
 
-  const [invoices] = await pool.execute<RowData>(
-    `SELECT * FROM invoices WHERE id = ?`, [Number(id)]
-  );
+  const invoices = await accountingPresentationRepository.getInvoiceById(Number(id));
   if (!invoices.length) {
     throw new NotFoundError('Invoice', ErrorCodes.INVOICE_NOT_FOUND);
   }
@@ -1843,9 +1336,7 @@ export async function recordInvoicePaymentHandler(request: FastifyRequest, reply
   const newPaidAmount = Number(inv.paid_amount) + paymentAmount;
   const newStatus = newPaidAmount >= Number(inv.total) ? 'paid' : 'partially_paid';
 
-  const [periods] = await pool.execute<RowData>(
-    `SELECT id FROM accounting_periods WHERE CURDATE() BETWEEN start_date AND end_date AND status = 'open' LIMIT 1`
-  );
+  const periods = await accountingPresentationRepository.findOpenPeriodToday();
   if (!periods.length) {
     throw new AppError('No open accounting period for today', 400, 'VALIDATION_ERROR');
   }
@@ -1860,87 +1351,52 @@ export async function recordInvoicePaymentHandler(request: FastifyRequest, reply
     conceptToAccount.set(m.concept, m.accountId);
   }
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-
-    await conn.execute(
-      `UPDATE invoices SET paid_amount = ?, status = ? WHERE id = ?`,
-      [newPaidAmount, newStatus, Number(id)]
-    );
-    const periodId = periods[0].id;
-
+  const periodId = periods[0].id;
+  const buildEntries = () => {
+    const entryDate = new Date().toISOString().slice(0, 10);
+    const base = { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, entryDate, refType: 'invoice_payment', refId: Number(id), userId };
     if (eventType === 'purchase_invoice_payment') {
       const payableId = conceptToAccount.get('accounts_payable');
       const cashBankId = conceptToAccount.get('cash_bank');
       if (!payableId || !cashBankId) {
         throw new AppError('Missing required account mapping for purchase_invoice_payment', 500, 'CONFIG_ERROR');
       }
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: payableId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: paymentAmount, credit: 0,
-        refType: 'invoice_payment', refId: Number(id), userId,
-        description: `Payment for purchase invoice ${inv.invoice_number}`,
-      });
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: cashBankId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: 0, credit: paymentAmount,
-        refType: 'invoice_payment', refId: Number(id), userId,
-        description: `Payment for purchase invoice ${inv.invoice_number}`,
-      });
-    } else {
-      const cashBankId = conceptToAccount.get('cash_bank');
-      const receivableId = conceptToAccount.get('receivable');
-      if (!cashBankId || !receivableId) {
-        throw new AppError('Missing required account mapping for invoice_payment', 500, 'CONFIG_ERROR');
-      }
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: cashBankId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: paymentAmount, credit: 0,
-        refType: 'invoice_payment', refId: Number(id), userId,
-        description: `Payment for invoice ${inv.invoice_number}`,
-      });
-      await createDualEntry(conn, {
-        sourceType: 'invoice', sourceId: Number(id), eventType,
-        orgId, periodId, accountId: receivableId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: 0, credit: paymentAmount,
-        refType: 'invoice_payment', refId: Number(id), userId,
-        description: `Payment for invoice ${inv.invoice_number}`,
-      });
+      return [
+        { ...base, accountId: payableId, debit: paymentAmount, credit: 0, description: `Payment for purchase invoice ${inv.invoice_number}` },
+        { ...base, accountId: cashBankId, debit: 0, credit: paymentAmount, description: `Payment for purchase invoice ${inv.invoice_number}` },
+      ];
     }
+    const cashBankId = conceptToAccount.get('cash_bank');
+    const receivableId = conceptToAccount.get('receivable');
+    if (!cashBankId || !receivableId) {
+      throw new AppError('Missing required account mapping for invoice_payment', 500, 'CONFIG_ERROR');
+    }
+    return [
+      { ...base, accountId: cashBankId, debit: paymentAmount, credit: 0, description: `Payment for invoice ${inv.invoice_number}` },
+      { ...base, accountId: receivableId, debit: 0, credit: paymentAmount, description: `Payment for invoice ${inv.invoice_number}` },
+    ];
+  };
 
-    await conn.commit();
+  await accountingPresentationRepository.recordInvoicePaymentTransaction(Number(id), newPaidAmount, newStatus, { buildEntries });
 
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.INVOICE.PAYMENT',
-      entityType: 'invoices',
-      entityId: Number(id),
-      afterState: { paidAmount: newPaidAmount, status: newStatus },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.INVOICE.PAYMENT',
+    entityType: 'invoices',
+    entityId: Number(id),
+    afterState: { paidAmount: newPaidAmount, status: newStatus },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-    return reply.send({ data: { id: Number(id), status: newStatus, paidAmount: newPaidAmount } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.send({ data: { id: Number(id), status: newStatus, paidAmount: newPaidAmount } });
 }
 
 export async function cancelInvoiceHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const userId = (request as any).userId;
 
-  const [invoices] = await pool.execute<RowData>(
-    `SELECT * FROM invoices WHERE id = ?`, [Number(id)]
-  );
+  const invoices = await accountingPresentationRepository.getInvoiceById(Number(id));
   if (!invoices.length) {
     throw new NotFoundError('Invoice', ErrorCodes.INVOICE_NOT_FOUND);
   }
@@ -1952,9 +1408,7 @@ export async function cancelInvoiceHandler(request: FastifyRequest, reply: Fasti
     throw new AppError('Cannot cancel a paid invoice', 400, 'VALIDATION_ERROR');
   }
 
-  const [periods] = await pool.execute<RowData>(
-    `SELECT id FROM accounting_periods WHERE CURDATE() BETWEEN start_date AND end_date AND status = 'open' LIMIT 1`
-  );
+  const periods = await accountingPresentationRepository.findOpenPeriodToday();
   if (!periods.length) {
     throw new AppError('No open accounting period for today', 400, 'VALIDATION_ERROR');
   }
@@ -1969,15 +1423,10 @@ export async function cancelInvoiceHandler(request: FastifyRequest, reply: Fasti
     conceptToAccount.set(m.concept, m.accountId);
   }
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-
-    await conn.execute(
-      `UPDATE invoices SET status = 'cancelled' WHERE id = ?`, [Number(id)]
-    );
-    const periodId = periods[0].id;
-
+  const periodId = periods[0].id;
+  const buildEntries = () => {
+    const entryDate = new Date().toISOString().slice(0, 10);
+    const base = { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, entryDate, refType: 'invoice_cancel', refId: Number(id), userId };
     if (eventType === 'purchase_invoice_cancel') {
       const payableId = conceptToAccount.get('accounts_payable');
       const expenseId = conceptToAccount.get('expense');
@@ -1987,76 +1436,58 @@ export async function cancelInvoiceHandler(request: FastifyRequest, reply: Fasti
       }
       const taxAmt = Number(inv.tax_amount) || 0;
       const netAmt = Number(inv.total) - taxAmt;
-      // Dr Payable (total)
-      await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: payableId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: Number(inv.total), credit: 0,
-        refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled purchase invoice ${inv.invoice_number}` });
-      // Cr Expense (net)
-      await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: expenseId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: 0, credit: netAmt,
-        refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled purchase invoice ${inv.invoice_number}` });
+      const description = `Reversal - cancelled purchase invoice ${inv.invoice_number}`;
+      const entries: any[] = [
+        { ...base, accountId: payableId, debit: Number(inv.total), credit: 0, description },
+        { ...base, accountId: expenseId, debit: 0, credit: netAmt, description },
+      ];
       // Cr Input Tax (if mapped separately from expense)
       if (inputTaxId && inputTaxId !== expenseId && taxAmt > 0) {
-        await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: inputTaxId,
-          entryDate: new Date().toISOString().slice(0, 10), debit: 0, credit: taxAmt,
-          refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled purchase invoice ${inv.invoice_number}` });
+        entries.push({ ...base, accountId: inputTaxId, debit: 0, credit: taxAmt, description });
       }
-    } else {
-      const revenueId = conceptToAccount.get('revenue');
-      const receivableId = conceptToAccount.get('receivable');
-      const taxLiabId = conceptToAccount.get('tax_liability');
-      if (!revenueId || !receivableId) {
-        throw new AppError('Missing required account mapping for invoice_cancel', 500, 'CONFIG_ERROR');
-      }
-      const taxAmt = Number(inv.tax_amount) || 0;
-      const netAmt = Number(inv.total) - taxAmt;
-      // Cr Receivable (total)
-      await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: receivableId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: 0, credit: Number(inv.total),
-        refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled invoice ${inv.invoice_number}` });
-      // Dr Revenue (net)
-      await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: revenueId,
-        entryDate: new Date().toISOString().slice(0, 10), debit: netAmt, credit: 0,
-        refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled invoice ${inv.invoice_number}` });
-      // Dr Tax Liability (if mapped separately from revenue)
-      if (taxLiabId && taxLiabId !== revenueId && taxAmt > 0) {
-        await createDualEntry(conn, { sourceType: 'invoice', sourceId: Number(id), eventType, orgId, periodId, accountId: taxLiabId,
-          entryDate: new Date().toISOString().slice(0, 10), debit: taxAmt, credit: 0,
-          refType: 'invoice_cancel', refId: Number(id), userId, description: `Reversal - cancelled invoice ${inv.invoice_number}` });
-      }
+      return entries;
     }
+    const revenueId = conceptToAccount.get('revenue');
+    const receivableId = conceptToAccount.get('receivable');
+    const taxLiabId = conceptToAccount.get('tax_liability');
+    if (!revenueId || !receivableId) {
+      throw new AppError('Missing required account mapping for invoice_cancel', 500, 'CONFIG_ERROR');
+    }
+    const taxAmt = Number(inv.tax_amount) || 0;
+    const netAmt = Number(inv.total) - taxAmt;
+    const description = `Reversal - cancelled invoice ${inv.invoice_number}`;
+    const entries: any[] = [
+      { ...base, accountId: receivableId, debit: 0, credit: Number(inv.total), description },
+      { ...base, accountId: revenueId, debit: netAmt, credit: 0, description },
+    ];
+    // Dr Tax Liability (if mapped separately from revenue)
+    if (taxLiabId && taxLiabId !== revenueId && taxAmt > 0) {
+      entries.push({ ...base, accountId: taxLiabId, debit: taxAmt, credit: 0, description });
+    }
+    return entries;
+  };
 
-    await conn.commit();
+  await accountingPresentationRepository.cancelInvoiceTransaction(Number(id), { buildEntries });
 
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.INVOICE.CANCEL',
-      entityType: 'invoices',
-      entityId: Number(id),
-      afterState: { status: 'cancelled', invoiceNumber: inv.invoice_number },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.INVOICE.CANCEL',
+    entityType: 'invoices',
+    entityId: Number(id),
+    afterState: { status: 'cancelled', invoiceNumber: inv.invoice_number },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-    return reply.send({ data: { id: Number(id), status: 'cancelled' } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.send({ data: { id: Number(id), status: 'cancelled' } });
 }
 
 export async function listTaxRatesHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM tax_rates WHERE is_active = 1 ORDER BY name`
-  );
+  const rows = await accountingPresentationRepository.listTaxRates();
   return reply.send({ data: rows });
 }
 
 export async function createTaxRateHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const userId = (request as any).userId;
   const organisationId = body.organisationId ?? body.organisation_id ?? null;
@@ -2078,11 +1509,7 @@ export async function createTaxRateHandler(request: FastifyRequest, reply: Fasti
     throw new AppError('Invalid rate value', 400, 'VALIDATION_ERROR');
   }
 
-  const [result] = await pool.execute<RowData>(
-    `INSERT INTO tax_rates (organisation_id, name, rate, type, tax_category, is_active, is_global, country_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [organisationId, body.name, rate, rateType, taxCategory, body.isActive ?? 1, organisationId == null ? 1 : 0, body.countryCode || null]
-  );
-  const insertId = (result as any).insertId;
+  const insertId = await accountingPresentationRepository.insertTaxRate(body, organisationId, rate, rateType, taxCategory, userId);
 
   recordAudit({
     actorId: userId,
@@ -2098,14 +1525,11 @@ export async function createTaxRateHandler(request: FastifyRequest, reply: Fasti
 }
 
 export async function updateTaxRateHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as any;
   const body = request.body as any;
   const userId = (request as any).userId;
 
-  const [existing] = await pool.execute<RowData>(
-    `SELECT * FROM tax_rates WHERE id = ?`, [Number(id)]
-  );
+  const existing = await accountingPresentationRepository.getTaxRateById(Number(id));
   if (!existing.length) {
     throw new NotFoundError('Tax rate', ErrorCodes.TAX_RATE_NOT_FOUND);
   }
@@ -2127,10 +1551,7 @@ export async function updateTaxRateHandler(request: FastifyRequest, reply: Fasti
   const taxCategory = body.taxCategory ?? body.tax_category ?? current.tax_category ?? 'vat';
   const rate = body.rate != null ? Number(body.rate) : current.rate;
 
-  await pool.execute<RowData>(
-    `UPDATE tax_rates SET name = COALESCE(?, name), rate = COALESCE(?, rate), type = COALESCE(?, type), tax_category = COALESCE(?, tax_category), is_active = COALESCE(?, is_active), country_code = COALESCE(?, country_code) WHERE id = ?`,
-    [body.name ?? null, body.rate != null ? rate : null, rateType, taxCategory, body.isActive ?? null, body.countryCode ?? null, Number(id)]
-  );
+  await accountingPresentationRepository.updateTaxRate(Number(id), body, rate, rateType, taxCategory);
 
   recordAudit({
     actorId: userId,
@@ -2147,7 +1568,6 @@ export async function updateTaxRateHandler(request: FastifyRequest, reply: Fasti
 }
 
 export async function processPendingEventsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const body = request.body as any;
   const userId = (request as any).userId;
 
@@ -2169,20 +1589,10 @@ export async function processPendingEventsHandler(request: FastifyRequest, reply
 // ── Accounting Event Mappings ──
 
 export async function listMappingsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { organisationId } = request.query as any;
   const orgId = organisationId ? Number(organisationId) : null;
 
-  const [rows] = await pool.execute<RowData>(
-    `SELECT ael.event_type, ael.organisation_id, ael.concept, ael.account_id,
-            ael.is_active, coa.code AS account_code, coa.name AS account_name
-     FROM accounting_event_mapping_lines ael
-     JOIN chart_of_accounts coa ON coa.id = ael.account_id
-     WHERE ael.organisation_id IS NULL
-        OR (ael.organisation_id = ?)
-     ORDER BY ael.event_type, ael.organisation_id, ael.concept`,
-    [orgId],
-  );
+  const rows = await accountingPresentationRepository.listMappings(orgId);
 
   const global = new Map<string, Map<string, any>>();
   const orgMappings = new Map<string, Map<string, any>>();
@@ -2247,34 +1657,14 @@ export async function listMappingsHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function getMappingHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { eventType } = request.params as any;
   const { organisationId } = request.query as any;
   const orgId = organisationId ? Number(organisationId) : null;
 
   const requiredConcepts = getEventConcepts(eventType);
 
-  const [gRows] = await pool.execute<RowData>(
-    `SELECT ael.concept, ael.account_id, coa.code AS account_code, coa.name AS account_name, coa.is_active
-     FROM accounting_event_mapping_lines ael
-     JOIN chart_of_accounts coa ON coa.id = ael.account_id
-     WHERE ael.event_type = ? AND ael.organisation_id IS NULL AND ael.is_active = 1`,
-    [eventType],
-  );
-
-  let orgRows: any[] = [];
-  let isOverridden = false;
-  if (orgId != null) {
-    const [oRows] = await pool.execute<RowData>(
-      `SELECT ael.concept, ael.account_id, coa.code AS account_code, coa.name AS account_name, coa.is_active
-       FROM accounting_event_mapping_lines ael
-       JOIN chart_of_accounts coa ON coa.id = ael.account_id
-       WHERE ael.event_type = ? AND ael.organisation_id = ? AND ael.is_active = 1`,
-      [eventType, orgId],
-    );
-    orgRows = oRows as any[];
-    isOverridden = orgRows.length > 0;
-  }
+  const { globalRows: gRows, orgRows } = await accountingPresentationRepository.getMappingRows(eventType, orgId);
+  const isOverridden = orgRows.length > 0;
 
   const conceptMap = new Map<string, any>();
   for (const r of gRows as any[]) conceptMap.set(r.concept, r);
@@ -2308,7 +1698,6 @@ export async function getMappingHandler(request: FastifyRequest, reply: FastifyR
 }
 
 export async function updateMappingHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { eventType } = request.params as any;
   const body = request.body as any;
   const userId = (request as any).userId;
@@ -2332,11 +1721,7 @@ export async function updateMappingHandler(request: FastifyRequest, reply: Fasti
 
   const accountIds: number[] = body.lines.map((l: any) => Number(l.accountId));
   const uniqueIds = [...new Set(accountIds)];
-  const placeholders = uniqueIds.map(() => '?').join(',');
-  const [accounts] = await pool.execute<RowData>(
-    `SELECT id, is_active, organisation_id FROM chart_of_accounts WHERE id IN (${placeholders})`,
-    uniqueIds,
-  );
+  const accounts = await accountingPresentationRepository.findAccountsByIds(uniqueIds);
   const acctMap = new Map((accounts as any[]).map((a: any) => [a.id, a]));
   for (const id of uniqueIds) {
     const acct = acctMap.get(id);
@@ -2348,46 +1733,22 @@ export async function updateMappingHandler(request: FastifyRequest, reply: Fasti
     await coaValidator.validatePostable(id, 'Event Mapping');
   }
 
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  await accountingPresentationRepository.updateMappingTransaction(eventType, orgId, body.lines);
 
-    await conn.execute(
-      'DELETE FROM accounting_event_mapping_lines WHERE event_type = ? AND organisation_id = ?',
-      [eventType, orgId],
-    );
+  recordAudit({
+    actorId: userId,
+    action: 'ACCOUNTING.MAPPING.UPDATE',
+    entityType: 'accounting_event_mapping_lines',
+    entityId: 0,
+    afterState: { eventType, organisationId: orgId, concepts: body.lines.map((l: any) => l.concept) },
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+  });
 
-    for (const line of body.lines) {
-      await conn.execute(
-        `INSERT INTO accounting_event_mapping_lines (event_type, organisation_id, concept, account_id, is_active)
-         VALUES (?, ?, ?, ?, 1)`,
-        [eventType, orgId, line.concept, Number(line.accountId)],
-      );
-    }
-
-    await conn.commit();
-
-    recordAudit({
-      actorId: userId,
-      action: 'ACCOUNTING.MAPPING.UPDATE',
-      entityType: 'accounting_event_mapping_lines',
-      entityId: 0,
-      afterState: { eventType, organisationId: orgId, concepts: body.lines.map((l: any) => l.concept) },
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-    });
-
-    return reply.send({ data: { eventType, organisationId: orgId, message: 'Mapping updated' } });
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+  return reply.send({ data: { eventType, organisationId: orgId, message: 'Mapping updated' } });
 }
 
 export async function deleteMappingHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { eventType } = request.params as any;
   const { organisationId } = request.query as any;
   const userId = (request as any).userId;
@@ -2397,19 +1758,11 @@ export async function deleteMappingHandler(request: FastifyRequest, reply: Fasti
     throw new AppError('organisationId is required to delete an org override', 400, 'VALIDATION_ERROR');
   }
 
-  const [existing] = await pool.execute<RowData>(
-    'SELECT id FROM accounting_event_mapping_lines WHERE event_type = ? AND organisation_id = ? LIMIT 1',
-    [eventType, orgId],
-  );
-
-  if ((existing as any[]).length === 0) {
+  if (!(await accountingPresentationRepository.hasOrgMapping(eventType, orgId))) {
     return reply.send({ data: { eventType, organisationId: orgId, message: 'No override to delete — already using global default' } });
   }
 
-  await pool.execute(
-    'DELETE FROM accounting_event_mapping_lines WHERE event_type = ? AND organisation_id = ?',
-    [eventType, orgId],
-  );
+  await accountingPresentationRepository.deleteOrgMapping(eventType, orgId);
 
   recordAudit({
     actorId: userId,

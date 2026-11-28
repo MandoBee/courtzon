@@ -7,7 +7,7 @@ import { PaymobGateway } from './paymob-gateway.js';
  *
  * Config is read from environment variables:
  *   PAYMENT_GATEWAY_PROVIDER = 'mock' | 'paymob' | 'fawry'
- *   PAYMOB_API_KEY, PAYMOB_SECRET, PAYMOB_MERCHANT_ID, PAYMOB_HMAC_SECRET
+ *   PAYMOB_API_KEY, PAYMOB_SECRET, PAYMOB_PUBLIC_KEY, PAYMOB_MERCHANT_ID, PAYMOB_HMAC_SECRET
  *   PAYMOB_SANDBOX = 'true' | 'false'  (configuration state only; not proof of credential scope)
  *   PAYMOB_BASE_URL = explicit override (only https://accept.paymob.com allowed by gateway)
  */
@@ -30,8 +30,10 @@ export function createPaymentGateway(): PaymentGateway {
   if (provider === 'paymob') {
     // Fail closed if required credentials are missing in non-mock contexts where possible.
     // This does not validate credential scope (test vs live) — only presence of keys needed for API calls.
-    if (!config.apiKey || !config.secretKey || !config.hmacSecret) {
-      throw new Error('Paymob gateway requires PAYMOB_API_KEY, PAYMOB_SECRET, and PAYMOB_HMAC_SECRET');
+    if (!config.apiKey || !config.secretKey || !config.publicKey || !config.merchantId || !config.hmacSecret) {
+      throw new Error(
+        'Paymob gateway requires PAYMOB_API_KEY, PAYMOB_SECRET, PAYMOB_PUBLIC_KEY, PAYMOB_MERCHANT_ID, and PAYMOB_HMAC_SECRET',
+      );
     }
   }
 

@@ -50,6 +50,7 @@ describe('P1-4a: Org Booking Settlements clarifies position vs coach/recovery', 
 
 describe('P1-4b: Org settlement consumption remains canonical (entitlements via unified settlement)', () => {
   const src = () => fs.readFileSync(path.resolve(__dirname, '../../../../backend/src/modules/financial/application/booking-settlement.service.ts'), 'utf-8');
+  const repo = () => fs.readFileSync(path.resolve(__dirname, '../../../../backend/src/modules/financial/infrastructure/repositories/booking-settlement.repository.ts'), 'utf-8');
 
   it('org leg consumes AVAILABLE financial_entitlements via the unified settlement engine', () => {
     const s = src();
@@ -61,7 +62,7 @@ describe('P1-4b: Org settlement consumption remains canonical (entitlements via 
 
   it('org_settled_amount is a read-through projection written only after settlement', () => {
     const s = src();
-    expect(s).toContain('org_settled_amount = LEAST');
+    expect(repo()).toContain('org_settled_amount = LEAST');
     expect(s).toContain('READ-THROUGH PROJECTION');
   });
 

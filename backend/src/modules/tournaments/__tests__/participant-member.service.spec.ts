@@ -28,6 +28,7 @@ const pmRepo = vi.hoisted(() => ({
   createReplacementRequest: vi.fn(),
   findReplacementRequest: vi.fn(),
   findPendingReplacementRequest: vi.fn(),
+  lockReplacementRequest: vi.fn(),
   listReplacementRequests: vi.fn(),
   updateReplacementRequest: vi.fn(),
   findEligiblePlayer: vi.fn(),
@@ -127,6 +128,7 @@ beforeEach(() => {
   pmRepo.updateParticipantName.mockResolvedValue(undefined);
   pmRepo.createReplacementRequest.mockResolvedValue(900);
   pmRepo.findPendingReplacementRequest.mockResolvedValue(null);
+  pmRepo.lockReplacementRequest.mockResolvedValue(pendingRequest(900, 500, 10, 30));
   pdRepo.findSeedByParticipant.mockResolvedValue(null);
   pdRepo.findCurrentDraw.mockResolvedValue(null);
   pdRepo.findEntryByParticipant.mockResolvedValue(null);

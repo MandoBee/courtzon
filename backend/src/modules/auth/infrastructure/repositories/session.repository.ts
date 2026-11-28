@@ -31,14 +31,23 @@ export class SessionRepository {
     userAgent: string | null;
     expiresAt: Date;
     refreshTokenExpiresAt?: Date;
-  }): Promise<void> {
-    await this.pool.execute(
+  }): Promise<boolean> {
+    // P4-02 / B5 — the active-user predicate lives INSIDE the INSERT statement.
+    // A suspension landing between the service-level status check and this write
+    // therefore cannot produce a session row: the SELECT returns no source row
+    // and affectedRows is 0. No transaction or schema change is required.
+    const [result] = await this.pool.execute<mysql.ResultSetHeader>(
       `INSERT INTO user_sessions (user_id, device_id, session_token_hash, refresh_token_hash,
         ip_address, user_agent, expires_at, refresh_token_expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       FROM users
+       WHERE id = ? AND account_status = 'active' AND deleted_at IS NULL
+       LIMIT 1`,
       [data.userId, data.deviceId, data.sessionTokenHash, data.refreshTokenHash,
-       data.ipAddress, data.userAgent, data.expiresAt, data.refreshTokenExpiresAt || null],
+       data.ipAddress, data.userAgent, data.expiresAt, data.refreshTokenExpiresAt || null,
+       data.userId],
     );
+    return Number((result as any)?.affectedRows ?? 0) === 1;
   }
 
   async findBySessionTokenHash(sessionTokenHash: string): Promise<SessionRow | null> {

@@ -1,10 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { getPool } from '../../../database/mysql.js';
+import { supportRepository } from '../infrastructure/repositories/support.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
-import type mysql from 'mysql2/promise';
-
-type RowData = mysql.RowDataPacket[];
 
 const CreateTicketSchema = z.object({
   organisationId: z.number().int().positive().optional(),
@@ -38,38 +35,14 @@ function getUserId(request: FastifyRequest): number {
 }
 
 export async function listTicketsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { status, category, priority, search, page = '1', limit = '20' } = request.query as Record<string, string>;
   const pageNum = Math.max(1, Number(page));
   const limitNum = Math.min(100, Math.max(1, Number(limit)));
   const offset = (pageNum - 1) * limitNum;
 
-  let where = 'WHERE 1=1';
-  const params: mysql.ExecuteValues = [];
-  if (status) { where += ' AND st.status = ?'; params.push(status); }
-  if (category) { where += ' AND st.category = ?'; params.push(category); }
-  if (priority) { where += ' AND st.priority = ?'; params.push(priority); }
-  if (search) { where += ' AND st.subject LIKE ?'; params.push(`%${search}%`); }
-
-  const [countRows] = await pool.execute<RowData>(
-    `SELECT COUNT(*) as total FROM support_tickets st ${where}`, params
-  );
-  const total = countRows[0].total;
-
-  const [rows] = await pool.query<RowData>(
-    `SELECT st.*, 
-      u.full_name AS user_name, u.email AS user_email,
-      a.full_name AS assignee_name,
-      org.name AS organisation_name
-     FROM support_tickets st
-     LEFT JOIN users u ON u.id = st.user_id
-     LEFT JOIN users a ON a.id = st.assigned_to
-     LEFT JOIN organisations org ON org.id = st.organisation_id
-     ${where}
-     ORDER BY st.created_at DESC
-     LIMIT ? OFFSET ?`,
-    [...params, limitNum, offset]
-  );
+  const { rows, total } = await supportRepository.listTickets({
+    status, category, priority, search, limit: limitNum, offset,
+  });
 
   return reply.send({
     data: rows,
@@ -79,20 +52,8 @@ export async function listTicketsHandler(request: FastifyRequest, reply: Fastify
 }
 
 export async function getTicketHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as { id: string };
-  const [rows] = await pool.execute<RowData>(
-    `SELECT st.*, 
-      u.full_name AS user_name, u.email AS user_email,
-      a.full_name AS assignee_name,
-      org.name AS organisation_name
-     FROM support_tickets st
-     LEFT JOIN users u ON u.id = st.user_id
-     LEFT JOIN users a ON a.id = st.assigned_to
-     LEFT JOIN organisations org ON org.id = st.organisation_id
-     WHERE st.id = ?`,
-    [id]
-  );
+  const rows = await supportRepository.getTicket(id);
   if (!rows.length) {
     return reply.status(404).send({ error: 'NOT_FOUND', message: 'Ticket not found', meta: buildMeta(request) });
   }
@@ -100,17 +61,10 @@ export async function getTicketHandler(request: FastifyRequest, reply: FastifyRe
 }
 
 export async function createTicketHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const body = CreateTicketSchema.parse(request.body);
 
-  const [result] = await pool.execute<mysql.ResultSetHeader>(
-    `INSERT INTO support_tickets (organisation_id, user_id, subject, description, category, priority, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'open')`,
-    [body.organisationId || null, userId, body.subject, body.description, body.category || 'general', body.priority || 'normal']
-  );
-
-  const ticketId = result.insertId;
+  const ticketId = await supportRepository.createTicket({ ...body, userId });
 
   recordAudit({
     actorId: userId,
@@ -129,22 +83,15 @@ export async function createTicketHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function updateTicketHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const { id } = request.params as { id: string };
   const body = UpdateTicketSchema.parse(request.body);
 
-  const sets: string[] = [];
-  const params: mysql.ExecuteValues = [];
-  if (body.status) { sets.push('status = ?'); params.push(body.status); }
-  if (body.priority) { sets.push('priority = ?'); params.push(body.priority); }
-  if (body.category) { sets.push('category = ?'); params.push(body.category); }
-  if (!sets.length) {
+  if (!body.status && !body.priority && !body.category) {
     return reply.status(400).send({ error: 'VALIDATION_ERROR', message: 'No fields to update', meta: buildMeta(request) });
   }
-  params.push(id);
 
-  await pool.execute(`UPDATE support_tickets SET ${sets.join(', ')} WHERE id = ?`, params);
+  await supportRepository.updateTicket(id, body);
 
   recordAudit({
     actorId: userId,
@@ -160,12 +107,11 @@ export async function updateTicketHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function assignTicketHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const { id } = request.params as { id: string };
   const body = AssignTicketSchema.parse(request.body);
 
-  await pool.execute('UPDATE support_tickets SET assigned_to = ? WHERE id = ?', [body.assignedTo, id]);
+  await supportRepository.assignTicket(id, body.assignedTo);
 
   recordAudit({
     actorId: userId,
@@ -181,69 +127,42 @@ export async function assignTicketHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function getTicketMessagesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const { id } = request.params as { id: string };
-  const [rows] = await pool.execute<RowData>(
-    `SELECT stm.*, u.full_name AS user_name, u.email AS user_email
-     FROM support_ticket_messages stm
-     LEFT JOIN users u ON u.id = stm.user_id
-     WHERE stm.ticket_id = ?
-     ORDER BY stm.created_at ASC`,
-    [id]
-  );
+  const rows = await supportRepository.getTicketMessages(id);
   return reply.send({ data: rows, meta: buildMeta(request) });
 }
 
 export async function addTicketMessageHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const { id } = request.params as { id: string };
   const body = AddMessageSchema.parse(request.body);
 
-  const [result] = await pool.execute<mysql.ResultSetHeader>(
-    `INSERT INTO support_ticket_messages (ticket_id, user_id, message, is_internal)
-     VALUES (?, ?, ?, ?)`,
-    [id, userId, body.message, body.isInternal ? 1 : 0]
-  );
+  const messageId = await supportRepository.addTicketMessage(id, userId, body.message, body.isInternal);
 
   recordAudit({
     actorId: userId,
     action: 'SUPPORT_TICKET.ADD_MESSAGE',
     entityType: 'support_ticket_message',
-    entityId: String(result.insertId),
+    entityId: String(messageId),
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'] as string,
     afterState: { ticketId: Number(id), isInternal: body.isInternal },
   });
 
   return reply.status(201).send({
-    data: { id: result.insertId },
+    data: { id: messageId },
     meta: { ...buildMeta(request), code: 'CREATED' },
   });
 }
 
 export async function getMyTicketsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const { page = '1', limit = '20' } = request.query as Record<string, string>;
   const pageNum = Math.max(1, Number(page));
   const limitNum = Math.min(100, Math.max(1, Number(limit)));
   const offset = (pageNum - 1) * limitNum;
 
-  const [countRows] = await pool.execute<RowData>(
-    'SELECT COUNT(*) as total FROM support_tickets WHERE user_id = ?', [userId]
-  );
-  const total = countRows[0].total;
-
-  const [rows] = await pool.query<RowData>(
-    `SELECT st.*, a.full_name AS assignee_name
-     FROM support_tickets st
-     LEFT JOIN users a ON a.id = st.assigned_to
-     WHERE st.user_id = ?
-     ORDER BY st.created_at DESC
-     LIMIT ? OFFSET ?`,
-    [userId, limitNum, offset]
-  );
+  const { rows, total } = await supportRepository.listMyTickets(userId, limitNum, offset);
 
   return reply.send({
     data: rows,
@@ -253,44 +172,26 @@ export async function getMyTicketsHandler(request: FastifyRequest, reply: Fastif
 }
 
 export async function addMyTicketMessageHandler(request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
   const userId = getUserId(request);
   const { id } = request.params as { id: string };
 
-  const [tickets] = await pool.execute<RowData>(
-    'SELECT id FROM support_tickets WHERE id = ? AND user_id = ?', [id, userId]
-  );
-  if (!tickets.length) {
+  if (!(await supportRepository.isOwnTicket(id, userId))) {
     return reply.status(403).send({ error: 'FORBIDDEN', message: 'Not your ticket', meta: buildMeta(request) });
   }
 
   const body = AddMessageSchema.parse(request.body);
-  const [result] = await pool.execute<mysql.ResultSetHeader>(
-    `INSERT INTO support_ticket_messages (ticket_id, user_id, message, is_internal)
-     VALUES (?, ?, ?, 0)`,
-    [id, userId, body.message]
-  );
+  const messageId = await supportRepository.addOwnTicketMessage(id, userId, body.message);
 
   return reply.status(201).send({
-    data: { id: result.insertId },
+    data: { id: messageId },
     meta: { ...buildMeta(request), code: 'CREATED' },
   });
 }
 
 export async function getTicketStatsHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
+  const { statusCounts, categoryCounts, priorityCounts } = await supportRepository.getTicketStats();
 
-  const [statusCounts] = await pool.execute<RowData>(
-    `SELECT status, COUNT(*) as count FROM support_tickets GROUP BY status`
-  );
-  const [categoryCounts] = await pool.execute<RowData>(
-    `SELECT category, COUNT(*) as count FROM support_tickets GROUP BY category`
-  );
-  const [priorityCounts] = await pool.execute<RowData>(
-    `SELECT priority, COUNT(*) as count FROM support_tickets GROUP BY priority`
-  );
-
-  const toMap = (rows: RowData) => Object.fromEntries(rows.map((r: any) => [r.status || r.category || r.priority, r.count]));
+  const toMap = (rows: any[]) => Object.fromEntries(rows.map((r: any) => [r.status || r.category || r.priority, r.count]));
 
   return reply.send({
     data: {

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware, requireRole } from '../../../shared/middleware/auth.middleware.js';
 import * as ctrl from './security.controller.js';
+import { adminMetricsRoutes } from './admin-metrics.routes.js';
 
 const superAdminGuard = requireRole(['super_admin', 'super-admin']);
 
@@ -35,4 +36,9 @@ export async function securityRoutes(app: FastifyInstance): Promise<void> {
   // System Health
   app.get('/admin/security/system-health', { preHandler: [superAdminGuard] }, ctrl.getSystemHealthHandler);
   app.get('/admin/security/redis', { preHandler: [superAdminGuard] }, ctrl.getRedisInfoHandler);
+
+  // Platform-admin metrics summary (JSON). Inherits authMiddleware above; the
+  // route itself additionally requires the existing `platform.admin` permission.
+  // No METRICS_TOKEN is accepted or exposed here.
+  await app.register(adminMetricsRoutes);
 }

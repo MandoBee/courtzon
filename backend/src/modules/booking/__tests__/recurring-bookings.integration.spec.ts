@@ -198,7 +198,7 @@ describe('R2 — canonical recurring booking core', () => {
   it('18. preview is side-effect free: zero bookings / zero series created', async () => {
     expect(await countOrgBookings(ORG1)).toBe(0);
     expect(await countSeriesAll()).toBe(0);
-    const preview = await bookingService.previewRecurringSeries(ctx(BRANCH1, RES1));
+    const preview = await bookingService.previewRecurringSeries(ctx(BRANCH1, RES1), SUPER);
     expect(preview.count).toBe(9);
     expect(preview.first).toEqual({ date: '2026-10-01', startTime: '18:00', endTime: '20:00' });
     expect(preview.last).toEqual({ date: '2026-10-29', startTime: '18:00', endTime: '20:00' });

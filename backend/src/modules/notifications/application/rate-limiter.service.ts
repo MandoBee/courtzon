@@ -1,6 +1,4 @@
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
-import type { RowDataPacket } from 'mysql2';
+import { rateLimitRepository, type RateLimitConnection } from '../infrastructure/repositories/rate-limiter.repository.js';
 
 interface RateLimitConfig {
   maxCount: number;
@@ -21,28 +19,16 @@ function getConfig(categorySlug: string): RateLimitConfig {
   return DEFAULT_CONFIGS[categorySlug] ?? DEFAULT_CONFIGS.default;
 }
 
-type Queryable = mysql.Pool | mysql.PoolConnection;
-
-function resolveDb(conn?: mysql.PoolConnection): Queryable {
-  return conn ?? getPool();
-}
-
 export async function checkRateLimit(
   userId: number,
   categorySlug: string,
-  conn?: mysql.PoolConnection,
+  conn?: RateLimitConnection,
 ): Promise<{ allowed: boolean; retryAfter?: number; remaining?: number }> {
   const config = getConfig(categorySlug);
   const now = new Date();
   const windowStart = new Date(now.getTime() - config.windowSeconds * 1000);
 
-  const db = resolveDb(conn);
-  const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT COALESCE(SUM(count), 0) as total FROM notification_rate_limits
-     WHERE user_id = ? AND category_slug = ?
-     AND window_start >= ?`,
-    [userId, categorySlug, windowStart],
-  );
+  const rows = await rateLimitRepository.sumWindowCount(userId, categorySlug, windowStart, conn);
 
   const total = rows[0]?.total ?? 0;
   const remaining = config.maxCount - total;
@@ -59,15 +45,9 @@ async function getEarliestWindowExpiry(
   userId: number,
   categorySlug: string,
   windowSeconds: number,
-  conn?: mysql.PoolConnection,
+  conn?: RateLimitConnection,
 ): Promise<number> {
-  const db = resolveDb(conn);
-  const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT window_start FROM notification_rate_limits
-     WHERE user_id = ? AND category_slug = ?
-     ORDER BY window_start ASC LIMIT 1`,
-    [userId, categorySlug],
-  );
+  const rows = await rateLimitRepository.findEarliestWindow(userId, categorySlug, conn);
   if (!rows.length) return windowSeconds;
 
   const windowStart = rows[0].window_start as Date;
@@ -79,18 +59,11 @@ export async function incrementRateLimit(
   userId: number,
   categorySlug: string,
   eventName: string = 'default',
-  conn?: mysql.PoolConnection,
+  conn?: RateLimitConnection,
 ): Promise<void> {
   const config = getConfig(categorySlug);
   const now = new Date();
   const windowStart = new Date(now.getTime() - (now.getTime() % (config.windowSeconds * 1000)));
 
-  const db = resolveDb(conn);
-  await db.execute(
-    `INSERT INTO notification_rate_limits
-     (user_id, category_slug, event_name, count, window_start)
-     VALUES (?, ?, ?, 1, ?)
-     ON DUPLICATE KEY UPDATE count = count + 1`,
-    [userId, categorySlug, eventName, windowStart],
-  );
+  await rateLimitRepository.incrementCount(userId, categorySlug, eventName, windowStart, conn);
 }

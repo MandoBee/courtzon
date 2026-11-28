@@ -30,13 +30,13 @@ import { groupRepository } from '../infrastructure/repositories/group.repository
 import { enrollmentRepository } from '../infrastructure/repositories/enrollment.repository.js';
 import { academyScheduleRepository } from '../infrastructure/repositories/academy-schedule.repository.js';
 import { academyPaymentRepository } from '../infrastructure/repositories/academy-payment.repository.js';
+import { academyConfirmationDataRepository } from '../infrastructure/repositories/academy-confirmation-data.repository.js';
 import { academyPaymentService } from './academy-payment.service.js';
 import { assertCanManageAcademy, isApprovedCoach, resolveProgramScope } from './academy-scope.js';
 import { effectiveCapacity } from '../domain/capacity.js';
 import type { AcademyProgramAttributes, AcademyEnrollmentAttributes } from '../domain/academy.types.js';
 import type { AcademySchedule, AcademyGroupSession, AcademyReservationStatus } from '../domain/academy-schedule.types.js';
 
-type RowData = import('mysql2').RowDataPacket[];
 type PoolConnection = import('mysql2/promise').PoolConnection;
 
 export type AcademyConfirmationBlockerCode =
@@ -174,11 +174,7 @@ async function activeCourtMap(courtIds: number[]): Promise<Map<number, { branch_
   const map = new Map<number, { branch_id: number | null }>();
   const ids = [...new Set(courtIds.filter((id) => id != null && Number(id) > 0))];
   if (!ids.length) return map;
-  const [rows] = await getPool().query<RowData>(
-    `SELECT id, branch_id, is_active, deleted_at FROM resources
-     WHERE id IN (${ids.map(() => '?').join(',')})`,
-    ids,
-  );
+  const rows = await academyConfirmationDataRepository.findActiveCourtRows(ids);
   for (const r of rows as any[]) {
     if (Number(r.is_active) === 1 && r.deleted_at == null) {
       map.set(Number(r.id), { branch_id: r.branch_id == null ? null : Number(r.branch_id) });
@@ -188,28 +184,12 @@ async function activeCourtMap(courtIds: number[]): Promise<Map<number, { branch_
 }
 
 async function loadConfirmedEnrollments(programId: number, conn?: PoolConnection): Promise<AcademyEnrollmentAttributes[]> {
-  const db = conn ?? getPool();
-  const [rows] = await db.query<RowData>(
-    `SELECT e.*, u.full_name AS player_name
-     FROM academy_enrollments e
-     LEFT JOIN users u ON u.id = e.player_id
-     WHERE e.program_id = ? AND e.status = 'confirmed'
-     ORDER BY e.id ASC${conn ? ' FOR UPDATE' : ''}`,
-    [programId],
-  );
+  const rows = await academyConfirmationDataRepository.listConfirmedEnrollmentRows(programId, conn);
   return rows as AcademyEnrollmentAttributes[];
 }
 
 async function loadNonArchivedGroups(programId: number, conn?: PoolConnection): Promise<any[]> {
-  const db = conn ?? getPool();
-  const [rows] = await db.query<RowData>(
-    `SELECT g.*, u.full_name AS coach_name
-     FROM academy_groups g
-     LEFT JOIN users u ON u.id = g.coach_id
-     WHERE g.program_id = ? AND g.status != 'archived'
-     ORDER BY g.id ASC${conn ? ' FOR UPDATE' : ''}`,
-    [programId],
-  );
+  const rows = await academyConfirmationDataRepository.listNonArchivedGroupRows(programId, conn);
   return rows as any[];
 }
 
@@ -374,6 +354,7 @@ export class AcademyConfirmationService {
 
   async confirm(programId: number, actorId: number, input: ConfirmAcademyProgramInput = {}): Promise<ConfirmAcademyProgramResult> {
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
 
@@ -512,6 +493,7 @@ export class AcademyConfirmationService {
       await programRepository.confirm(programId, actorId, conn);
 
       await conn.commit();
+      committed = true;
 
       await recordAudit({
         actorId,
@@ -546,10 +528,12 @@ export class AcademyConfirmationService {
         lockedGroups: groups.length,
       };
     } catch (err) {
-      try {
-        await conn.rollback();
-      } catch {
-        /* connection already released/rolled back */
+      if (!committed) {
+        try {
+          await conn.rollback();
+        } catch {
+          /* preserve the original error */
+        }
       }
       throw err;
     } finally {

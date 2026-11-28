@@ -1,33 +1,24 @@
 import { fixtureRepository } from '../infrastructure/repositories/fixture.repository.js';
 import { standingRepository } from '../infrastructure/repositories/standing.repository.js';
 import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
+import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { leagueTeamRepository } from '../infrastructure/repositories/league-team.repository.js';
 import { generateRoundRobinFixtures } from '../domain/league-aggregate.js';
 import type { LeagueMatchAttributes, LeagueResultAttributes } from '../domain/league.types.js';
 import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
-import { getPool } from '../../../database/mysql.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export class FixtureService {
   async generateFixtures(leagueId: number): Promise<void> {
     const league = await leagueRepository.findById(leagueId);
     if (!league) throw new NotFoundError('League', ErrorCodes.ACADEMY_PROGRAM_NOT_FOUND);
 
-    const pool = getPool();
-    const [divisions] = await pool.query<RowData>(
-      "SELECT * FROM league_divisions WHERE league_id = ? AND status = 'active' ORDER BY tier",
-      [leagueId],
-    );
-
+    const divisions = await divisionRepository.findActiveByLeague(leagueId);
     if (!divisions.length) throw new ConflictError('No active divisions found', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
 
     for (const div of divisions) {
-      const [teams] = await pool.query<RowData>(
-        "SELECT id FROM league_teams WHERE division_id = ? AND status = 'confirmed' ORDER BY seed",
-        [div.id],
-      );
+      const teams = await leagueTeamRepository.findConfirmedIdsBySeed(div.id!);
       const teamIds = teams.map((t: any) => t.id);
       if (teamIds.length < 2) continue;
 
@@ -66,10 +57,7 @@ export class FixtureService {
   /** Emit referee:assigned with the referee's user_id (non-fatal). */
   private async emitRefereeAssigned(match: any, refereeId: number, matchType: 'league' | 'tournament'): Promise<void> {
     try {
-      const [rows] = await getPool().execute<RowData>(
-        'SELECT user_id FROM referees WHERE id = ? AND deleted_at IS NULL LIMIT 1', [refereeId],
-      );
-      const userId = (rows as any[])[0]?.user_id;
+      const userId = await fixtureRepository.findRefereeUserId(refereeId);
       if (!userId) return;
       eventBusV2.emit('referee:assigned', {
         matchId: Number(match.id),
@@ -111,28 +99,14 @@ export class FixtureService {
 
     await fixtureRepository.updateMatchStatus(matchId, 'completed');
 
-    const pool = getPool();
-    const [divRows] = await pool.query<RowData>(
-      'SELECT league_id FROM league_divisions WHERE id = ?',
-      [match.division_id],
-    );
-    const leagueId = (divRows[0] as any)?.league_id;
+    const divRow = await divisionRepository.findLeagueIdById(match.division_id);
+    const leagueId = divRow?.league_id;
 
     if (leagueId) {
       const league = await leagueRepository.findById(leagueId);
       if (league) {
-        const [completedMatches] = await pool.query<RowData>(
-          `SELECT lm.home_team_id, lm.away_team_id, lr.home_score, lr.away_score, lr.winner_team_id
-           FROM league_matches lm
-           JOIN league_results lr ON lr.match_id = lm.id
-           WHERE lm.division_id = ? AND lm.status = 'completed'`,
-          [match.division_id],
-        );
-
-        const [teams] = await pool.query<RowData>(
-          "SELECT id FROM league_teams WHERE division_id = ? AND status = 'confirmed'",
-          [match.division_id],
-        );
+        const completedMatches = await fixtureRepository.findCompletedMatchesWithWinnerByDivision(match.division_id);
+        const teams = await leagueTeamRepository.findConfirmedIds(match.division_id);
 
         await standingRepository.recalculateStandings(
           match.division_id,

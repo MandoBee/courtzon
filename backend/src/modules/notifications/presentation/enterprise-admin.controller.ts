@@ -1,4 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { notificationAdminPresentationRepository } from '../infrastructure/repositories/notification-admin-presentation.repository.js';
 
 export async function getFeatureFlagsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { getAllFeatureFlags, setFeatureFlag } = await import('../application/feature-flags.service.js');
@@ -99,12 +100,7 @@ export async function replayEventHandler(request: FastifyRequest, reply: Fastify
 }
 
 export async function getTemplatesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    `SELECT * FROM notification_templates
-     WHERE is_active = TRUE ORDER BY event_name, locale`,
-  );
+  const rows = await notificationAdminPresentationRepository.listActiveTemplates();
   return reply.send({ data: rows });
 }
 
@@ -141,101 +137,57 @@ export async function rollbackTemplateHandler(request: FastifyRequest, reply: Fa
 }
 
 export async function getWebhooksHandler(request: FastifyRequest, reply: FastifyReply) {
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
   const query = request.query as any;
-  let sql = 'SELECT * FROM notification_webhooks';
-  const params: any[] = [];
-  if (query.organisation_id) {
-    sql += ' WHERE organisation_id = ?';
-    params.push(Number(query.organisation_id));
-  }
-  sql += ' ORDER BY created_at DESC';
-  const [rows] = await pool.execute(sql, params);
+  const rows = await notificationAdminPresentationRepository.listWebhooks(query.organisation_id);
   return reply.send({ data: rows });
 }
 
 export async function createWebhookHandler(request: FastifyRequest, reply: FastifyReply) {
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
   const body = request.body as any;
   const crypto = await import('node:crypto');
   const secret = crypto.randomBytes(32).toString('hex');
-  const [result] = await pool.execute(
-    `INSERT INTO notification_webhooks
-     (organisation_id, url, secret, events, headers, is_active)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [
-      body.organisationId,
-      body.url,
-      secret,
-      JSON.stringify({ events: body.events || [] }),
-      body.headers ? JSON.stringify(body.headers) : null,
-      1,
-    ],
-  );
-  return reply.send({ success: true, id: (result as any).insertId, secret });
+  const id = await notificationAdminPresentationRepository.createWebhook({
+    organisationId: body.organisationId,
+    url: body.url,
+    secret,
+    events: body.events,
+    headers: body.headers,
+  });
+  return reply.send({ success: true, id, secret });
 }
 
 export async function updateWebhookHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
   const body = request.body as any;
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const setParts: string[] = [];
-  const params: any[] = [];
-
-  if (body.url !== undefined) { setParts.push('url = ?'); params.push(body.url); }
-  if (body.events !== undefined) { setParts.push('events = ?'); params.push(JSON.stringify({ events: body.events })); }
-  if (body.isActive !== undefined) { setParts.push('is_active = ?'); params.push(body.isActive ? 1 : 0); }
-
-  if (setParts.length) {
-    params.push(Number(id));
-    await pool.execute(
-      `UPDATE notification_webhooks SET ${setParts.join(', ')} WHERE id = ?`,
-      params,
-    );
-  }
-
+  await notificationAdminPresentationRepository.updateWebhook(id, {
+    url: body.url,
+    events: body.events,
+    isActive: body.isActive,
+  });
   return reply.send({ success: true });
 }
 
 export async function deleteWebhookHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  await pool.execute('DELETE FROM notification_webhooks WHERE id = ?', [Number(id)]);
+  await notificationAdminPresentationRepository.deleteWebhook(id);
   return reply.send({ success: true });
 }
 
 export async function getChannelPreferencesHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    `SELECT * FROM user_channel_preferences WHERE user_id = ? ORDER BY category_slug`,
-    [userId],
-  );
+  const rows = await notificationAdminPresentationRepository.listUserChannelPreferences(userId);
   return reply.send({ data: rows });
 }
 
 export async function updateChannelPreferencesHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
   const body = request.body as any;
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  await pool.execute(
-    `INSERT INTO user_channel_preferences (user_id, category_slug, channels, failover_enabled, failover_chain)
-     VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE channels = VALUES(channels), failover_enabled = VALUES(failover_enabled), failover_chain = VALUES(failover_chain)`,
-    [
-      userId,
-      body.categorySlug,
-      JSON.stringify(body.channels || ['in_app']),
-      body.failoverEnabled ? 1 : 0,
-      body.failoverChain ? JSON.stringify(body.failoverChain) : null,
-    ],
-  );
+  await notificationAdminPresentationRepository.upsertUserChannelPreference(userId, {
+    categorySlug: body.categorySlug,
+    channels: body.channels,
+    failoverEnabled: body.failoverEnabled,
+    failoverChain: body.failoverChain,
+  });
   return reply.send({ success: true });
 }
 
@@ -294,11 +246,6 @@ export async function getAuditTrailHandler(request: FastifyRequest, reply: Fasti
     const trail = await getUserAuditTrail(Number(query.user_id));
     return reply.send({ data: trail });
   }
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    `SELECT * FROM notification_audit_trail
-     ORDER BY created_at DESC LIMIT 100`,
-  );
+  const rows = await notificationAdminPresentationRepository.listAuditTrail();
   return reply.send({ data: rows });
 }

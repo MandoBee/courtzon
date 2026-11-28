@@ -1,17 +1,16 @@
-import type mysql from 'mysql2/promise';
 import type { EventEnvelope } from '../../../shared/event-bus/event-envelope.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { createSubscriberWorker } from '../../../shared/event-bus/subscriber.worker.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
-import { getPool } from '../../../database/mysql.js';
 import { bookingRepository } from '../../booking/infrastructure/repositories/booking.repository.js';
 import { commissionService } from './commission.service.js';
 import { financialEntitlementService } from './financial-entitlement.service.js';
+import { entitlementBookingRepository } from '../infrastructure/repositories/entitlement-booking.repository.js';
+import type { CancellationPolicyScope } from '../infrastructure/repositories/entitlement-booking.repository.js';
+import { withFinancialTransaction, committed, rolledBack } from '../infrastructure/repositories/financial-transaction.repository.js';
 import type { Worker } from 'bullmq';
 
 const log = createModuleLogger('entitlement-booking-listener');
-
-type RowData = mysql.RowDataPacket[];
 
 const SUBSCRIBER_ID_CONFIRMED = 'entitlement-booking-confirmed';
 const SUBSCRIBER_ID_REFUNDED = 'entitlement-booking-refunded';
@@ -136,11 +135,8 @@ export async function handleBookingConfirmed(envelope: EventEnvelope): Promise<v
   // card/online/wallet is collected by CourtZon.
   const collector: 'courtzon' | 'org' = ['cash', 'cod'].includes(booking.payment_method) ? 'org' : 'courtzon';
 
-  const pool = getPool();
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-
+  let entitlementIds: number[] = [];
+  return withFinancialTransaction(async (conn) => {
     const inputs: any[] = [];
 
     if (orgNetAmount > 0) {
@@ -188,21 +184,15 @@ export async function handleBookingConfirmed(envelope: EventEnvelope): Promise<v
     }
 
     if (inputs.length === 0) {
-      await conn.rollback();
       log.info({ bookingId: booking.id }, 'No entitlements to create (zero amounts)');
-      return;
+      return rolledBack(undefined);
     }
 
-    const ids = await financialEntitlementService.createEntitlements(inputs, conn);
-    await conn.commit();
-
-    log.info({ bookingId: booking.id, entitlementIds: ids, availableAt }, 'Entitlements created for booking');
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
-  }
+    entitlementIds = await financialEntitlementService.createEntitlements(inputs, conn);
+    return committed(undefined);
+  }, () => {
+    log.info({ bookingId: booking.id, entitlementIds: entitlementIds, availableAt }, 'Entitlements created for booking');
+  });
 }
 
 async function handleBookingRefunded(envelope: EventEnvelope): Promise<void> {
@@ -227,25 +217,16 @@ async function handleBookingRefunded(envelope: EventEnvelope): Promise<void> {
  * Returns null if no policy exists (immediate activation).
  */
 async function resolveCancellationWindow(booking: any): Promise<Date | null> {
-  const pool = getPool();
   try {
-    const [orgRows] = await pool.execute<RowData>(
-      `SELECT cancellation_policy_level FROM organisations WHERE id = ?`,
-      [booking.organisation_id],
-    );
+    const orgRows = await entitlementBookingRepository.findCancellationPolicyLevel(booking.organisation_id);
 
     if (!orgRows.length) return null;
 
     const org = orgRows[0] as any;
-    const policyCol = org.cancellation_policy_level === 'branch' ? 'branch_id' : 'organisation_id';
+    const policyCol: CancellationPolicyScope = org.cancellation_policy_level === 'branch' ? 'branch_id' : 'organisation_id';
     const policyId = org.cancellation_policy_level === 'branch' ? booking.branch_id : booking.organisation_id;
 
-    const [polRows] = await pool.execute<RowData>(
-      `SELECT MAX(cancellation_window_minutes) as max_window
-       FROM cancellation_policies
-       WHERE ${policyCol} = ? AND is_active = 1`,
-      [policyId],
-    );
+    const polRows = await entitlementBookingRepository.findMaxCancellationWindow(policyCol, policyId);
 
     const maxWindow = (polRows[0] as any)?.max_window;
     if (!maxWindow) return null;

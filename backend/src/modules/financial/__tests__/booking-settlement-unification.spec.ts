@@ -197,13 +197,36 @@ describe('Phase 2 Step 2 — booking settlement unification', () => {
 
     expect(res.orgSettled).toBe(930); // only the two AVAILABLE rows (400+530)
     expect(unifiedSettlementService.create).toHaveBeenCalledTimes(1);
-    const call = (unifiedSettlementService.create as any).mock.calls[0][0];
+    const createCall = (unifiedSettlementService.create as any).mock.calls[0];
+    const call = createCall[0];
     expect(call.selectedEntitlementIds.sort()).toEqual([1, 2]); // ids 3 & 4 never consumed
+    // Atomicity guard: settlement joins the booking-owned connection; it must
+    // never acquire/commit a second independent transaction.
+    expect(createCall[1]?.connection).toBe(connStub);
+    const payCall = (unifiedSettlementService.recordPayment as any).mock.calls[0];
+    expect(payCall[2]?.connection).toBe(createCall[1]?.connection);
     expect(createdSettlements[0].paid).toBe(true);
     expect(res.settlementId).toBe(9000);
   });
 
-  it('3. the same booking cannot be settled twice — second attempt consumes nothing', async () => {
+  it('2b. a settlement failure rolls back the booking transaction exactly once', async () => {
+    entitlementsForBooking = [
+      { id: 61, source_type: 'booking', source_id: 5001, status: 'AVAILABLE', collector: 'courtzon', entitlement_type: 'ORGANIZATION_EARNING', amount: 900 },
+    ];
+    (unifiedSettlementService.create as any).mockRejectedValueOnce(new Error('settlement write failed'));
+
+    await expect(bookingSettlementService.settleBookingEconomics(5001, 0, 900, 1))
+      .rejects.toThrow('settlement write failed');
+
+    const createCall = (unifiedSettlementService.create as any).mock.calls[0];
+    expect(createCall[1]?.connection).toBe(connStub);
+    expect(unifiedSettlementService.recordPayment).not.toHaveBeenCalled();
+    expect(connStub.commit).not.toHaveBeenCalled();
+    expect(connStub.rollback).toHaveBeenCalledTimes(1);
+    expect(connStub.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('3. the same booking cannot be settled twice - second attempt consumes nothing', async () => {
     entitlementsForBooking = [
       { id: 1, source_type: 'booking', source_id: 5001, status: 'AVAILABLE', collector: 'courtzon', entitlement_type: 'ORGANIZATION_EARNING', amount: 900 },
     ];
@@ -293,19 +316,12 @@ describe('Phase 2 Step 2 — booking settlement unification', () => {
 });
 
 /**
- * P4-08 — recovery-offset projection vs the accounting posting result (B35).
+ * P4-08 — recovery-offset projection vs the accounting posting result (B35-2).
  *
  * `settleBookingEconomics` calls `postAccountingEvent(..., conn)` for a recovery
- * offset and then advances `bookings.org_recovery_collected`. The caller ignores
- * the posting's boolean result, so when the posting is skipped as an idempotent
- * duplicate the collected counter still advances. That is safe today (an
- * entitlement can only be consumed once, so a duplicate settlement consumes
- * nothing) but it is the same class as B34 and becomes a real drift as soon as
- * a second legitimate offset collection for one booking is possible — which
- * needs occurrence-level posting identity (B35 item 1).
- *
- * These tests CHARACTERIZE the current behaviour; they are the evidence for the
- * documented follow-up, not an endorsement of it.
+ * offset and must advance `bookings.org_recovery_collected` only when that
+ * posting actually occurred. An idempotent skip means the journal and counter
+ * were already committed together; advancing again would drift the book.
  */
 describe('P4-08 B35 — recovery collection projection follows money, not journal', () => {
   beforeEach(() => {
@@ -341,7 +357,7 @@ describe('P4-08 B35 — recovery collection projection follows money, not journa
     expect(collected[0][1]).toEqual([100, 5001]);
   });
 
-  it('still advances the collected projection when the posting is skipped (documented B35 drift)', async () => {
+  it('does not advance the collected projection when the posting is idempotently skipped', async () => {
     vi.mocked(ledgerRepository.hasPosting).mockResolvedValue(true);
 
     const res = await bookingSettlementService.settleBookingEconomics(5001, 0, 100, 1);
@@ -349,10 +365,7 @@ describe('P4-08 B35 — recovery collection projection follows money, not journa
     expect(res.orgOffset).toBe(100);
     expect(ledgerRepository.createEntries).not.toHaveBeenCalled();
 
-    // CHARACTERIZATION: the counter advances without a journal entry. Gate this
-    // on the posting result only once occurrence-level posting identity exists.
     const collected = connStub.execute.mock.calls.filter(([sql]: any[]) => /org_recovery_collected = LEAST/.test(sql));
-    expect(collected).toHaveLength(1);
-    expect(collected[0][1]).toEqual([100, 5001]);
+    expect(collected).toHaveLength(0);
   });
 });

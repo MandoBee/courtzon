@@ -412,6 +412,22 @@ export class ParticipantDrawRepository {
     return rows.length ? (rows[0] as TournamentDraw) : null;
   }
 
+  /**
+   * P7-03 Wave B — G11.3 refund execution guard. Row-lock the CURRENT draw and
+   * report whether it reached 'locked'. Exact SQL moved from TournamentRefundService.
+   */
+  async isCurrentDrawLocked(
+    tournamentId: number,
+    conn?: import('mysql2/promise').PoolConnection,
+  ): Promise<boolean> {
+    const db = conn ?? getPool();
+    const [rows] = await db.execute<RowData>(
+      `SELECT status FROM tournament_draws WHERE tournament_id = ? AND is_current = 1 FOR UPDATE`,
+      [tournamentId],
+    );
+    return (rows as any[])[0]?.status === 'locked';
+  }
+
   async findDrawById(id: number): Promise<TournamentDraw | null> {
     const [rows] = await getPool().query<RowData>('SELECT * FROM tournament_draws WHERE id = ? LIMIT 1', [id]);
     return rows.length ? (rows[0] as TournamentDraw) : null;

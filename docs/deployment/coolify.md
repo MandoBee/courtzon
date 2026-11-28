@@ -195,8 +195,9 @@ MAIL_USER=<smtp-user>
 MAIL_PASS=<smtp-password>
 MAIL_FROM=CourtZon <noreply@courtzon.cloud>
 
-# Metrics
-METRICS_TOKEN=<your-metrics-token>
+# Observability / docs tokens (separate, no fallback)
+METRICS_TOKEN=<replace-with-strong-metrics-token>   # /metrics only, Bearer
+# API_DOCS_TOKEN=<replace-with-strong-api-docs-token> # /docs,/openapi.json only when ENABLE_API_DOCS=true
 
 # Backup
 BACKUP_ENCRYPTION_KEY=<64-char-hex>

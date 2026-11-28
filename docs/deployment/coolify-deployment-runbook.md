@@ -49,8 +49,14 @@ MAIL_USER="________________"
 MAIL_PASS="________________"
 MAIL_FROM="CourtZon <noreply@courtzon.cloud>"
 
-# Metrics token
-METRICS_TOKEN=$(openssl rand -hex 16)
+# SEC-001 / SEC-002 tokens (independent, no fallback)
+# Generate two independent cryptographically random values (run the command twice, once per token):
+#   openssl rand -hex 32
+# Each execution produces a separate 64-hex-character value.
+# Backend production validation: required token must be >= 32 chars after trim and not a known placeholder.
+# Backend validation does NOT verify cryptographic randomness/entropy; cryptographic randomness is operator responsibility.
+# Configure METRICS_TOKEN and API_DOCS_TOKEN in approved secret management (e.g., Coolify environment variables), not in repository files.
+# API_DOCS_TOKEN is required in production only when ENABLE_API_DOCS=true.
 ```
 
 ### Prerequisites Checklist
@@ -65,6 +71,50 @@ METRICS_TOKEN=$(openssl rand -hex 16)
 - [ ] S3-compatible bucket created for uploads (R2, Wasabi, DigitalOcean Spaces)
 - [ ] Paymob live account activated
 - [ ] SMTP credentials ready
+
+---
+
+## SEC-001 / SEC-002 Operational Reference
+
+This section is the canonical operational reference for SEC-001/SEC-002 documentation. Other docs should link here instead of duplicating long procedures.
+
+### Responsibilities
+
+- `METRICS_TOKEN`: protects `GET /metrics` only. Bearer header only. Query-string token is rejected.
+- `API_DOCS_TOKEN`: protects `/docs` and `/openapi.json` only when `ENABLE_API_DOCS=true` in production. Bearer header only. Query-string token is rejected.
+- Tokens are independent; there is no fallback between them.
+
+### Generation and validation
+
+- Generate two independent cryptographically random values (run the command twice, once per token):
+  - `openssl rand -hex 32`
+- Each execution generates a separate value (64 hexadecimal characters).
+- Backend production validation checks: required token is present, non-empty after trim, not a known placeholder, and `>= 32` characters after trim.
+- Backend production validation does **not** verify cryptographic randomness/entropy. Cryptographic randomness is the operator’s responsibility.
+- Never reuse the same value for both tokens. Never commit real tokens. Never paste real tokens into docs/chat/issues/screenshots/command history unnecessarily. Store each token in the appropriate production secret-management location.
+
+### Prometheus secret file (repository Compose monitoring profile)
+
+- Backend uses `METRICS_TOKEN`.
+- Prometheus uses the same value through the file-backed Compose secret declared by repository configuration.
+- Host source path (relative to repository/Compose root): `monitoring/secrets/metrics_token`
+- Container mount path: `/run/secrets/metrics_token`
+- Prometheus configuration reference: `authorization.credentials_file: /run/secrets/metrics_token`
+
+Operator procedure (only where the repository Compose monitoring profile is used):
+
+1. Generate/configure `METRICS_TOKEN` in backend production secret management.
+2. Provision `monitoring/secrets/metrics_token` on the host that runs the Compose monitoring profile with the same value.
+3. Ensure the file contains the `METRICS_TOKEN` value only, with no spaces or extra content.
+4. Restrict host access and ensure the Prometheus container process can read the mounted secret.
+5. Verify the file exists before starting the monitoring profile.
+6. After rotation, update the backend secret and the host file, then reload/restart Prometheus by the approved procedure.
+
+### Not verified / do not assume
+
+- **Coolify provisioning:** repository configuration does not establish that Coolify automatically provisions or mounts `monitoring/secrets/metrics_token` at the expected host path. Confirm the actual Coolify deployment configuration. If Coolify cannot provide the file-backed secret at the expected path, a separately approved deployment-side secret provisioning mechanism is required; do not assume or implement it here.
+- **Docker Compose runtime behavior:** missing-file failure mode, mount behavior, and scrape success are not runtime-verified by this documentation.
+- **Prometheus UID/GID and file permissions/readability:** effective container UID/GID and required mode/ownership are not verified. Do not assume a specific UID/GID or mode. Validate in an explicitly authorized non-production/staging environment before production reliance.
 
 ---
 
@@ -313,8 +363,12 @@ MAIL_USER=<YOUR_MAIL_USER>
 MAIL_PASS=<YOUR_MAIL_PASS>
 MAIL_FROM=<YOUR_MAIL_FROM>
 
-# Monitoring
-METRICS_TOKEN=<YOUR_METRICS_TOKEN>
+# Monitoring / docs tokens (SEC-001/SEC-002) — see "SEC-001 / SEC-002 Operational Reference"
+# Bearer only; no query token; no fallback between METRICS_TOKEN and API_DOCS_TOKEN.
+# Backend production validation: required token >= 32 chars after trim and not a known placeholder.
+# Cryptographic randomness is operator responsibility; generate two independent values.
+# Configure METRICS_TOKEN and API_DOCS_TOKEN in approved secret management; do not commit real values.
+# API_DOCS_TOKEN is required in production only when ENABLE_API_DOCS=true.
 
 # Backup
 BACKUP_ENCRYPTION_KEY=<YOUR_BACKUP_ENCRYPTION_KEY>
@@ -604,10 +658,16 @@ ls -la /app/backups/
 ### 8.4 Enable Monitoring (Optional)
 
 If using Prometheus/Grafana, configure the scrape endpoint:
-```
+
+```text
 https://api.courtzon.cloud/metrics
-Header: Authorization: Bearer <YOUR_METRICS_TOKEN>
+Header: Authorization: Bearer <METRICS_TOKEN>
 ```
+
+- Use `METRICS_TOKEN` only for `/metrics`; do not use `API_DOCS_TOKEN`.
+- Bearer header only; query-string token is rejected.
+- If using the repository Compose monitoring profile, provision the same `METRICS_TOKEN` value in `monitoring/secrets/metrics_token` on the host running that profile before startup.
+- See **“SEC-001 / SEC-002 Operational Reference”** for the canonical procedure and non-verified limitations (Coolify provisioning, Docker Compose runtime behavior, Prometheus UID/GID and file permissions/readability).
 
 ---
 

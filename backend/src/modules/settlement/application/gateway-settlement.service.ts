@@ -1,13 +1,11 @@
-import { getPool } from '../../../database/mysql.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { postGatewaySettlementAccounting, postGatewaySettlementReversalAccounting } from '../../financial/application/accounting-event.listener.js';
+import { gatewaySettlementRepository } from '../infrastructure/repositories/gateway-settlement.repository.js';
 import type mysql from 'mysql2/promise';
 
 const log = createModuleLogger('gateway-settlement');
-
-type RowData = mysql.RowDataPacket[];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -91,21 +89,7 @@ export const gatewaySettlementService = {
    * strictly and rejects such rows.
    */
   async listEligible(): Promise<GatewayEligibleTransaction[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT pt.id, pt.reference_type, pt.reference_id, pt.order_id, pt.booking_id,
-              pt.gateway_reference, pt.gateway_provider, pt.payment_method, pt.currency,
-              pt.amount, pt.paid_at, pm.id AS payment_method_id,
-              pm.processing_fee_pct, pm.processing_fee_fixed
-       FROM payment_transactions pt
-       LEFT JOIN payment_methods pm ON pm.slug = pt.payment_method
-       WHERE pt.payment_status = 'paid'
-         AND pt.payment_method IN ('card','online')
-         AND pt.gateway_settlement_id IS NULL
-         AND pt.paid_at IS NOT NULL
-         AND pt.amount > 0
-       ORDER BY pt.paid_at ASC, pt.id ASC`,
-    );
+    const rows = await gatewaySettlementRepository.findEligiblePaymentTransactions();
     return (rows as any[]).map((r) => this._computeFee(r));
   },
 
@@ -184,23 +168,15 @@ export const gatewaySettlementService = {
     const ids = [...new Set((data.paymentTransactionIds || []).map(Number).filter((n) => n > 0))];
     if (ids.length === 0) throw new ConflictError('No eligible payment transactions selected for gateway settlement');
 
-    const pool = getPool();
-    const conn = await pool.getConnection();
+    const conn = await gatewaySettlementRepository.acquireConnection();
+    let txFinalized = false;
     try {
       await conn.beginTransaction();
 
       // 1. Lock + validate each selected payment transaction.
       const lines: { id: number; gross: number; feePct: number; feeFixed: number; fee: number; net: number; currency: string; methodId: number | null }[] = [];
       for (const id of ids) {
-        const [rows] = await conn.execute<RowData>(
-          `SELECT pt.id, pt.payment_status, pt.payment_method, pt.currency, pt.amount, pt.gateway_settlement_id,
-                  pm.id AS payment_method_id, pm.processing_fee_pct, pm.processing_fee_fixed
-           FROM payment_transactions pt
-           LEFT JOIN payment_methods pm ON pm.slug = pt.payment_method
-           WHERE pt.id = ?
-           FOR UPDATE`,
-          [id],
-        );
+        const rows = await gatewaySettlementRepository.lockPaymentTransaction(id, conn);
         const txn = (rows as any[])[0];
         if (!txn) throw new ConflictError(`Payment transaction ${id} not found`);
         if (txn.gateway_settlement_id != null) {
@@ -212,13 +188,7 @@ export const gatewaySettlementService = {
         // its line released, so it passes this check and may legitimately enter a
         // NEW batch. Conversely, a payment that still owns an active line can
         // never be settled twice even if the linkage column was tampered with.
-        const [activeLines] = await conn.execute<RowData>(
-          `SELECT gst.id, gst.gateway_settlement_id
-           FROM gateway_settlement_transactions gst
-           WHERE gst.active_payment_transaction_id = ?
-           LIMIT 1`,
-          [id],
-        );
+        const activeLines = await gatewaySettlementRepository.findActiveLineForPayment(id, conn);
         if ((activeLines as any[]).length > 0) {
           const owner = (activeLines as any[])[0];
           throw new ConflictError(
@@ -272,36 +242,23 @@ export const gatewaySettlementService = {
       // 2. Create the gateway settlement batch.
       const now = new Date();
       const batchCode = generateBatchCode(now);
-      const [gsResult] = await conn.execute<mysql.ResultSetHeader>(
-        `INSERT INTO gateway_settlements
-           (batch_code, settlement_status, gross_amount, gateway_fee_amount, net_amount,
-            currency, transaction_count, settled_by, settled_at, notes)
-         VALUES (?, 'completed', ?, ?, ?, ?, ?, ?, NOW(), ?)`,
-        [batchCode, grossTotal, feeTotal, netTotal, currency, lines.length, data.settledBy, data.notes || null],
-      );
-      const settlementId = gsResult.insertId;
+      const settlementId = await gatewaySettlementRepository.insertSettlement({
+        batchCode, grossTotal, feeTotal, netTotal, currency,
+        count: lines.length, settledBy: data.settledBy, notes: data.notes || null,
+      }, conn);
 
       // 3. Link each transaction + snapshot fee config (duplicate protection).
       for (const l of lines) {
-        await conn.execute<mysql.ResultSetHeader>(
-          `INSERT INTO gateway_settlement_transactions
-             (gateway_settlement_id, payment_transaction_id, active_payment_transaction_id, payment_method_id,
-              gross_amount, gateway_fee_pct, gateway_fee_fixed, gateway_fee_amount,
-              net_amount, currency)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [settlementId, l.id, l.id, l.methodId, l.gross, l.feePct, l.feeFixed, l.fee, l.net, l.currency],
-        );
+        await gatewaySettlementRepository.insertSettlementLine({
+          settlementId, id: l.id, methodId: l.methodId, gross: l.gross,
+          feePct: l.feePct, feeFixed: l.feeFixed, fee: l.fee, net: l.net, currency: l.currency,
+        }, conn);
       }
 
       // 4. Mark the payments as gateway-settled (guarded UPDATE).
       for (const l of lines) {
-        const [upd] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE payment_transactions
-           SET gateway_settlement_id = ?, gateway_settled_at = NOW(), updated_at = NOW()
-           WHERE id = ? AND gateway_settlement_id IS NULL`,
-          [settlementId, l.id],
-        );
-        if (upd.affectedRows !== 1) {
+        const affectedRows = await gatewaySettlementRepository.markPaymentSettled(settlementId, l.id, conn);
+        if (affectedRows !== 1) {
           throw new ConflictError(`Payment transaction ${l.id} was already settled (concurrent duplicate request)`);
         }
       }
@@ -311,9 +268,9 @@ export const gatewaySettlementService = {
       await postGatewaySettlementAccounting(settlementId, grossTotal, netTotal, feeTotal, currency, conn);
 
       await conn.commit();
-      conn.release();
+      txFinalized = true;
 
-      // Post-COMMIT realtime signal — the in-memory accounting listener skips
+      // Post-COMMIT realtime signal - the in-memory accounting listener skips
       // idempotently (already posted inside the transaction); other subscribers
       // (realtime/UI refresh) react to the durable event.
       eventBusV2.emit('payment:gateway-settled', {
@@ -327,12 +284,15 @@ export const gatewaySettlementService = {
       log.info({ settlementId, batchCode, count: lines.length, grossTotal, netTotal }, 'Gateway settlement created');
       return this.get(settlementId);
     } catch (err: any) {
-      await conn.rollback();
-      conn.release();
+      if (!txFinalized) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       if (err?.code === 'ER_DUP_ENTRY') {
         throw new ConflictError('One or more payment transactions are already included in a gateway settlement');
       }
       throw err;
+    } finally {
+      conn.release();
     }
   },
 
@@ -370,20 +330,13 @@ export const gatewaySettlementService = {
     const reason = (data.reason || '').trim();
     if (!reason) throw new ConflictError('A reversal reason is required');
 
-    const pool = getPool();
-    const conn = await pool.getConnection();
+    const conn = await gatewaySettlementRepository.acquireConnection();
+    let txFinalized = false;
     try {
       await conn.beginTransaction();
 
       // 1. Lock the settlement row and validate its state.
-      const [rows] = await conn.execute<RowData>(
-        `SELECT id, batch_code, settlement_status, gross_amount, gateway_fee_amount,
-                net_amount, currency
-         FROM gateway_settlements
-         WHERE id = ?
-         FOR UPDATE`,
-        [settlementId],
-      );
+      const rows = await gatewaySettlementRepository.lockSettlementHeader(settlementId, conn);
       const gs = (rows as any[])[0];
       if (!gs) throw new ConflictError('Gateway settlement not found');
       if (gs.settlement_status !== 'completed') {
@@ -407,22 +360,10 @@ export const gatewaySettlementService = {
       //    and it must not abort the reversal of the batch's remaining lines.
       //    The stored header already represents exactly this active remainder,
       //    so the reversal journal below is correct without recomputation.
-      const [lines] = await conn.execute<RowData>(
-        `SELECT gst.id AS line_id, gst.payment_transaction_id
-         FROM gateway_settlement_transactions gst
-         WHERE gst.gateway_settlement_id = ?
-           AND gst.active_payment_transaction_id IS NOT NULL
-         ORDER BY gst.id ASC
-         FOR UPDATE`,
-        [settlementId],
-      );
+      const lines = await gatewaySettlementRepository.lockActiveLines(settlementId, conn);
       if ((lines as any[]).length > 0) {
         const txnIds = [...new Set((lines as any[]).map((l) => Number(l.payment_transaction_id)))];
-        const placeholders = txnIds.map(() => '?').join(',');
-        await conn.execute<RowData>(
-          `SELECT pt.id FROM payment_transactions pt WHERE pt.id IN (${placeholders}) FOR UPDATE`,
-          txnIds,
-        );
+        await gatewaySettlementRepository.lockPaymentTransactionsByIds(txnIds, conn);
       }
 
       // 3. Post the reversal journal in the SAME transaction (atomic
@@ -432,40 +373,25 @@ export const gatewaySettlementService = {
       // 4. Restore payment re-eligibility (guarded UPDATE) + release the
       //    partial-unique key so the payments can be re-settled later.
       for (const l of lines as any[]) {
-        const [upd] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE payment_transactions
-           SET gateway_settlement_id = NULL, gateway_settled_at = NULL, updated_at = NOW()
-           WHERE id = ? AND gateway_settlement_id = ?`,
-          [l.payment_transaction_id, settlementId],
+        const affectedRows = await gatewaySettlementRepository.restorePaymentLinkage(
+          l.payment_transaction_id, settlementId, conn,
         );
-        if (upd.affectedRows !== 1) {
+        if (affectedRows !== 1) {
           throw new ConflictError(`Payment transaction ${l.payment_transaction_id} linkage changed concurrently — reversal aborted`);
         }
-        await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE gateway_settlement_transactions
-           SET active_payment_transaction_id = NULL
-           WHERE id = ? AND active_payment_transaction_id IS NOT NULL`,
-          [l.line_id],
-        );
+        await gatewaySettlementRepository.releaseActiveLine(l.line_id, conn);
       }
 
       // 5. Mark the settlement reversed + capture the audit metadata.
       const reversalReference = `REV-${settlementId}-${Date.now().toString(36).toUpperCase()}`;
-      await conn.execute<mysql.ResultSetHeader>(
-        `UPDATE gateway_settlements
-         SET settlement_status = 'reversed',
-             reversed_at = NOW(),
-             reversed_by = ?,
-             reversal_reason = ?,
-             reversal_reference = ?
-         WHERE id = ?`,
-        [data.reversedBy, reason, reversalReference, settlementId],
-      );
+      await gatewaySettlementRepository.markSettlementReversed({
+        settlementId, reversedBy: data.reversedBy, reason, reversalReference,
+      }, conn);
 
       await conn.commit();
-      conn.release();
+      txFinalized = true;
 
-      // Post-COMMIT realtime signal — the finance/admin rooms refresh the
+      // Post-COMMIT realtime signal - the finance/admin rooms refresh the
       // Settled Gateway Payments list AND the pending eligible list (the
       // reversed payments are eligible again).
       eventBusV2.emit('payment:gateway-settlement-reversed', {
@@ -481,12 +407,15 @@ export const gatewaySettlementService = {
       log.info({ settlementId, reversalReference, count: (lines as any[]).length, gross, net, fee }, 'Gateway settlement reversed');
       return this.get(settlementId);
     } catch (err: any) {
-      await conn.rollback();
-      conn.release();
+      if (!txFinalized) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       if (err?.code === 'ER_DUP_ENTRY') {
         throw new ConflictError('Gateway settlement reversal failed (duplicate posting)');
       }
       throw err;
+    } finally {
+      conn.release();
     }
   },
 
@@ -517,7 +446,6 @@ export const gatewaySettlementService = {
    * the line.
    */
   async detachPaymentTransaction(paymentId: number, conn?: mysql.PoolConnection): Promise<SettlementDismantleResult> {
-    const db = conn ?? getPool();
     const result: SettlementDismantleResult = {
       changed: false, paymentDetached: false, lineReleased: false,
       paymentId, settlementId: null, lineId: null,
@@ -526,35 +454,19 @@ export const gatewaySettlementService = {
 
     // 1. Lock the payment row (the same row a concurrent refund locks, so two
     //    concurrent dismantles serialize here).
-    const [paymentRows] = await db.execute<RowData>(
-      `SELECT id, gateway_settlement_id
-       FROM payment_transactions WHERE id = ? FOR UPDATE`,
-      [paymentId],
-    );
+    const paymentRows = await gatewaySettlementRepository.lockPaymentForDismantle(paymentId, conn);
     const payment = (paymentRows as any[])[0];
     if (!payment) return result;
 
     // 2. Locate the ACTIVE settlement line for this payment. Only a line that
     //    is still ACTIVE is counted by the batch header, so only that line is
     //    released and decremented.
-    const [lineRows] = await db.execute<RowData>(
-      `SELECT id, gateway_settlement_id, payment_transaction_id,
-              gross_amount, gateway_fee_amount, net_amount
-       FROM gateway_settlement_transactions
-       WHERE active_payment_transaction_id = ?
-       LIMIT 1
-       FOR UPDATE`,
-      [paymentId],
-    );
+    const lineRows = await gatewaySettlementRepository.lockActiveLineForPayment(paymentId, conn);
     const line = (lineRows as any[])[0];
 
     if (line) {
       // 3. Lock the batch header, then verify ownership.
-      const [headerRows] = await db.execute<RowData>(
-        `SELECT id, gross_amount, gateway_fee_amount, net_amount, transaction_count, settlement_status
-         FROM gateway_settlements WHERE id = ? FOR UPDATE`,
-        [line.gateway_settlement_id],
-      );
+      const headerRows = await gatewaySettlementRepository.lockHeaderForDismantle(line.gateway_settlement_id, conn);
       const header = (headerRows as any[])[0];
       if (header) {
         if (Number(line.payment_transaction_id) !== paymentId) {
@@ -581,27 +493,14 @@ export const gatewaySettlementService = {
           };
 
           // 4. Release the active pointer — the history row is preserved.
-          const [rel] = await db.execute<mysql.ResultSetHeader>(
-            `UPDATE gateway_settlement_transactions
-             SET active_payment_transaction_id = NULL
-             WHERE id = ? AND active_payment_transaction_id = ?`,
-            [line.id, paymentId],
-          );
-          if ((rel as any).affectedRows === 1) {
+          const rel = await gatewaySettlementRepository.releaseActiveLineForPayment(line.id, paymentId, conn);
+          if (rel === 1) {
             // 5. Reduce the header to its ACTIVE remainder.
-            await db.execute<mysql.ResultSetHeader>(
-              `UPDATE gateway_settlements
-               SET gross_amount = GREATEST(gross_amount - ?, 0),
-                   gateway_fee_amount = GREATEST(gateway_fee_amount - ?, 0),
-                   net_amount = GREATEST(net_amount - ?, 0),
-                   transaction_count = GREATEST(transaction_count - 1, 0)
-               WHERE id = ?`,
-              [removedGross, removedFee, removedNet, line.gateway_settlement_id],
-            );
-            const [afterRows] = await db.execute<RowData>(
-              'SELECT gross_amount, gateway_fee_amount, net_amount, transaction_count FROM gateway_settlements WHERE id = ?',
-              [line.gateway_settlement_id],
-            );
+            await gatewaySettlementRepository.decrementHeaderForDismantle({
+              settlementId: line.gateway_settlement_id,
+              gross: removedGross, fee: removedFee, net: removedNet,
+            }, conn);
+            const afterRows = await gatewaySettlementRepository.readHeaderForDismantle(line.gateway_settlement_id, conn);
             const after = (afterRows as any[])[0];
             result.after = {
               gross: round2(after?.gross_amount),
@@ -619,55 +518,20 @@ export const gatewaySettlementService = {
     // 6. Detach the payment linkage (guarded → idempotent). Independent of the
     //    line release so a payment that was never in an ACTIVE line is still
     //    correctly un-settled.
-    const [det] = await db.execute<mysql.ResultSetHeader>(
-      `UPDATE payment_transactions
-       SET gateway_settlement_id = NULL, gateway_settled_at = NULL, updated_at = NOW()
-       WHERE id = ? AND gateway_settlement_id IS NOT NULL`,
-      [paymentId],
-    );
-    result.paymentDetached = (det as any).affectedRows > 0;
+    const det = await gatewaySettlementRepository.clearPaymentSettlementLinkage(paymentId, conn);
+    result.paymentDetached = det > 0;
     if (result.paymentDetached) result.changed = true;
 
     return result;
   },
 
   async list(filters: { page?: number; limit?: number; status?: string }): Promise<{ data: any[]; total: number }> {
-    const pool = getPool();
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
     const offset = (page - 1) * limit;
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (filters.status === 'completed' || filters.status === 'reversed') {
-      where.push('gs.settlement_status = ?');
-      params.push(filters.status);
-    }
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const [countRows] = await pool.execute<RowData>(
-      `SELECT COUNT(*) AS total FROM gateway_settlements gs ${whereSql}`,
-      params,
-    );
-    const total = Number((countRows as any[])[0]?.total || 0);
-    const [rows] = await pool.query<RowData>(
-      `SELECT gs.*,
-              u.full_name AS settled_by_name,
-              rb.full_name AS reversed_by_name,
-              (SELECT COUNT(*) FROM gateway_settlement_transactions gst
-                WHERE gst.gateway_settlement_id = gs.id
-                  AND gst.active_payment_transaction_id IS NOT NULL) AS transaction_count,
-              (SELECT COUNT(*) FROM gateway_settlement_transactions gst
-                WHERE gst.gateway_settlement_id = gs.id) AS total_line_count,
-              (SELECT COUNT(*) FROM gateway_settlement_transactions gst
-                WHERE gst.gateway_settlement_id = gs.id
-                  AND gst.active_payment_transaction_id IS NULL) AS released_line_count
-       FROM gateway_settlements gs
-       LEFT JOIN users u ON u.id = gs.settled_by
-       LEFT JOIN users rb ON rb.id = gs.reversed_by
-       ${whereSql}
-       ORDER BY gs.created_at DESC
-       LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
-    );
+    const { rows, total } = await gatewaySettlementRepository.listSettlements({
+      status: filters.status, limit, offset,
+    });
     return {
       data: (rows as any[]).map((r) => ({
         ...r,
@@ -686,27 +550,10 @@ export const gatewaySettlementService = {
   },
 
   async get(settlementId: number): Promise<any> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT gs.*, u.full_name AS settled_by_name, rb.full_name AS reversed_by_name
-       FROM gateway_settlements gs
-       LEFT JOIN users u ON u.id = gs.settled_by
-       LEFT JOIN users rb ON rb.id = gs.reversed_by
-       WHERE gs.id = ?`,
-      [settlementId],
-    );
+    const rows = await gatewaySettlementRepository.findSettlementHeader(settlementId);
     const settlement = (rows as any[])[0];
     if (!settlement) throw new ConflictError('Gateway settlement not found');
-    const [txns] = await pool.execute<RowData>(
-      `SELECT gst.*, pt.reference_type, pt.reference_id, pt.order_id, pt.booking_id,
-              pt.gateway_reference, pt.gateway_provider, pt.paid_at, pm.name AS payment_method_name
-       FROM gateway_settlement_transactions gst
-       LEFT JOIN payment_transactions pt ON pt.id = gst.payment_transaction_id
-       LEFT JOIN payment_methods pm ON pm.id = gst.payment_method_id
-       WHERE gst.gateway_settlement_id = ?
-       ORDER BY gst.id ASC`,
-      [settlementId],
-    );
+    const txns = await gatewaySettlementRepository.findSettlementLines(settlementId);
     return {
       settlement: {
         ...settlement,

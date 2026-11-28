@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { playerService } from '../application/player.service.js';
+import { playerPresentationRepository } from '../infrastructure/repositories/player-presentation.repository.js';
 import { SearchQuerySchema } from './player.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { z } from 'zod';
@@ -157,45 +158,12 @@ export async function getAchievementsHandler(request: FastifyRequest, reply: Fas
 
 export async function getRankHistoryHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = (await import('../../../database/mysql.js')).getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [tournamentRows] = await pool.query<RowData>(
-    `SELECT ts.*, t.name AS tournament_name, t.start_date
-     FROM tournament_standings ts
-     JOIN tournament_registrations tr ON tr.id = ts.registration_id
-     JOIN tournaments t ON t.id = ts.tournament_id
-     WHERE tr.player_id = ? AND ts.rank_position IS NOT NULL
-     ORDER BY t.start_date DESC
-     LIMIT 50`, [userId],
-  );
-  const [leagueRows] = await pool.query<RowData>(
-    `SELECT ls.*, ld.name AS division_name, l.name AS league_name, l.code AS league_code
-     FROM league_standings ls
-     JOIN league_teams lt ON lt.id = ls.team_id
-     JOIN league_divisions ld ON ld.id = ls.division_id
-     JOIN leagues l ON l.id = ld.league_id
-     WHERE lt.captain_id = ? OR JSON_CONTAINS(lt.player_ids, CAST(? AS JSON), '$')
-     ORDER BY l.created_at DESC
-     LIMIT 50`, [userId, JSON.stringify(userId)],
-  );
+  const { tournamentRows, leagueRows } = await playerPresentationRepository.findRankHistory(userId);
   return reply.send({ tournament_standings: tournamentRows, league_standings: leagueRows });
 }
 
 export async function getMyTournamentsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const pool = (await import('../../../database/mysql.js')).getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    `SELECT tr.*, t.name AS tournament_name, t.code AS tournament_code, t.status AS tournament_status,
-            t.format, t.start_date, t.end_date,
-            -- G11.8 — drawLocked: derived read-only from the CURRENT draw row
-            -- (tournament_draws.is_current=1 / status='locked'). No new column.
-            (td.status = 'locked') AS drawLocked
-     FROM tournament_registrations tr
-     JOIN tournaments t ON t.id = tr.tournament_id
-     LEFT JOIN tournament_draws td ON td.tournament_id = t.id AND td.is_current = 1
-     WHERE tr.player_id = ?
-     ORDER BY tr.registered_at DESC`, [userId],
-  );
+  const rows = await playerPresentationRepository.findMyTournaments(userId);
   return reply.send(rows);
 }

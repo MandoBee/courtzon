@@ -198,6 +198,22 @@ export class BookingRepository {
     return { data: rows, total, page, limit, statusCounts };
   }
 
+  /**
+   * CZ-048 — distinct player ids with a canonical booking relationship to the
+   * caller's accessible organisations. Used to scope the recurring player picker
+   * so it cannot enumerate personal data belonging to another tenant.
+   */
+  async findPlayerUserIdsByOrgIds(orgIds: number[]): Promise<number[]> {
+    if (!orgIds.length) return [];
+    const placeholders = orgIds.map(() => '?').join(', ');
+    const [rows] = await this.pool.execute<RowData>(
+      `SELECT DISTINCT b.user_id FROM bookings b
+       WHERE b.organisation_id IN (${placeholders}) AND b.user_id IS NOT NULL`,
+      orgIds
+    );
+    return rows.map((r: any) => Number(r.user_id));
+  }
+
   async findByOrganisation(orgId: number, date?: string, status?: string): Promise<any[]> {
     let sql = `SELECT b.*, r.name as resource_name, br.name as branch_name
                FROM bookings b

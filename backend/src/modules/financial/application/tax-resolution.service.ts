@@ -1,9 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { taxRateRepository } from '../infrastructure/repositories/tax-rate.repository.js';
 
 const log = createModuleLogger('tax-resolution');
-type RowData = RowDataPacket[];
 
 export interface ResolvedTax {
   taxRateId: number | null;
@@ -18,20 +16,7 @@ export interface ResolvedTax {
  * modules (booking, marketplace, invoices). No hard-coded rates.
  */
 export async function resolveOrgTaxRate(organisationId: number | null): Promise<ResolvedTax | null> {
-  const pool = getPool();
-  const params: any[] = [];
-  let orgClause = 'organisation_id IS NULL';
-  if (organisationId != null) {
-    orgClause = '(organisation_id = ? OR organisation_id IS NULL)';
-    params.push(organisationId);
-  }
-  const [rows] = await pool.execute<RowData>(
-    `SELECT id, rate, type, tax_category FROM tax_rates
-     WHERE is_active = 1 AND ${orgClause}
-     ORDER BY (organisation_id IS NOT NULL) DESC, id ASC
-     LIMIT 1`,
-    params,
-  );
+  const rows = await taxRateRepository.findActiveForOrganisation(organisationId);
   if (!rows.length) return null;
   const r = rows[0] as any;
   return {

@@ -161,7 +161,8 @@ try {
   record(WH, 'Storage health', r.status === 200);
 
   r = await api('GET', '/health/version');
-  record(WH, 'Version endpoint', r.status === 200 && r.body.nodeVersion);
+  // CZ-015: the public contract is now the minimal, non-sensitive status body.
+  record(WH, 'Version endpoint', r.status === 200 && r.body.status === 'ok');
 
   r = await api('GET', '/metrics');
   record(WH, 'Metrics endpoint', r.status === 200, `type=${typeof r.body}`);

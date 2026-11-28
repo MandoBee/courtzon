@@ -95,6 +95,7 @@ const createdSettlements: any[] = [];
 
 import { bookingSettlementService } from '../application/booking-settlement.service.js';
 import { financialEntitlementService } from '../application/financial-entitlement.service.js';
+import { ledgerRepository } from '../infrastructure/repositories/ledger.repository.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -176,6 +177,23 @@ describe('Phase 2 Step 7 — booking legacy cleanup verification', () => {
     // Verify bounded increment SQL (LEAST prevents over-collection)
     const updateCalls = connStub.execute.mock.calls.filter(([sql]: any[]) => /coach_recovery_collected \+/.test(sql));
     expect(updateCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('B35-2: an idempotently skipped recovery posting does not advance the collected counter', async () => {
+    connStub.execute.mockImplementation(async (sqlStr: string) => {
+      if (/FROM bookings WHERE id/.test(sqlStr)) {
+        return [[{ ...bookingRow, coach_recovered_amount: 50, coach_recovery_collected: 0 }], []];
+      }
+      return [{ affectedRows: 1 }, []];
+    });
+    vi.mocked(ledgerRepository.hasPosting).mockResolvedValueOnce(true);
+
+    const r = await bookingSettlementService.collectBookingRecovery(5001, 'coach', 20, 1);
+
+    expect(r.collected).toBe(0);
+    const updateCalls = connStub.execute.mock.calls.filter(([sql]: any[]) => /coach_recovery_collected \+/.test(sql));
+    expect(updateCalls).toHaveLength(0);
+    expect(ledgerRepository.createEntries).not.toHaveBeenCalled();
   });
 
   it('8. response shape compatible (all legacy keys present)', async () => {

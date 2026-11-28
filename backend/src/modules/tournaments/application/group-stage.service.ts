@@ -1,5 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
-import { runProvidedTransaction } from '../../../database/database.transaction.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { ConflictError, NotFoundError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
@@ -9,6 +7,7 @@ import type { GskConfiguration } from '../domain/gsk-config.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
 import { participantDrawRepository } from '../infrastructure/repositories/participant-draw.repository.js';
 import { participantMemberRepository } from '../infrastructure/repositories/participant-member.repository.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { matchService } from '../../match/application/services/match.service.js';
 import { tournamentService } from './tournament.service.js';
 import { competitionService } from './competition.service.js';
@@ -136,87 +135,82 @@ export class GroupStageService {
     const matchCount = pairingsByGroup.reduce((acc, p) => acc + p.length, 0);
     const formatCtx = await tournamentService.resolveMatchFormatContext(t);
 
-    const conn = await getPool().getConnection();
-    try {
-      await runProvidedTransaction(conn, async () => {
-        // Race safety: serialize on the tournament row, then re-check inside the
-        // locked transaction so two concurrent runs cannot both generate.
-        await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-        const existing = await tournamentRepository.findGroups(tournamentId, scopedCompetitionId, conn);
-        if (existing.length > 0) {
-          throw new ConflictError(
-            'Group stage already generated for this competition — regeneration is blocked (delete groups first)',
-            ErrorCodes.TOURNAMENT_GROUPS_ALREADY_GENERATED,
-          );
+    // Race safety: the repository serializes on the tournament row, then the
+    // re-check below runs inside the same locked transaction so two concurrent
+    // runs cannot both generate.
+    await tournamentTransactionRepository.runInProvidedTransactionWithTournamentLock(tournamentId, async (conn) => {
+      const existing = await tournamentRepository.findGroups(tournamentId, scopedCompetitionId, conn);
+      if (existing.length > 0) {
+        throw new ConflictError(
+          'Group stage already generated for this competition — regeneration is blocked (delete groups first)',
+          ErrorCodes.TOURNAMENT_GROUPS_ALREADY_GENERATED,
+        );
+      }
+
+      for (let g = 0; g < groups.length; g++) {
+        const name = String.fromCharCode(65 + g); // A, B, C, ...
+        const groupId = await tournamentRepository.createGroup({
+          tournament_id: tournamentId,
+          competition_id: scopedCompetitionId,
+          name,
+          advance_count: config.groupStage.qualification.topPerGroup,
+        }, conn);
+
+        const members = groups[g];
+        for (let i = 0; i < members.length; i++) {
+          const p = participantsById.get(members[i].participantId)!;
+          await tournamentRepository.addGroupMember({
+            group_id: groupId,
+            registration_id: p.registrationId,
+            seed: i + 1,
+          }, conn);
         }
 
-        for (let g = 0; g < groups.length; g++) {
-          const name = String.fromCharCode(65 + g); // A, B, C, ...
-          const groupId = await tournamentRepository.createGroup({
+        for (const pairing of pairingsByGroup[g]) {
+          const p1 = participantsById.get(pairing.player1Id)!;
+          const p2 = participantsById.get(pairing.player2Id)!;
+          const roster1 = activeRosterByParticipant.get(p1.participantId)!;
+          const roster2 = activeRosterByParticipant.get(p2.participantId)!;
+          // Legacy compatibility: player1_id/player2_id keep the FIRST active
+          // member of each side (the former primary-member contract).
+          const u1 = roster1[0];
+          const u2 = roster2[0];
+          // Shared authoritative Match (results/courts run through it): EVERY
+          // active member of each side is persisted (doubles = two per side).
+          const shared = await matchService.createForTournament({
+            tournamentId,
+            sportId: t.sport_id!,
+            formatId: formatCtx.formatId,
+            ruleSetId: formatCtx.ruleSetId,
+            formatSnapshot: formatCtx.formatSnapshot,
+            ruleSnapshot: formatCtx.ruleSnapshot,
+            participants: [
+              ...roster1.map((userId) => ({ userId, side: 'home' as const, teamIndex: 0, role: 'host' as const })),
+              ...roster2.map((userId) => ({ userId, side: 'away' as const, teamIndex: 1, role: 'joiner' as const })),
+            ],
+            conn,
+          });
+          await tournamentRepository.createMatch({
             tournament_id: tournamentId,
             competition_id: scopedCompetitionId,
-            name,
-            advance_count: config.groupStage.qualification.topPerGroup,
+            match_id: shared.id,
+            round: pairing.round,
+            round_name: `Round ${pairing.round}`,
+            group_id: groupId,
+            stage_id: Number(stage.id),
+            bracket_position: 0,
+            participant1_id: p1.participantId,
+            participant2_id: p2.participantId,
+            player1_id: u1,
+            player2_id: u2,
+            status: 'scheduled',
+            progression_state: 'pending',
+            progression_meta: { is_bracket: false },
+            is_final: 0,
           }, conn);
-
-          const members = groups[g];
-          for (let i = 0; i < members.length; i++) {
-            const p = participantsById.get(members[i].participantId)!;
-            await tournamentRepository.addGroupMember({
-              group_id: groupId,
-              registration_id: p.registrationId,
-              seed: i + 1,
-            }, conn);
-          }
-
-          for (const pairing of pairingsByGroup[g]) {
-            const p1 = participantsById.get(pairing.player1Id)!;
-            const p2 = participantsById.get(pairing.player2Id)!;
-            const roster1 = activeRosterByParticipant.get(p1.participantId)!;
-            const roster2 = activeRosterByParticipant.get(p2.participantId)!;
-            // Legacy compatibility: player1_id/player2_id keep the FIRST active
-            // member of each side (the former primary-member contract).
-            const u1 = roster1[0];
-            const u2 = roster2[0];
-            // Shared authoritative Match (results/courts run through it): EVERY
-            // active member of each side is persisted (doubles = two per side).
-            const shared = await matchService.createForTournament({
-              tournamentId,
-              sportId: t.sport_id!,
-              formatId: formatCtx.formatId,
-              ruleSetId: formatCtx.ruleSetId,
-              formatSnapshot: formatCtx.formatSnapshot,
-              ruleSnapshot: formatCtx.ruleSnapshot,
-              participants: [
-                ...roster1.map((userId) => ({ userId, side: 'home' as const, teamIndex: 0, role: 'host' as const })),
-                ...roster2.map((userId) => ({ userId, side: 'away' as const, teamIndex: 1, role: 'joiner' as const })),
-              ],
-              conn,
-            });
-            await tournamentRepository.createMatch({
-              tournament_id: tournamentId,
-              competition_id: scopedCompetitionId,
-              match_id: shared.id,
-              round: pairing.round,
-              round_name: `Round ${pairing.round}`,
-              group_id: groupId,
-              stage_id: Number(stage.id),
-              bracket_position: 0,
-              participant1_id: p1.participantId,
-              participant2_id: p2.participantId,
-              player1_id: u1,
-              player2_id: u2,
-              status: 'scheduled',
-              progression_state: 'pending',
-              progression_meta: { is_bracket: false },
-              is_final: 0,
-            }, conn);
-          }
         }
-      });
-    } finally {
-      conn.release();
-    }
+      }
+    });
 
     await recordAudit({
       actorId,

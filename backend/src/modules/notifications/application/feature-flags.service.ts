@@ -1,6 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { featureFlagRepository } from '../infrastructure/repositories/feature-flag.repository.js';
 
 const log = createModuleLogger('feature-flags');
 
@@ -8,10 +7,7 @@ const flagCache = new Map<string, boolean>();
 let cacheLoaded = false;
 
 export async function loadFeatureFlags(): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    'SELECT flag_key, is_enabled FROM notification_feature_flags',
-  );
+  const rows = await featureFlagRepository.listFlags();
   flagCache.clear();
   for (const row of rows as any[]) {
     flagCache.set(row.flag_key, row.is_enabled === 1);
@@ -30,13 +26,7 @@ export async function getAllFeatureFlags(): Promise<Record<string, boolean>> {
 }
 
 export async function setFeatureFlag(flagKey: string, enabled: boolean): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    `INSERT INTO notification_feature_flags (flag_key, label, is_enabled)
-     VALUES (?, ?, ?)
-     ON DUPLICATE KEY UPDATE is_enabled = VALUES(is_enabled)`,
-    [flagKey, flagKey, enabled ? 1 : 0],
-  );
+  await featureFlagRepository.upsertFlag(flagKey, enabled);
   flagCache.set(flagKey, enabled);
   log.info({ flagKey, enabled }, 'Feature flag updated');
 }

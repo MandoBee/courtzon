@@ -1,14 +1,10 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
-import type mysql from 'mysql2/promise';
 import { getEventConcepts, validateCompleteMapping } from './accounting-concepts.js';
 import type { AccountingConcept } from './accounting-concepts.js';
 import { coaValidator, MAX_COA_DEPTH, POSTABLE_LEVEL } from './coa-validator.service.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { accountingMappingRepository } from '../infrastructure/repositories/accounting-mapping.repository.js';
 
 const log = createModuleLogger('accounting-engine');
-
-type RowData = RowDataPacket[];
 
 export interface MappingLine {
   concept: string;
@@ -38,8 +34,10 @@ export const CONCEPT_ACCOUNT_CODE_DEFAULTS: Record<string, Record<string, string
   // Refund Engine (institution-funded). Existing COA accounts only; no DB
   // mapping/seed row is required. The ledger lines carry organisation_id = the
   // owning organisation, so the expense/payable/bank stay in the org book.
-  refund_case_approved: { refund_expense: '5220', refund_payable: '2101' },
-  refund_case_payout: { refund_payable: '2101', cash_bank: '1120' },
+  // 2600 is the active "Refund Liability" control introduced by migration 118;
+  // the old 2101 code is not present in the current chart of accounts.
+  refund_case_approved: { refund_expense: '5220', refund_payable: '2600' },
+  refund_case_payout: { refund_payable: '2600', cash_bank: '1120' },
   marketplace_card_payment: { shipping: '2400' },
   marketplace_wallet_payment: { shipping: '2400' },
   marketplace_merchant_refund: { shipping: '2400' },
@@ -364,12 +362,6 @@ export const ORG_BOOK_EVENTS: Record<string, string[]> = {
 };
 
 export class AccountingEngineService {
-  private pool: mysql.Pool;
-
-  constructor() {
-    this.pool = getPool();
-  }
-
   /**
    * Resolve the mapping for an event_type + organisation_id.
    * Returns the set of {concept, accountId} lines.
@@ -383,7 +375,7 @@ export class AccountingEngineService {
    * else.
    */
   async resolveMapping(eventType: string, organisationId: number | null): Promise<MappingLine[]> {
-    let rows: RowData;
+    let rows: any[] = [];
 
     if (organisationId != null) {
       // Organization-Book events require org-scoped mappings. Auto-provision the
@@ -392,29 +384,17 @@ export class AccountingEngineService {
       if (ORG_BOOK_EVENTS[eventType]) {
         await this.provisionOrganisationMarketplaceAccounts(organisationId);
       }
-      [rows] = await this.pool.execute<RowData>(
-        `SELECT concept, account_id AS accountId
-         FROM accounting_event_mapping_lines
-         WHERE event_type = ? AND organisation_id = ? AND is_active = 1
-         ORDER BY concept`,
-        [eventType, organisationId],
-      );
-      if ((rows as any[]).length > 0) {
-        await this.applyConceptCodeDefaults(eventType, rows as any[]);
-        return this.validateAndReturn(eventType, rows as any[], organisationId);
+      rows = await accountingMappingRepository.findOrgMappings(eventType, organisationId);
+      if (rows.length > 0) {
+        await this.applyConceptCodeDefaults(eventType, rows);
+        return this.validateAndReturn(eventType, rows, organisationId);
       }
       log.info({ eventType, organisationId }, 'No org override — falling back to global mapping');
     }
 
-    [rows] = await this.pool.execute<RowData>(
-      `SELECT concept, account_id AS accountId
-       FROM accounting_event_mapping_lines
-       WHERE event_type = ? AND organisation_id IS NULL AND is_active = 1
-       ORDER BY concept`,
-      [eventType],
-    );
-    await this.applyConceptCodeDefaults(eventType, rows as any[]);
-    return this.validateAndReturn(eventType, rows as any[], organisationId);
+    rows = await accountingMappingRepository.findGlobalMappings(eventType);
+    await this.applyConceptCodeDefaults(eventType, rows);
+    return this.validateAndReturn(eventType, rows, organisationId);
   }
 
   /**
@@ -437,19 +417,11 @@ export class AccountingEngineService {
     const codes = [...new Set(Object.values(ORG_MARKETPLACE_ACCOUNT_CODES).map((d) => d.code))];
     const allEventTypes = Object.keys(ORG_BOOK_EVENTS);
     if (codes.length > 0 && allEventTypes.length > 0) {
-      const codePh = codes.map(() => '?').join(',');
       const requiredPairs: Array<[string, string]> = [];
       for (const [et, concepts] of Object.entries(ORG_BOOK_EVENTS)) {
         for (const c of concepts) requiredPairs.push([et, c]);
       }
-      const pairPh = requiredPairs.map(() => '(?, ?)').join(',');
-      const [fastCheck] = await this.pool.execute<RowData>(
-        `SELECT
-           (SELECT COUNT(*) FROM chart_of_accounts WHERE organisation_id = ? AND code IN (${codePh}) AND is_active = 1) AS accounts,
-           (SELECT COUNT(*) FROM accounting_event_mapping_lines
-            WHERE organisation_id = ? AND is_active = 1 AND (event_type, concept) IN (${pairPh})) AS lineCount`,
-        [organisationId, ...codes, organisationId, ...requiredPairs.flat()],
-      );
+      const fastCheck = await accountingMappingRepository.countProvisionedOrgBook(organisationId, codes, requiredPairs);
       if (Number((fastCheck as any[])[0].accounts) === codes.length && Number((fastCheck as any[])[0].lineCount) === requiredPairs.length) {
         return;
       }
@@ -458,28 +430,18 @@ export class AccountingEngineService {
     // 1. Provision org-scoped L4 accounts (INSERT IGNORE on (organisation_id, code)).
     const accountIdByConcept = new Map<string, number>();
     for (const [concept, def] of Object.entries(ORG_MARKETPLACE_ACCOUNT_CODES)) {
-      const [existing] = await this.pool.execute<RowData>(
-        `SELECT id FROM chart_of_accounts WHERE organisation_id = ? AND code = ? LIMIT 1`,
-        [organisationId, def.code],
-      );
-      if ((existing as any[]).length > 0) {
+      const existing = await accountingMappingRepository.findOrgAccountByCode(organisationId, def.code);
+      if (existing.length > 0) {
         accountIdByConcept.set(concept, Number((existing as any[])[0].id));
         continue;
       }
-      const [parent] = await this.pool.execute<RowData>(
-        `SELECT id FROM chart_of_accounts WHERE code = ? AND organisation_id IS NULL AND is_active = 1 LIMIT 1`,
-        [def.parentCode],
-      );
-      if (!(parent as any[]).length) {
+      const parent = await accountingMappingRepository.findGlobalParentAccountByCode(def.parentCode);
+      if (!parent.length) {
         log.error({ orgId: organisationId, code: def.code, parentCode: def.parentCode }, 'Org-book parent account not found — skipping provision');
         continue;
       }
-      const [res] = await this.pool.execute<RowData>(
-        `INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
-         VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)`,
-        [organisationId, def.code, def.name, def.type, def.normalSide, (parent as any[])[0].id, def.description || null],
-      );
-      accountIdByConcept.set(concept, (res as any).insertId);
+      const res = await accountingMappingRepository.insertOrgAccount(organisationId, def, Number((parent as any[])[0].id));
+      accountIdByConcept.set(concept, res.insertId);
     }
 
     // 2. Provision org-scoped mapping lines for the org-book events.
@@ -487,11 +449,7 @@ export class AccountingEngineService {
       for (const concept of concepts) {
         const accountId = accountIdByConcept.get(concept);
         if (accountId == null) continue;
-        await this.pool.execute<RowData>(
-          `INSERT IGNORE INTO accounting_event_mapping_lines (event_type, organisation_id, concept, account_id, is_active)
-           VALUES (?, ?, ?, ?, 1)`,
-          [eventType, organisationId, concept, accountId],
-        );
+        await accountingMappingRepository.insertOrgMapping(eventType, organisationId, concept, accountId);
       }
     }
     log.info({ organisationId }, 'Organisation marketplace accounts provisioned (idempotent)');
@@ -507,12 +465,7 @@ export class AccountingEngineService {
     if (!missing.length) return;
 
     const codes = [...new Set(missing.map(c => defaults[c]))];
-    const placeholders = codes.map(() => '?').join(',');
-    const [acctRows] = await this.pool.execute<RowData>(
-      `SELECT id, code FROM chart_of_accounts
-       WHERE code IN (${placeholders}) AND organisation_id IS NULL AND is_active = 1`,
-      codes,
-    );
+    const acctRows = await accountingMappingRepository.findGlobalAccountsByCodes(codes);
     const codeToId = new Map((acctRows as any[]).map(a => [a.code, a.id]));
     for (const c of missing) {
       const code = defaults[c];
@@ -529,24 +482,7 @@ export class AccountingEngineService {
    * No account codes/names/IDs are hard-coded — only the stable concepts.
    */
   async resolveTaxAccountIds(organisationId: number | null): Promise<number[]> {
-    let [rows] = await this.pool.execute<RowData>(
-      `SELECT DISTINCT account_id
-       FROM accounting_event_mapping_lines
-       WHERE is_active = 1
-         AND concept IN ('tax_liability', 'input_tax')
-         AND (
-           organisation_id = ?
-           OR (
-             organisation_id IS NULL
-             AND event_type NOT IN (
-               SELECT DISTINCT event_type
-               FROM accounting_event_mapping_lines
-               WHERE organisation_id = ? AND is_active = 1
-             )
-           )
-         )`,
-      [organisationId ?? null, organisationId ?? null],
-    );
+    const rows = await accountingMappingRepository.findTaxAccountIds(organisationId);
     return (rows as any[]).map((r: any) => Number(r.account_id));
   }
 
@@ -577,14 +513,7 @@ export class AccountingEngineService {
     if (accountIds.length === 0) return;
 
     const ids = [...new Set(accountIds)];
-    const placeholders = ids.map(() => '?').join(',');
-
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT id, is_active, organisation_id
-       FROM chart_of_accounts
-       WHERE id IN (${placeholders})`,
-      ids,
-    );
+    const rows = await accountingMappingRepository.findAccountsByIds(ids);
 
     const found = new Set((rows as any[]).map((r: any) => r.id));
     for (const id of ids) {

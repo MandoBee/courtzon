@@ -1,10 +1,10 @@
-import { getPool } from '../../../database/mysql.js';
-import { withTransaction } from '../../../database/database.transaction.js';
 import { NotFoundError, ForbiddenError, ConflictError } from '../../../shared/errors/app-error.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { marketplaceRepository } from '../infrastructure/repositories/marketplace.repository.js';
 import { marketplaceComplaintRepository, type ComplaintRecord } from '../infrastructure/repositories/marketplace-complaint.repository.js';
+import { marketplaceComplaintWriteRepository } from '../infrastructure/repositories/marketplace-complaint-write.repository.js';
+import { withMarketplaceTransaction } from '../infrastructure/repositories/marketplace-transaction.repository.js';
 import { financialEntitlementService } from '../../financial/application/financial-entitlement.service.js';
 import { getMarketplaceComplaintPeriodDays } from '../../financial/application/complaint-period.config.js';
 import { walletRepository } from '../../wallet/infrastructure/repositories/wallet.repository.js';
@@ -82,13 +82,9 @@ export const marketplaceComplaintService = {
   }): Promise<ComplaintDetail> {
     const { order, item } = await this.assertComplaintEligible(data.orderId, data.orderItemId, userId);
 
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-
+    return withMarketplaceTransaction(async (conn) => {
       // Lock the order item row to safely enforce the max-attempts rule.
-      await conn.execute('SELECT id FROM order_items WHERE id = ? FOR UPDATE', [data.orderItemId]);
+      await marketplaceComplaintWriteRepository.lockOrderItem(data.orderItemId, conn);
       const priorAttempts = await marketplaceComplaintRepository.countByOrderItem(data.orderItemId, conn);
       const attemptNumber = priorAttempts + 1;
       if (attemptNumber > MAX_COMPLAINT_ATTEMPTS) {
@@ -121,27 +117,23 @@ export const marketplaceComplaintService = {
 
       validateComplaintInput(input);
 
-      const id = await marketplaceComplaintRepository.create(input, conn);
+      const complaintId = await marketplaceComplaintRepository.create(input, conn);
 
       // Hold the disputed item's entitlements (ON_HOLD) so funds are frozen.
       let heldIds: number[] = [];
       try {
-        await financialEntitlementService.holdBySourceIds('marketplace', [data.orderItemId], `Complaint #${id}`);
+        await financialEntitlementService.holdBySourceIds('marketplace', [data.orderItemId], `Complaint #${complaintId}`);
         const held = await financialEntitlementService.getEntitlementsBySourceIds('marketplace', [data.orderItemId]);
         heldIds = held.filter((e) => e.status === 'ON_HOLD').map((e) => e.id);
       } catch (err: any) {
-        log.warn({ err, complaintId: id, itemId: data.orderItemId }, 'Complaint entitlement hold skipped (none found)');
+        log.warn({ err, complaintId, itemId: data.orderItemId }, 'Complaint entitlement hold skipped (none found)');
       }
       if (heldIds.length) {
-        await conn.execute(
-          'UPDATE marketplace_complaints SET entitlement_ids = ? WHERE id = ?',
-          [JSON.stringify(heldIds), id],
-        );
+        await marketplaceComplaintWriteRepository.setEntitlementIds(heldIds, complaintId, conn);
       }
 
-      await conn.commit();
-      conn.release();
-
+      return { id: complaintId, attemptNumber };
+    }, async ({ id, attemptNumber }) => {
       eventBusV2.emit('marketplace:complaint-submitted', {
         complaintId: id,
         orderId: order.id,
@@ -154,11 +146,7 @@ export const marketplaceComplaintService = {
       });
 
       return this.getComplaintDetail(id);
-    } catch (err) {
-      await conn.rollback();
-      conn.release();
-      throw err;
-    }
+    });
   },
 
   // ── Reads ──
@@ -619,11 +607,7 @@ export const marketplaceComplaintService = {
       prior.commissionReversed,
     );
 
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-
+    await withMarketplaceTransaction(async (conn) => {
       // 1. Credit the buyer's wallet.
       const wallet = await walletRepository.findByUserId(buyerId);
       if (!wallet) throw new ConflictError('Buyer wallet not found');
@@ -749,11 +733,11 @@ export const marketplaceComplaintService = {
       }
 
       // 3. Persist refund amounts on the complaint row (immutable snapshot of the executed refund).
-      await conn.execute(
-        `UPDATE marketplace_complaints
-         SET refund_amount = ?, refund_ratio = ?
-         WHERE id = ? AND (refund_amount IS NULL OR refund_amount = ?)`,
-        [refundAmount, round2(refundAmount / (disputedValue || 1)), complaintId, refundAmount],
+      await marketplaceComplaintWriteRepository.recordRefundSnapshot(
+        refundAmount,
+        round2(refundAmount / (disputedValue || 1)),
+        complaintId,
+        conn,
       );
 
       // 4. Emit payment refunded event (accounting engine listens for this).
@@ -794,14 +778,7 @@ export const marketplaceComplaintService = {
           settledOrgEarning: originalOrgEarning,
         },
       }, undefined, conn);
-
-      await conn.commit();
-      conn.release();
-    } catch (err) {
-      await conn.rollback();
-      conn.release();
-      throw err;
-    }
+    });
 
     eventBusV2.emit('wallet:transaction', {
       userId: buyerId,

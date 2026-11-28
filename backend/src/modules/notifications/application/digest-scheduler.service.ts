@@ -1,7 +1,7 @@
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
-import { getPool } from '../../../database/mysql.js';
 import { toMySqlDateTime } from '../../../shared/utils/mysql-date.js';
+import { digestRepository } from '../infrastructure/repositories/digest.repository.js';
 
 const log = createModuleLogger('digest-scheduler');
 
@@ -12,7 +12,6 @@ export interface DigestJob {
 }
 
 export async function processDigest(frequency: DigestFrequency): Promise<void> {
-  const pool = getPool();
   const since = new Date();
 
   // Pure millisecond arithmetic — never mutate local date/hour components
@@ -22,18 +21,7 @@ export async function processDigest(frequency: DigestFrequency): Promise<void> {
   const lookbackMs = frequency === 'hourly' ? 3_600_000 : frequency === 'daily' ? 24 * 3_600_000 : 7 * 24 * 3_600_000;
   since.setTime(since.getTime() - lookbackMs);
 
-  const [rows] = await pool.execute<any[]>(
-    `SELECT n.user_id,
-            COUNT(*) as notification_count,
-            GROUP_CONCAT(DISTINCT nc.slug) as categories
-     FROM notifications n
-     LEFT JOIN notification_categories nc ON nc.id = n.category_id
-     WHERE n.created_at >= ? AND n.is_read = 0
-     GROUP BY n.user_id
-     HAVING notification_count > 0
-     LIMIT 500`,
-    [toMySqlDateTime(since)],
-  );
+  const rows = await digestRepository.listUnreadDigestUsers(toMySqlDateTime(since));
 
   for (const row of rows) {
     try {

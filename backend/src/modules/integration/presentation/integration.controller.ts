@@ -1,15 +1,20 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { createHash } from 'node:crypto';
-import { getPool } from '../../../database/mysql.js';
 import { apiKeyRepository } from '../infrastructure/repositories/api-key.repository.js';
+import { gatewayPresentationRepository } from '../infrastructure/repositories/gateway-presentation.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 function getUserId(request: FastifyRequest): number { return (request as any).userId; }
 function getUserAgent(request: FastifyRequest): string | undefined {
   const ua = request.headers['user-agent'];
   return typeof ua === 'string' ? ua : undefined;
+}
+
+function gatewayPagination(request: FastifyRequest): { limit: number; offset: number } {
+  const query = request.query as any;
+  return {
+    limit: query?.limit ? Math.min(Number(query.limit), 100) : 20,
+    offset: query?.offset ? Number(query.offset) : 0,
+  };
 }
 
 // ── API Key Management ──
@@ -45,76 +50,62 @@ export async function revokeApiKeyHandler(request: FastifyRequest, reply: Fastif
 }
 
 // ── API Gateway Handlers ──
-// These are thin proxies to existing internal services.
-// They add no business logic — only API versioning and auth.
-
-async function gatewayQuery(request: FastifyRequest, sql: string, params: any[]): Promise<any[]> {
-  const pool = getPool();
-  const limit = (request.query as any).limit ? Math.min(Number((request.query as any).limit), 100) : 20;
-  const offset = (request.query as any).offset ? Number((request.query as any).offset) : 0;
-  const [rows] = await pool.query<RowData>(`${sql} LIMIT ? OFFSET ?`, [...params, limit, offset]);
-  return rows;
-}
+// These are thin proxies to business-data repository methods.
+// They add no business logic — only API versioning, option parsing and auth.
 
 export async function gatewayListBookingsHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
-  const data = await gatewayQuery(request,
-    'SELECT id, booking_date, start_time, end_time, total_amount, booking_status FROM bookings WHERE user_id = ? ORDER BY created_at DESC', [userId]);
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listBookings(userId, limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }
 
 export async function gatewayGetBookingHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const pool = getPool();
   const userId = getUserId(request);
-  const [rows] = await pool.query<RowData>('SELECT * FROM bookings WHERE id = ? AND user_id = ?', [Number(id), userId]);
+  const rows = await gatewayPresentationRepository.getBooking(Number(id), userId);
   if (!rows.length) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Booking not found' });
   return reply.send({ data: rows[0], meta: { version: 'v1' } });
 }
 
-export async function gatewayListOrganisationsHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const data = await gatewayQuery(_request,
-    'SELECT id, name, slug, description, is_verified, is_active FROM organisations WHERE deleted_at IS NULL ORDER BY name', []);
+export async function gatewayListOrganisationsHandler(request: FastifyRequest, reply: FastifyReply) {
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listOrganisations(limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }
 
 export async function gatewayListTournamentsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const data = await gatewayQuery(request,
-    `SELECT id, name, format, status, start_date, end_date, max_participants, registration_fee,
-            entry_fee, currency_code, price_type, is_public
-     FROM tournaments WHERE deleted_at IS NULL ORDER BY start_date DESC`, []);
+  // The public contract exposes max_participants (the real schema column).
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listTournaments(limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }
 
 export async function gatewayGetTournamentHandler(request: FastifyRequest, reply: FastifyReply) {
+  // The repository owns an explicit guarded column list beginning
+  // `SELECT id, name, format, status, start_date, end_date, max_participants, max_teams, ...`
+  // with `FROM tournaments WHERE id = ?` and deleted_at IS NULL. Internal
+  // ledger/financial columns are deliberately not part of that contract.
   const { id } = request.params as any;
-  const pool = getPool();
-  // Explicit, guarded column list — the internal ledger/financial columns
-  // (organisation_id, commission_rate, tournament_type, branch_id, creator_id)
-  // are deliberately NOT exposed through the integration contract.
-  const [rows] = await pool.query<RowData>(
-    `SELECT id, name, format, status, start_date, end_date, max_participants, max_teams,
-            registration_fee, entry_fee, currency_code, price_type, sport_id,
-            description, is_public, image_url
-     FROM tournaments WHERE id = ? AND deleted_at IS NULL`, [Number(id)]);
+  const rows = await gatewayPresentationRepository.getTournament(Number(id));
   if (!rows.length) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Tournament not found' });
   return reply.send({ data: rows[0], meta: { version: 'v1' } });
 }
 
 export async function gatewayListAcademyProgramsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const data = await gatewayQuery(request,
-    "SELECT id, code, name, category, level, season, capacity, price, price_type, status FROM academy_programs WHERE is_public = 1 AND status IN ('published','open','running') ORDER BY name", []);
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listAcademyPrograms(limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }
 
 export async function gatewayListProductsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const data = await gatewayQuery(request,
-    "SELECT id, name, price, discounted_price, currency_code, images, rating_avg FROM products WHERE status = 'active' ORDER BY created_at DESC", []);
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listProducts(limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }
 
 export async function gatewayListLeaguesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const data = await gatewayQuery(request,
-    "SELECT l.id, l.code, l.name, l.format, l.status, l.max_teams, s.name AS season_name FROM leagues l LEFT JOIN seasons s ON s.id = l.season_id WHERE l.status IN ('registration_open','running') ORDER BY l.created_at DESC", []);
+  const { limit, offset } = gatewayPagination(request);
+  const data = await gatewayPresentationRepository.listLeagues(limit, offset);
   return reply.send({ data, meta: { version: 'v1' } });
 }

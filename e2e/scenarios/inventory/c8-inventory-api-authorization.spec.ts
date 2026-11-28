@@ -13,11 +13,11 @@ import { test, expect, request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const ENV_PATH = fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
+const ENV_PATH = process.env.C7_ENV_PATH || fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
 const API = process.env.BACKEND_URL || 'http://localhost:3000';
 const ORG_ID = '1001130'; // "Shop 1" — 11 variant rows (read-only DB baseline)
 const OTHER_ORG_ID = '6'; // "Padel Edge" — existing org used for the isolation control
-const ROLE_GAP_MS = 12_000; // ~7 roles x 13 calls stay below the 100/min shared bucket
+const ROLE_GAP_MS = 30_000; // hold well below the shared 100/min authenticated bucket
 
 const ORG_ENDPOINTS = [
   ['access', 'access'],

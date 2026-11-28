@@ -1,10 +1,10 @@
-import { getPool } from '../../../database/mysql.js';
 import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
 import { tournamentPrizeAwardRepository } from '../infrastructure/repositories/tournament-prize-award.repository.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { participantDrawRepository } from '../infrastructure/repositories/participant-draw.repository.js';
 import type {
   Tournament,
@@ -419,11 +419,7 @@ class TournamentPrizeAwardService {
     assertValidPrizeAwardTransition(award.status, 'refunded');
 
     const amount = Number(award.amount);
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-
+    await tournamentTransactionRepository.runInTransaction(async (conn) => {
       const wallet = await walletRepository.findByUserId(award.winner_user_id);
       if (!wallet) throw new ConflictError('Winner wallet not found');
       const state = await walletRepository.lockAndGetBalance(wallet.id, conn);
@@ -458,14 +454,7 @@ class TournamentPrizeAwardService {
       if (award.funding_source === 'organization') {
         await this.cancelAdjustmentForAward(awardId, reason ?? 'Prize full clawback (refunded)', conn);
       }
-
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
 
     await recordAudit({
       actorId,
@@ -603,12 +592,8 @@ class TournamentPrizeAwardService {
     const currency = (prize.currency_code ?? t.currency_code ?? 'EGP').toUpperCase();
     validatePrizeAwardAmount(amount);
 
-    const pool = getPool();
-    const conn = await pool.getConnection();
     let awardId: number | null = null;
-    try {
-      await conn.beginTransaction();
-
+    await tournamentTransactionRepository.runInTransaction(async (conn) => {
       awardId = await tournamentPrizeAwardRepository.create({
         tournamentId: t.id!,
         competitionId,
@@ -631,14 +616,7 @@ class TournamentPrizeAwardService {
       if (fundingSource === 'organization' && t.organisation_id != null) {
         await this.createNegativeAdjustment(t, prize.id!, awardId, placement, amount, currency, createdBy, conn);
       }
-
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
 
     await recordAudit({
       actorId: createdBy,

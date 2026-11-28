@@ -1,8 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
-import type { ResultSetHeader } from 'mysql2';
-import { createModuleLogger } from '../../../shared/utils/logger.js';
-
-const log = createModuleLogger('audit');
+import { executeAuditWrite } from '../../audit-log/infrastructure/audit-failure.observability.js';
+import { notificationAuditRepository } from '../infrastructure/repositories/notification-audit.repository.js';
 
 export type LifecycleEvent =
   | 'created'
@@ -39,40 +36,30 @@ export async function recordAuditEvent(
     userAgent?: string;
   },
 ): Promise<void> {
-  try {
-    const pool = getPool();
-    await pool.execute(
-      `INSERT INTO notification_audit_trail
-       (notification_id, user_id, lifecycle_event, channel, provider_slug, attempt, metadata, ip_address, user_agent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
+  // Notification lifecycle audit is best-effort: delivery must not fail
+  // because a trace row could not be persisted (CZ-023B).
+  await executeAuditWrite(
+    async () => {
+      await notificationAuditRepository.insertLifecycleEvent(
         notificationId,
         userId,
         lifecycleEvent,
-        options?.channel || null,
-        options?.providerSlug || null,
-        options?.attempt || 1,
-        options?.metadata ? JSON.stringify(options.metadata) : null,
-        options?.ipAddress || null,
-        options?.userAgent || null,
-      ],
-    );
-  } catch (err: any) {
-    log.error({ err, notificationId, lifecycleEvent }, 'Failed to record audit event');
-  }
+        options,
+      );
+    },
+    {
+      source: 'notification_audit_trail',
+      action: lifecycleEvent,
+      entityType: 'notification',
+      entityId: notificationId,
+    },
+  );
 }
 
 export async function getAuditTrail(
   notificationId: number,
 ): Promise<any[]> {
-  const pool = getPool();
-  const [rows] = await pool.execute(
-    `SELECT * FROM notification_audit_trail
-     WHERE notification_id = ?
-     ORDER BY created_at ASC`,
-    [notificationId],
-  );
-  return rows as any[];
+  return await notificationAuditRepository.listByNotification(notificationId);
 }
 
 export async function getUserAuditTrail(
@@ -80,13 +67,5 @@ export async function getUserAuditTrail(
   limit: number = 50,
   offset: number = 0,
 ): Promise<any[]> {
-  const pool = getPool();
-  const [rows] = await pool.query(
-    `SELECT * FROM notification_audit_trail
-     WHERE user_id = ?
-     ORDER BY created_at DESC
-     LIMIT ? OFFSET ?`,
-    [userId, limit, offset],
-  );
-  return rows as any[];
+  return await notificationAuditRepository.listByUser(userId, limit, offset);
 }

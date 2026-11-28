@@ -77,11 +77,12 @@ describe('G11.4 — settled-refund accounting concept (R-1: bank leg, non-refund
 
   it('the settled variant is detected from DURABLE settlement history, never from payment.gateway_settlement_id', () => {
     const listener = be('src/modules/financial/application/accounting-event.listener.ts');
+    const lookupRepo = be('src/modules/financial/infrastructure/repositories/accounting-lookup.repository.ts');
     expect(listener).toContain('async function tournamentPaymentWasGatewaySettled(paymentId: number)');
-    expect(listener).toContain('FROM gateway_settlement_transactions gst');
-    expect(listener).toContain('JOIN gateway_settlements gs ON gs.id = gst.gateway_settlement_id');
+    expect(lookupRepo).toContain('FROM gateway_settlement_transactions gst');
+    expect(lookupRepo).toContain('JOIN gateway_settlements gs ON gs.id = gst.gateway_settlement_id');
     // A reversed batch means the funds came BACK to 1100 → the clearing variant.
-    expect(listener).toContain("gs.settlement_status = 'completed'");
+    expect(lookupRepo).toContain("gs.settlement_status = 'completed'");
     const fn = listener.slice(
       listener.indexOf('async function tournamentPaymentWasGatewaySettled'),
       listener.indexOf('async function postTournamentCardRefundAccounting'),
@@ -105,30 +106,33 @@ describe('G11.4 — settled-refund accounting concept (R-1: bank leg, non-refund
 
 describe('G11.4 — R-2 payment-scoped settlement dismantle', () => {
   const settlementServiceSrc = be('src/modules/settlement/application/gateway-settlement.service.ts');
+  const settlementRepoSrc = be('src/modules/settlement/infrastructure/repositories/gateway-settlement.repository.ts');
 
   it('the dismantle releases the active line under a row lock and keeps the history row', () => {
     const fn = method(settlementServiceSrc, 'async detachPaymentTransaction(paymentId: number, conn?: mysql.PoolConnection): Promise<SettlementDismantleResult> {', '  ');
     // Find the ACTIVE line by the uk_gst_active_payment identity, FOR UPDATE.
-    expect(fn).toContain('WHERE active_payment_transaction_id = ?');
+    expect(settlementRepoSrc).toContain('WHERE active_payment_transaction_id = ?');
     // Only the ACTIVE POINTER is cleared — the line row itself is never deleted.
-    expect(fn).toContain('SET active_payment_transaction_id = NULL');
-    expect(fn).not.toContain('DELETE FROM gateway_settlement_transactions');
-    expect(fn).not.toContain('DELETE FROM gateway_settlements');
+    expect(settlementRepoSrc).toContain('SET active_payment_transaction_id = NULL');
+    expect(settlementRepoSrc).not.toContain('DELETE FROM gateway_settlement_transactions');
+    expect(settlementRepoSrc).not.toContain('DELETE FROM gateway_settlements');
+    expect(fn).toContain('releaseActiveLineForPayment(');
   });
 
   it('the dismantle reduces the header to its ACTIVE remainder with underflow guards', () => {
     const fn = method(settlementServiceSrc, 'async detachPaymentTransaction(paymentId: number, conn?: mysql.PoolConnection): Promise<SettlementDismantleResult> {', '  ');
-    expect(fn).toContain('UPDATE gateway_settlements');
-    expect(fn).toContain('gross_amount = GREATEST(gross_amount - ?, 0)');
-    expect(fn).toContain('gateway_fee_amount = GREATEST(gateway_fee_amount - ?, 0)');
-    expect(fn).toContain('net_amount = GREATEST(net_amount - ?, 0)');
-    expect(fn).toContain('transaction_count = GREATEST(transaction_count - 1, 0)');
+    expect(settlementRepoSrc).toContain('UPDATE gateway_settlements');
+    expect(settlementRepoSrc).toContain('gross_amount = GREATEST(gross_amount - ?, 0)');
+    expect(settlementRepoSrc).toContain('gateway_fee_amount = GREATEST(gateway_fee_amount - ?, 0)');
+    expect(settlementRepoSrc).toContain('net_amount = GREATEST(net_amount - ?, 0)');
+    expect(settlementRepoSrc).toContain('transaction_count = GREATEST(transaction_count - 1, 0)');
+    expect(fn).toContain('decrementHeaderForDismantle(');
   });
 
   it('the dismantle locks payment, header and line, and verifies ownership before mutating', () => {
     const fn = method(settlementServiceSrc, 'async detachPaymentTransaction(paymentId: number, conn?: mysql.PoolConnection): Promise<SettlementDismantleResult> {', '  ');
-    expect(fn).toContain('FROM payment_transactions WHERE id = ? FOR UPDATE');
-    expect(fn).toContain('FROM gateway_settlements WHERE id = ? FOR UPDATE');
+    expect(settlementRepoSrc).toContain('FROM payment_transactions WHERE id = ? FOR UPDATE');
+    expect(settlementRepoSrc).toContain('FROM gateway_settlements WHERE id = ? FOR UPDATE');
     expect(fn).toContain('does not belong to payment');
     expect(fn).toContain("header.settlement_status === 'reversed'");
   });
@@ -144,10 +148,10 @@ describe('G11.4 — R-2 payment-scoped settlement dismantle', () => {
 
   it('the dismantle is idempotent: the header is only reduced when THIS call released the line', () => {
     const fn = method(settlementServiceSrc, 'async detachPaymentTransaction(paymentId: number, conn?: mysql.PoolConnection): Promise<SettlementDismantleResult> {', '  ');
-    expect(fn).toContain('WHERE id = ? AND active_payment_transaction_id = ?');
-    expect(fn).toContain('if ((rel as any).affectedRows === 1) {');
+    expect(settlementRepoSrc).toContain('WHERE id = ? AND active_payment_transaction_id = ?');
+    expect(fn).toContain('if (rel === 1) {');
     // Payment detach stays a guarded UPDATE (idempotent by construction).
-    expect(fn).toContain('WHERE id = ? AND gateway_settlement_id IS NOT NULL');
+    expect(settlementRepoSrc).toContain('WHERE id = ? AND gateway_settlement_id IS NOT NULL');
   });
 
   it('the refund service keeps the G11.3 call site and audits the dismantle inside the transaction', () => {
@@ -161,35 +165,33 @@ describe('G11.4 — R-2 payment-scoped settlement dismantle', () => {
   });
 
   it('reverse() reverses ONLY active lines — released lines are skipped, never an error', () => {
-    const svc = be('src/modules/settlement/application/gateway-settlement.service.ts');
-    const fn = method(svc, 'async reverse(', '  ');
-    expect(fn).toContain('AND gst.active_payment_transaction_id IS NOT NULL');
+    const fn = method(settlementServiceSrc, 'async reverse(', '  ');
+    const listFn = method(settlementServiceSrc, 'async list(', '  ');
+    expect(settlementRepoSrc).toContain('AND gst.active_payment_transaction_id IS NOT NULL');
     // The released-line skip is what prevents the "reversal failed" throw.
-    expect(fn).toContain('FOR UPDATE');
-    const listFn = method(svc, 'async list(', '  ');
-    expect(listFn).toContain('AND gst.active_payment_transaction_id IS NOT NULL');
+    expect(settlementRepoSrc).toContain('FOR UPDATE');
+    expect(fn).toContain('lockActiveLines(');
+    expect(listFn).toContain('listSettlements(');
   });
 
   it('create() guards active-line ownership so a dismantled payment CAN enter a new batch', () => {
-    const svc = be('src/modules/settlement/application/gateway-settlement.service.ts');
-    const fn = method(svc, 'async create(', '  ');
-    expect(fn).toContain('WHERE gst.active_payment_transaction_id = ?');
+    const fn = method(settlementServiceSrc, 'async create(', '  ');
+    expect(settlementRepoSrc).toContain('WHERE gst.active_payment_transaction_id = ?');
     expect(fn).toContain('is already an ACTIVE line of gateway settlement');
     // The pre-check must run BEFORE the header insert so a duplicate is rejected early.
-    expect(fn.indexOf('active_payment_transaction_id = ?')).toBeLessThan(fn.indexOf('INSERT INTO gateway_settlements'));
+    expect(fn.indexOf('findActiveLineForPayment(')).toBeLessThan(fn.indexOf('insertSettlement('));
   });
 
   it('list() reports ACTIVE line count separately from the total/released line count', () => {
-    const svc = be('src/modules/settlement/application/gateway-settlement.service.ts');
-    const fn = method(svc, 'async list(', '  ');
-    expect(fn).toContain('gst.active_payment_transaction_id IS NOT NULL) AS transaction_count');
-    expect(fn).toContain('AS total_line_count');
-    expect(fn).toContain('AS released_line_count');
+    expect(settlementRepoSrc).toContain('gst.active_payment_transaction_id IS NOT NULL) AS transaction_count');
+    expect(settlementRepoSrc).toContain('AS total_line_count');
+    expect(settlementRepoSrc).toContain('AS released_line_count');
   });
 });
 
 describe('G11.4 — R-3 tournament entitlement creation + release conditions', () => {
   const listener = be('src/modules/financial/application/entitlement-tournament.listener.ts');
+  const tournamentEntitlementRepo = be('src/modules/financial/infrastructure/repositories/entitlement-tournament.repository.ts');
   const repo = be('src/modules/financial/infrastructure/repositories/financial-entitlement.repository.ts');
   const worker = be('src/modules/financial/infrastructure/tournament-entitlement-activation.worker.ts');
   const svc = be('src/modules/financial/application/financial-entitlement.service.ts');
@@ -227,7 +229,7 @@ describe('G11.4 — R-3 tournament entitlement creation + release conditions', (
   });
 
   it('amount authority is payment_transactions.amount with the immutable commission_rate snapshot', () => {
-    expect(listener).toContain('SELECT id, amount, currency, payment_method, payment_status');
+    expect(tournamentEntitlementRepo).toContain('SELECT id, amount, currency, payment_method, payment_status');
     expect(listener).toContain('const gross = round2(payment.amount);');
     expect(listener).toContain('tournament.commission_rate');
     expect(listener).toContain('const commission = round2((gross * round2(Number(tournament.commission_rate ?? 0))) / 100);');
@@ -251,8 +253,8 @@ describe('G11.4 — R-3 tournament entitlement creation + release conditions', (
   });
 
   it('creation is idempotent (pre-check + registration row lock + unique key)', () => {
-    expect(listener).toContain('SELECT id FROM tournament_registrations WHERE id = ? FOR UPDATE');
-    expect(listener).toContain("WHERE source_type = 'tournament' AND source_id = ? LIMIT 1");
+    expect(tournamentEntitlementRepo).toContain('SELECT id FROM tournament_registrations WHERE id = ? FOR UPDATE');
+    expect(tournamentEntitlementRepo).toContain("WHERE source_type = 'tournament' AND source_id = ? LIMIT 1");
     expect(listener).toContain("err as any)?.code === 'ER_DUP_ENTRY'");
     expect(listener).toContain("action: 'TOURNAMENT.ENTITLEMENT_CREATED'");
   });
@@ -387,8 +389,10 @@ describe('G11.4 — gateway settlement reconciliation + payment reconciliation a
     expect(fn.slice(0, 600)).not.toContain('request.body');
   });
 
-  it('server.ts registers the tournament subscribers, the worker handler and the 5-minute schedule', () => {
-    const server = be('src/server.ts');
+  it('normal-server.ts registers the tournament subscribers, the worker handler and the 5-minute schedule', () => {
+    // CZ-022 refactor: server.ts is now a thin entrypoint; registration lives
+    // in normal-server.ts (the normal startup path).
+    const server = be('src/normal-server.ts');
     expect(server).toContain("registerEntitlementTournamentSubscribers();");
     expect(server).toContain('createEntitlementTournamentWorkers();');
     expect(server).toContain("registerHandler('tournament_entitlement_activation', handleTournamentEntitlementActivation);");

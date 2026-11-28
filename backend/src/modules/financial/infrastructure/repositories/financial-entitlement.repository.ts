@@ -97,8 +97,8 @@ export const financialEntitlementRepository = {
     return rows[0] ? mapRow(rows[0]) : null;
   },
 
-  async findBySource(sourceType: SourceType, sourceId: number): Promise<EntitlementRecord[]> {
-    const pool = getPool();
+  async findBySource(sourceType: SourceType, sourceId: number, conn?: mysql.PoolConnection): Promise<EntitlementRecord[]> {
+    const pool = resolvePool(conn);
     const [rows] = await pool.execute<RowData>(
       'SELECT * FROM financial_entitlements WHERE source_type = ? AND source_id = ? ORDER BY id',
       [sourceType, sourceId],
@@ -363,8 +363,8 @@ export const financialEntitlementRepository = {
    * gateway batch that will not exist). The marketplace orderId logic is
    * untouched.
    */
-  async findAvailableForOrganisation(orgId: number): Promise<EntitlementRecord[]> {
-    const pool = getPool();
+  async findAvailableForOrganisation(orgId: number, conn?: mysql.PoolConnection): Promise<EntitlementRecord[]> {
+    const pool = resolvePool(conn);
     const [rows] = await pool.execute<RowData>(
       `SELECT fe.* FROM financial_entitlements fe
        WHERE fe.organisation_id = ?

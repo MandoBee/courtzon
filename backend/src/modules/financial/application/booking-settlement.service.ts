@@ -1,13 +1,13 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { postAccountingEvent } from './accounting-event.listener.js';
 import { financialEntitlementService } from './financial-entitlement.service.js';
 import { unifiedSettlementService } from '../../settlement/application/unified-settlement.service.js';
 import { computeSettlementFinancials } from '../../settlement/application/unified-settlement-calc.js';
+import { bookingSettlementRepository } from '../infrastructure/repositories/booking-settlement.repository.js';
+import { withFinancialTransaction, committed, rolledBack } from '../infrastructure/repositories/financial-transaction.repository.js';
+import type { FinancialExecutor } from '../infrastructure/repositories/financial-transaction.repository.js';
 
 const log = createModuleLogger('booking-settlement');
-type RowData = RowDataPacket[];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -70,25 +70,12 @@ export interface BookingSettlementPreview {
  * Future bookings, cancelled, expired, and no_show bookings are NOT eligible.
  */
 class BookingSettlementService {
-  private pool = getPool();
-
   /**
    * Determine a booking's settlement eligibility + full economics.
    * Eligibility is DERIVED, not persisted (single source of truth).
    */
   async getEconomics(bookingId: number): Promise<BookingEconomics | null> {
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT b.id, b.organisation_id, b.booking_status, b.payment_status, b.booking_date, b.start_time,
-              b.booking_type, b.payment_method, b.coach_amount, b.club_amount, b.refunded_amount,
-              b.total_amount, b.tax_amount,
-              b.coach_settled_amount, b.org_settled_amount,
-              b.coach_recovered_amount, b.org_recovered_amount,
-              b.coach_recovery_collected, b.org_recovery_collected,
-              o.name AS org_name
-       FROM bookings b LEFT JOIN organisations o ON o.id = b.organisation_id
-       WHERE b.id = ?`,
-      [bookingId],
-    );
+    const rows = await bookingSettlementRepository.findEconomics(bookingId);
     if (!rows.length) return null;
     const b = rows[0] as any;
 
@@ -166,31 +153,10 @@ class BookingSettlementService {
    * settled booking can never be settled twice.
    */
   async listEligible(organisationId: number | null, page: number, limit: number): Promise<{ data: BookingEconomics[]; total: number; preview: BookingSettlementPreview }> {
-    const pool = getPool();
-    const conditions: string[] = [
-      `fe.source_type = 'booking'`,
-      `fe.status = 'AVAILABLE'`,
-      `fe.settlement_id IS NULL`,
-      // Booking fulfilment: the service obligation must have been delivered
-      // (booking completed / checked in) AND payment collected. Future or
-      // unfulfilled bookings are NEVER settlement-eligible, even if an
-      // entitlement is AVAILABLE ahead of the session.
-      `b.booking_status IN ('completed', 'checked_in')`,
-      `b.payment_status IN ('paid', 'partially_refunded')`,
-    ];
-    const params: any[] = [];
-    if (organisationId != null) { conditions.push('fe.organisation_id = ?'); params.push(organisationId); }
-    const where = `WHERE ${conditions.join(' AND ')}`;
-    // fe.source_type='booking' ⇒ fe.source_id is a booking id — join the
-    // bookings table so the fulfilment/payment predicates above apply.
-    const from = `FROM financial_entitlements fe JOIN bookings b ON b.id = fe.source_id`;
-
     // Preview over the FULL filtered set (not truncated by pagination), using
-    // the SAME pure calc the unified settlement engine uses.
-    const [previewRows] = await pool.execute<RowData>(
-      `SELECT fe.entitlement_type, fe.amount, fe.collector, fe.organisation_id ${from} ${where}`,
-      params,
-    );
+    // the SAME pure calc the unified settlement engine uses. Eligibility filters
+    // (fulfilment + payment + AVAILABLE entitlement) are owned by the repository.
+    const previewRows = await bookingSettlementRepository.listAvailableEntitlementLines(organisationId);
     const preview = computeSettlementFinancials((previewRows as any[]).map((r) => ({
       id: 0,
       organisationId: r.organisation_id ?? 0,
@@ -217,23 +183,14 @@ class BookingSettlementService {
       eligibleBookings: 0,
     };
 
-    const [countRows] = await pool.execute<RowData>(
-      `SELECT COUNT(DISTINCT fe.source_id) AS cnt ${from} ${where}`,
-      params,
-    );
+    const countRows = await bookingSettlementRepository.countAvailableSources(organisationId);
     const total = Number((countRows[0] as any).cnt || 0);
     settledPreview.eligibleBookings = total;
 
     const offset = (page - 1) * limit;
     const safeLimit = Math.max(1, Math.floor(Number(limit) || 20));
     const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
-    const [idRows] = await pool.execute<RowData>(
-      `SELECT fe.source_id AS bookingId, MAX(fe.created_at) AS created_at ${from} ${where}
-       GROUP BY fe.source_id
-       ORDER BY created_at DESC
-       LIMIT ${safeLimit} OFFSET ${safeOffset}`,
-      params,
-    );
+    const idRows = await bookingSettlementRepository.listAvailableSourceIds(organisationId, safeLimit, safeOffset);
 
     const data: BookingEconomics[] = [];
     for (const r of idRows as any[]) {
@@ -250,17 +207,7 @@ class BookingSettlementService {
    * on the bookings table (coaches are providers, not organisations).
    */
   private async getBookingEconomics(bookingId: number): Promise<BookingEconomics | null> {
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT b.id, b.organisation_id, b.booking_status, b.payment_status, b.booking_date, b.start_time,
-              b.booking_type, b.payment_method, b.coach_amount, b.club_amount, b.refunded_amount,
-              b.total_amount, b.tax_amount, b.coach_settled_amount, b.org_settled_amount,
-              b.coach_recovered_amount, b.org_recovered_amount,
-              b.coach_recovery_collected, b.org_recovery_collected,
-              o.name AS org_name
-       FROM bookings b LEFT JOIN organisations o ON o.id = b.organisation_id
-       WHERE b.id = ?`,
-      [bookingId],
-    );
+    const rows = await bookingSettlementRepository.findEconomics(bookingId);
     if (!rows.length) return null;
     const b = rows[0] as any;
 
@@ -352,20 +299,9 @@ class BookingSettlementService {
     coachSettled: number; orgSettled: number; coachOffset: number; orgOffset: number; coachCash: number; orgCash: number;
     settlementId?: number; batchCode?: string;
   }> {
-    const conn = await this.pool.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      const [rows] = await conn.execute<RowData>(
-        `SELECT organisation_id, coach_amount, club_amount, refunded_amount, total_amount, tax_amount,
-                coach_settled_amount, org_settled_amount,
-                coach_recovered_amount, org_recovered_amount,
-                coach_recovery_collected, org_recovery_collected
-         FROM bookings WHERE id = ? FOR UPDATE`,
-        [bookingId],
-      );
+    return withFinancialTransaction(async (conn) => {
+      const rows = await bookingSettlementRepository.lockBookingForSettlement(conn, bookingId);
       if (!rows.length) {
-        await conn.rollback();
         throw new Error(`Booking ${bookingId} not found`);
       }
       const b = rows[0] as any;
@@ -381,7 +317,7 @@ class BookingSettlementService {
       let settlementId: number | undefined;
       let batchCode: string | undefined;
       if (organisationId != null && orgAmount > 0) {
-        const sourceEnts = await financialEntitlementService.getEntitlementsBySourceIds('booking', [bookingId]);
+        const sourceEnts = await financialEntitlementService.getEntitlementsBySourceIds('booking', [bookingId], conn);
         const payable = sourceEnts
           .filter((e: any) => e.status === 'AVAILABLE'
             && e.collector === 'courtzon'
@@ -415,46 +351,50 @@ class BookingSettlementService {
           orgOffset = Math.min(running, orgOutstanding);
           orgCash = round2(running - orgOffset);
 
+          // Join the booking transaction: the settlement must never COMMIT
+          // independently of the booking it settles.
           const settlement = await unifiedSettlementService.create({
             orgId: organisationId,
             selectedEntitlementIds: selectedIds,
             requestedBy: actorId,
             requestedByRole: 'admin',
             notes: `Booking #${bookingId} org settlement`,
-          });
+          }, { connection: conn });
 
           await unifiedSettlementService.recordPayment(settlement.settlement.id, {
             paidBy: actorId,
             paymentMethod: 'settlement',
             paymentReference: `booking:${bookingId}`,
-          });
+          }, { connection: conn });
 
           if (orgOffset > 0) {
-            await postAccountingEvent(
+            const posted = await postAccountingEvent(
               'booking_recovery_collection', 'booking', bookingId, organisationId,
               { cash_bank: orgOffset, recovery_receivable: orgOffset },
               'EGP',
               `Booking #${bookingId} org recovery offset collection`,
               conn,
             );
-            await conn.execute(
-              `UPDATE bookings SET org_recovery_collected = LEAST(org_recovered_amount, org_recovery_collected + ?) WHERE id = ?`,
-              [orgOffset, bookingId],
-            );
+            // B35-2: the collected projection must follow the journal, not the
+            // calculated offset. An idempotent skip means this money was
+            // already posted/collected; advancing again would drift the book.
+            if (posted) {
+              await bookingSettlementRepository.updateOrgRecoveryCollected(conn, bookingId, orgOffset);
+            }
           }
 
           // Read-through projection of the authoritative settled position.
-          await conn.execute(
-            `UPDATE bookings SET org_settled_amount = LEAST(club_amount, org_settled_amount + ?) WHERE id = ?`,
-            [running, bookingId],
-          );
+          await bookingSettlementRepository.updateOrgSettledProjection(conn, bookingId, running);
 
           // Traceability audit row referencing the unified batch.
-          await conn.execute(
-            `INSERT INTO booking_settlements (booking_id, organisation_id, settlement_type, amount, status, batch_reference, created_by, created_at)
-             VALUES (?, ?, 'org', ?, 'settled', ?, ?, ?)`,
-            [bookingId, organisationId, running, settlement.settlement.batch_code ?? `unified_${settlement.settlement.id}`, actorId, new Date().toISOString().slice(0, 19).replace('T', ' ')],
-          );
+          await bookingSettlementRepository.insertOrgSettlementRecord(conn, {
+            bookingId,
+            organisationId,
+            amount: running,
+            batchReference: settlement.settlement.batch_code ?? `unified_${settlement.settlement.id}`,
+            createdBy: actorId,
+            createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          });
 
           orgSettle = running;
           settlementId = settlement.settlement.id;
@@ -471,8 +411,7 @@ class BookingSettlementService {
       const coachCash = round2(coachSettle - coachOffset);
 
       if (coachSettle <= 0 && orgSettle <= 0) {
-        await conn.rollback();
-        return { coachSettled: 0, orgSettled: 0, coachOffset: 0, orgOffset: 0, coachCash: 0, orgCash: 0 };
+        return rolledBack({ coachSettled: 0, orgSettled: 0, coachOffset: 0, orgOffset: 0, coachCash: 0, orgCash: 0 });
       }
 
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -505,37 +444,28 @@ class BookingSettlementService {
 
       // Update settled amounts (bounded).
       if (coachSettle > 0) {
-        await conn.execute(
-          `UPDATE bookings SET coach_settled_amount = LEAST(coach_amount, coach_settled_amount + ?) WHERE id = ?`,
-          [coachSettle, bookingId],
-        );
+        await bookingSettlementRepository.updateCoachSettled(conn, bookingId, coachSettle);
       }
       // org_settled_amount projection already synced inside the Model B org leg.
       // Update recovery collected when offset applied (bounded).
       if (coachOffset > 0) {
-        await conn.execute(
-          `UPDATE bookings SET coach_recovery_collected = LEAST(coach_recovered_amount, coach_recovery_collected + ?) WHERE id = ?`,
-          [coachOffset, bookingId],
-        );
+        await bookingSettlementRepository.updateCoachRecoveryCollected(conn, bookingId, coachOffset);
       }
 
       // Traceability records.
       if (coachSettle > 0) {
-        await conn.execute(
-          `INSERT INTO booking_settlements (booking_id, organisation_id, settlement_type, amount, status, batch_reference, created_by, created_at)
-           VALUES (?, ?, 'coach', ?, 'settled', ?, ?, ?)`,
-          [bookingId, organisationId, coachSettle, batchRef, actorId, now],
-        );
+        await bookingSettlementRepository.insertCoachSettlementRecord(conn, {
+          bookingId,
+          organisationId,
+          amount: coachSettle,
+          batchReference: batchRef,
+          createdBy: actorId,
+          createdAt: now,
+        });
       }
 
-      await conn.commit();
-      return { coachSettled: coachSettle, orgSettled: orgSettle, coachOffset, orgOffset, coachCash, orgCash, settlementId, batchCode };
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      return committed({ coachSettled: coachSettle, orgSettled: orgSettle, coachOffset, orgOffset, coachCash, orgCash, settlementId, batchCode });
+    });
   }
 
   /**
@@ -548,18 +478,9 @@ class BookingSettlementService {
     amount: number,
     actorId: number,
   ): Promise<{ collected: number }> {
-    const conn = await this.pool.getConnection();
-    try {
-      await conn.beginTransaction();
-
-      const [rows] = await conn.execute<RowData>(
-        `SELECT organisation_id, coach_recovered_amount, org_recovered_amount,
-                coach_recovery_collected, org_recovery_collected
-         FROM bookings WHERE id = ? FOR UPDATE`,
-        [bookingId],
-      );
+    return withFinancialTransaction(async (conn) => {
+      const rows = await bookingSettlementRepository.lockBookingForRecovery(conn, bookingId);
       if (!rows.length) {
-        await conn.rollback();
         throw new Error(`Booking ${bookingId} not found`);
       }
       const b = rows[0] as any;
@@ -571,11 +492,10 @@ class BookingSettlementService {
       const collectAmount = Math.min(Math.max(amount, 0), outstanding);
 
       if (collectAmount <= 0) {
-        await conn.rollback();
-        return { collected: 0 };
+        return rolledBack({ collected: 0 });
       }
 
-      await postAccountingEvent(
+      const posted = await postAccountingEvent(
         'booking_recovery_collection', 'booking', bookingId, organisationId,
         { cash_bank: collectAmount, recovery_receivable: collectAmount },
         'EGP',
@@ -583,19 +503,16 @@ class BookingSettlementService {
         conn,
       );
 
-      const col = party === 'coach'
-        ? `UPDATE bookings SET coach_recovery_collected = coach_recovery_collected + ? WHERE id = ?`
-        : `UPDATE bookings SET org_recovery_collected = org_recovery_collected + ? WHERE id = ?`;
-      await conn.execute(col, [collectAmount, bookingId]);
+      // Same B35-2 guard as the org settlement path: never advance the
+      // collected counter without a journal entry for this collection.
+      if (posted) {
+        await bookingSettlementRepository.updateRecoveryCollected(conn, party, bookingId, collectAmount);
+      } else {
+        return rolledBack({ collected: 0 });
+      }
 
-      await conn.commit();
-      return { collected: collectAmount };
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+      return committed({ collected: collectAmount });
+    });
   }
 
   private deriveEligibility(b: any, coachSettleable: number, orgSettleable: number): { status: EligibilityStatus; reason: string } {

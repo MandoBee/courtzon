@@ -16,6 +16,8 @@
   --color-surface: #FFFFFF;
   --color-text: #111827;
   --color-text-muted: #6B7280;
+  /* Muted text on always-dark surfaces (splash overlay): AA >=4.5:1 on #0A0A0F. */
+  --color-on-dark-muted: #CBD5E1;
   --color-border: #E5E7EB;
   --color-success: #10B981;
   --color-warning: #F59E0B;
@@ -160,6 +162,7 @@
   --color-surface: #1E293B;
   --color-text: #F1F5F9;
   --color-text-muted: #94A3B8;
+  --color-on-dark-muted: #CBD5E1;
   --color-border: #334155;
   --color-success-bg: #064E3B;
   --color-success-text: #6EE7B7;

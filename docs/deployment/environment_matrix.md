@@ -51,7 +51,8 @@
 | `MAIL_PASS` | B | ✓ (smtp) | — | SMTP password |
 | `MAIL_FROM` | B | | `noreply@courtzon.com` | From address for outgoing emails |
 | `BACKUP_ENCRYPTION_KEY` | B | | — | AES-256 encryption key (32 bytes / 64 hex chars) for backup |
-| `METRICS_TOKEN` | B, M | | — | Bearer token for `GET /metrics` (Prometheus scrape) |
+| `METRICS_TOKEN` | B, M | ✓ (prod) | — | Dedicated Bearer token for `GET /metrics` only (Prometheus scrape). Required in production. Backend validation: non-empty after trim, not a known placeholder, `>= 32` chars after trim; no query token. Cryptographic randomness is operator responsibility. See runbook “SEC-001 / SEC-002 Operational Reference”. |
+| `API_DOCS_TOKEN` | B | ✓ (prod when docs enabled) | — | Dedicated Bearer token for `/docs` and `/openapi.json` only. Required in production when `ENABLE_API_DOCS=true`. Backend validation: non-empty after trim, not a known placeholder, `>= 32` chars after trim; no fallback to `METRICS_TOKEN`; no query token. Cryptographic randomness is operator responsibility. See runbook “SEC-001 / SEC-002 Operational Reference”. |
 | `VITE_API_URL` | F | | _(empty — proxies via Vite)_ | Backend API URL for the browser |
 | `VITE_PAYMOB_PUBLIC_KEY` | F | ✓ (paymob) | — | Paymob public key (browser-accessible, Pixel SDK) |
 | `MYSQL_ROOT_PASSWORD` | D | ✓ (Docker) | `courtzon_root` | MySQL root password (Docker Compose only) |
@@ -61,6 +62,8 @@
 | `MYSQL_PASSWORD` | D | | `change-me` | MySQL password (dev compose only) |
 | `FRONTEND_PORT` | D | | `5173` | Host port for frontend Nginx container |
 | `GRAFANA_PASSWORD` | M | | `admin` | Grafana admin password (`docker-compose.monitoring.yml`) |
+
+> **SEC-001/SEC-002 note:** `docs/deployment/coolify-deployment-runbook.md` section “SEC-001 / SEC-002 Operational Reference” is the canonical operational reference for token generation, Prometheus secret-file provisioning, and non-verified Coolify/runtime/permissions constraints. Backend validation does not prove cryptographic randomness.
 
 ## Super Admin bootstrap variables
 

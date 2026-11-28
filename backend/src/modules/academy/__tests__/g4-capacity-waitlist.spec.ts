@@ -366,3 +366,27 @@ describe('G4 audit coverage', () => {
     expect(audit.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACADEMY_CAPACITY.OVERRIDE_REMOVED' }));
   });
 });
+
+describe('G4 post-COMMIT lifecycle integrity', () => {
+  it('does not roll back a committed enrollment when the post-commit read fails', async () => {
+    enrollmentRepo.getById.mockRejectedValueOnce(new Error('post-commit read failed'));
+
+    await expect(academyEnrollmentService.enroll({ player_id: 200, program_id: 1 }))
+      .rejects.toThrow('post-commit read failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not roll back a committed capacity override when the post-commit read fails', async () => {
+    programRepo.getById.mockRejectedValueOnce(new Error('post-commit read failed'));
+
+    await expect(academyCapacityOverrideService.setOverride(1, 9, { amount: 2, reason: 'r' }))
+      .rejects.toThrow('post-commit read failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+});

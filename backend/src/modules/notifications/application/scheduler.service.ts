@@ -1,13 +1,10 @@
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
-import type { RowDataPacket } from 'mysql2';
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { dispatchToAll, dispatchByRole, dispatchByOrg, dispatchByBranch, dispatchByUserIdsBulk, dispatchToUser } from './dispatcher.service.js';
+import { notificationSchedulerRepository } from '../infrastructure/repositories/notification-scheduler.repository.js';
+import { notificationBroadcastRepository } from '../infrastructure/repositories/notification-broadcast.repository.js';
 
 const log = createModuleLogger('notification-scheduler');
-
-type RowData = RowDataPacket[];
 
 export async function scheduleBookingReminder(
   bookingId: number,
@@ -185,12 +182,7 @@ export async function scheduleTournamentStartReminder(
   // reachable at delivery time; 'en' remains the deterministic fallback.
   let locale = 'en';
   try {
-    const [rows] = await getPool().execute<RowData>(
-      `SELECT l.code FROM users u
-       LEFT JOIN languages l ON l.id = u.language_id
-       WHERE u.id = ? LIMIT 1`,
-      [userId],
-    );
+    const rows = await notificationSchedulerRepository.findUserLocaleCode(userId);
     const code = rows.length ? String((rows[0] as any).code ?? '') : '';
     if (code === 'ar' || code === 'en') locale = code;
   } catch { /* default to 'en' */ }
@@ -218,12 +210,7 @@ export async function removeTournamentStartReminder(tournamentId: number, userId
 }
 
 export async function processScheduledBroadcasts(): Promise<void> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT * FROM notification_broadcasts
-     WHERE is_active = 1 AND scheduled_at IS NOT NULL AND scheduled_at <= NOW()
-     ORDER BY scheduled_at ASC LIMIT 50`,
-  );
+  const rows = await notificationBroadcastRepository.listDue();
 
   for (const broadcast of rows) {
     try {
@@ -260,10 +247,7 @@ export async function processScheduledBroadcasts(): Promise<void> {
         case 'users': await dispatchByUserIdsBulk(value.split(',').map(Number), options); break;
       }
 
-      await pool.execute(
-        'UPDATE notification_broadcasts SET is_active = 0 WHERE id = ?',
-        [(broadcast as any).id],
-      );
+      await notificationBroadcastRepository.deactivate((broadcast as any).id);
     } catch (err) {
       log.error({ err, broadcastId: (broadcast as any).id }, 'Failed to process scheduled broadcast');
     }

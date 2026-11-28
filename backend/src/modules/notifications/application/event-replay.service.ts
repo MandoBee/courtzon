@@ -1,8 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { dispatchToUser } from './dispatcher.service.js';
+import { notificationReplayRepository } from '../infrastructure/repositories/notification-replay.repository.js';
 
 const log = createModuleLogger('event-replay');
 
@@ -16,14 +15,13 @@ export interface ReplayOptions {
 }
 
 export async function replayEvent(options: ReplayOptions): Promise<{ affected: number }> {
-  const pool = getPool();
   const limit = options.limit || 1000;
 
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT * FROM notification_replay_log
-     WHERE event_name = ? AND created_at >= ? AND created_at <= ?
-     ORDER BY created_at ASC LIMIT ?`,
-    [options.eventName, options.from, options.to, limit],
+  const rows = await notificationReplayRepository.listByEvent(
+    options.eventName,
+    options.from,
+    options.to,
+    limit,
   );
 
   let affected = 0;
@@ -55,27 +53,14 @@ export async function storeReplayEvent(
   payload: any,
   options: { replayedBy?: number; reason?: string; affectedUsers?: number },
 ): Promise<number> {
-  const pool = getPool();
-  const [result] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO notification_replay_log
-     (event_name, payload, replayed_by, reason, affected_users)
-     VALUES (?, ?, ?, ?, ?)`,
-    [eventName, JSON.stringify(payload), options.replayedBy || null, options.reason || null, options.affectedUsers || 0],
-  );
-  return result.insertId;
+  return await notificationReplayRepository.insertEvent(eventName, payload, options);
 }
 
 export async function getReplayLogs(
   limit: number = 50,
   offset: number = 0,
 ): Promise<any[]> {
-  const pool = getPool();
-  const [rows] = await pool.query(
-    `SELECT * FROM notification_replay_log
-     ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-    [limit, offset],
-  );
-  return rows as any[];
+  return await notificationReplayRepository.listLogs(limit, offset);
 }
 
 function getCategorySlug(event: string): string {

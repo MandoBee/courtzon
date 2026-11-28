@@ -1,7 +1,6 @@
-import { getPool } from '../../../database/mysql.js';
+import { reconciliationRepository, type ReconciliationQueryOptions } from '../infrastructure/repositories/reconciliation.repository.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { paymentGateway } from '../../../shared/services/gateway/gateway-factory.js';
-import type { Pool } from 'mysql2/promise';
 
 
 const log = createModuleLogger('reconciliation');
@@ -44,7 +43,11 @@ async function getGatewayTransactionStatus(gatewayRef: string): Promise<{ status
 
 export class ReconciliationService {
   async run(options: { dateFrom?: string; dateTo?: string; limit?: number; autoFix?: boolean } = {}): Promise<ReconciliationRun> {
-    const pool = getPool();
+    const queryOptions: ReconciliationQueryOptions = {
+      dateFrom: options.dateFrom,
+      dateTo: options.dateTo,
+      limit: options.limit,
+    };
     const run: ReconciliationRun = {
       id: `recon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       startedAt: new Date(),
@@ -57,21 +60,8 @@ export class ReconciliationService {
       issues: [],
     };
 
-    const dateFilter = options.dateFrom ? `AND pt.created_at >= ${pool.escape(options.dateFrom)}` : '';
-    const dateFilter2 = options.dateTo ? `AND pt.created_at <= ${pool.escape(options.dateTo)}` : '';
-    const limit = options.limit ? `LIMIT ${options.limit}` : '';
-
     // ── 1. Check 1: Gateway paid → local pending ───────────────────────
-    const [pendingPayments] = await pool.execute<any[]>(
-      `SELECT pt.*
-       FROM payment_transactions pt
-       WHERE pt.payment_status IN ('created', 'pending', 'processing')
-       AND pt.gateway_provider != 'wallet'
-       AND pt.gateway_reference != ''
-       AND pt.created_at > NOW() - INTERVAL 7 DAY
-       ${dateFilter} ${dateFilter2}
-       ${limit}`
-    );
+    const pendingPayments = await reconciliationRepository.findPendingPayments(queryOptions);
     run.itemsChecked += pendingPayments.length;
 
     for (const pt of pendingPayments) {
@@ -92,16 +82,7 @@ export class ReconciliationService {
     }
 
     // ── 2. Check 2: Local paid → booking not confirmed ─────────────────
-    const [paidNotConfirmed] = await pool.execute<any[]>(
-      `SELECT pt.*, b.booking_status, b.id as booking_id
-       FROM payment_transactions pt
-       JOIN bookings b ON b.id = pt.reference_id AND pt.reference_type = 'booking'
-       WHERE pt.payment_status = 'paid'
-       AND b.booking_status NOT IN ('confirmed', 'completed', 'checked_in')
-       AND pt.created_at > NOW() - INTERVAL 7 DAY
-       ${dateFilter} ${dateFilter2}
-       ${limit}`
-    );
+    const paidNotConfirmed = await reconciliationRepository.findPaidNotConfirmedBookings(queryOptions);
     run.itemsChecked += paidNotConfirmed.length;
 
     for (const row of paidNotConfirmed) {
@@ -118,16 +99,7 @@ export class ReconciliationService {
     }
 
     // ── 3. Check 3: Wallet deducted → payment not completed ────────────
-    const [walletDeductions] = await pool.execute<any[]>(
-      `SELECT wt.*, pt.payment_status
-       FROM wallet_transactions wt
-       LEFT JOIN payment_transactions pt ON pt.id = wt.reference_id
-       WHERE wt.transaction_type = 'payment'
-       AND (pt.payment_status IS NULL OR pt.payment_status NOT IN ('paid', 'refunded'))
-       AND wt.created_at > NOW() - INTERVAL 7 DAY
-       ${dateFilter} ${dateFilter2}
-       ${limit}`
-    );
+    const walletDeductions = await reconciliationRepository.findWalletDeductions(queryOptions);
     run.itemsChecked += walletDeductions.length;
 
     for (const wd of walletDeductions) {
@@ -144,16 +116,7 @@ export class ReconciliationService {
     }
 
     // ── 4. Check 4: Paid payment → no linked booking/intent/order ──────
-    const [orphanPayments] = await pool.execute<any[]>(
-      `SELECT pt.*
-       FROM payment_transactions pt
-       WHERE pt.payment_status = 'paid'
-       AND pt.reference_type IS NULL
-       AND pt.reference_id IS NULL
-       AND pt.created_at > NOW() - INTERVAL 7 DAY
-       ${dateFilter} ${dateFilter2}
-       ${limit}`
-    );
+    const orphanPayments = await reconciliationRepository.findOrphanPayments(queryOptions);
     run.itemsChecked += orphanPayments.length;
 
     for (const op of orphanPayments) {
@@ -180,33 +143,10 @@ export class ReconciliationService {
     // A series occurrence is only excluded when the series is actually paid
     // (a paid booking_series payment exists, OR at least one confirmed
     // occurrence carries payment_status='paid'); otherwise it is still reported.
-    const [bookingNoPayment] = await pool.execute<any[]>(
-      `SELECT b.*, pt.payment_status
-       FROM bookings b
-       LEFT JOIN payment_transactions pt ON pt.reference_id = b.id AND pt.reference_type = 'booking'
-       WHERE b.booking_status = 'confirmed'
-       AND (pt.payment_status IS NULL OR pt.payment_status NOT IN ('paid', 'refunded'))
-       AND b.created_at > NOW() - INTERVAL 7 DAY
-       AND (
-         b.series_id IS NULL
-         OR NOT (
-           EXISTS (
-             SELECT 1 FROM payment_transactions pt_series
-             WHERE pt_series.reference_type = 'booking_series'
-               AND pt_series.reference_id = b.series_id
-               AND pt_series.payment_status = 'paid'
-           )
-           OR EXISTS (
-             SELECT 1 FROM bookings b2
-             WHERE b2.series_id = b.series_id
-               AND b2.booking_status = 'confirmed'
-               AND b2.payment_status = 'paid'
-           )
-         )
-       )
-       ${dateFilter} ${dateFilter2}
-       ${limit}`
-    );
+    // Canonical cash-series gate: b2.booking_status = 'confirmed' AND
+    // b2.payment_status = 'paid'. The repository owns the executable SQL; this
+    // comment records the business predicate the classification relies on.
+    const bookingNoPayment = await reconciliationRepository.findBookingsWithoutPayment(queryOptions);
     run.itemsChecked += bookingNoPayment.length;
 
     for (const bn of bookingNoPayment) {
@@ -226,7 +166,7 @@ export class ReconciliationService {
     // STRICTLY REPORT-ONLY. None of these is `autoFixable`, so the existing
     // autoFix block below is untouched and can never act on them: a financial
     // ledger discrepancy is a human decision, never an automated repair.
-    const tournamentChecks = await this.runTournamentChecks(pool, dateFilter, dateFilter2, limit);
+    const tournamentChecks = await this.runTournamentChecks(queryOptions);
     for (const issue of tournamentChecks.issues) {
       run.issues.push(issue);
       if (issue.status === 'CRITICAL') run.criticalCount++;
@@ -237,7 +177,7 @@ export class ReconciliationService {
 
     // ── 5c. G11.4-settled-refund — MARKETPLACE order payment ↔ settlement checks ──
     // STRICTLY REPORT-ONLY (same rule as the tournament checks above).
-    const marketplaceChecks = await this.runMarketplaceChecks(pool, dateFilter, dateFilter2, limit);
+    const marketplaceChecks = await this.runMarketplaceChecks(queryOptions);
     for (const issue of marketplaceChecks.issues) {
       run.issues.push(issue);
       if (issue.status === 'CRITICAL') run.criticalCount++;
@@ -307,10 +247,7 @@ export class ReconciliationService {
    * them by construction.
    */
   private async runTournamentChecks(
-    pool: Pool,
-    dateFilter: string,
-    dateFilter2: string,
-    limit: string,
+    options: ReconciliationQueryOptions,
   ): Promise<{ issues: ReconciliationIssue[]; itemsChecked: number }> {
     const issues: ReconciliationIssue[] = [];
     let itemsChecked = 0;
@@ -324,18 +261,7 @@ export class ReconciliationService {
     ) => issues.push({ type, status, entityType, entityId, detail, recommendation, autoFixable: false });
 
     // 5b-1. Registration paid without a valid paid payment.
-    const [paidNoPayment] = await pool.execute<any[]>(
-      `SELECT tr.id AS registration_id, tr.tournament_id, tr.payment_status
-       FROM tournament_registrations tr
-       WHERE tr.payment_status = 'paid'
-         AND NOT EXISTS (
-           SELECT 1 FROM payment_transactions pt
-           WHERE pt.reference_type = 'tournament'
-             AND pt.reference_id = tr.id
-             AND pt.payment_status IN ('paid', 'refunded')
-         )
-       ORDER BY tr.id DESC ${limit}`,
-    );
+    const paidNoPayment = await reconciliationRepository.findTournamentRegistrationsPaidWithoutPayment(options);
     itemsChecked += (paidNoPayment as any[]).length;
     for (const r of paidNoPayment as any[]) {
       push(
@@ -349,15 +275,7 @@ export class ReconciliationService {
     }
 
     // 5b-2. Tournament payment paid but its registration is not paid.
-    const [paymentNoRegistration] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, tr.payment_status
-       FROM payment_transactions pt
-       LEFT JOIN tournament_registrations tr ON tr.id = pt.reference_id
-       WHERE pt.reference_type = 'tournament'
-         AND pt.payment_status = 'paid'
-         AND (tr.id IS NULL OR tr.payment_status <> 'paid')
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const paymentNoRegistration = await reconciliationRepository.findTournamentPaymentsWithoutPaidRegistration(options);
     itemsChecked += (paymentNoRegistration as any[]).length;
     for (const r of paymentNoRegistration as any[]) {
       push(
@@ -371,15 +289,7 @@ export class ReconciliationService {
     }
 
     // 5b-3. Refunded tournament payment whose registration is still 'paid'.
-    const [refundedStillPaid] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, tr.payment_status
-       FROM payment_transactions pt
-       JOIN tournament_registrations tr ON tr.id = pt.reference_id
-       WHERE pt.reference_type = 'tournament'
-         AND pt.payment_status = 'refunded'
-         AND tr.payment_status = 'paid'
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const refundedStillPaid = await reconciliationRepository.findRefundedTournamentPaymentsStillPaid(options);
     itemsChecked += (refundedStillPaid as any[]).length;
     for (const r of refundedStillPaid as any[]) {
       push(
@@ -395,17 +305,7 @@ export class ReconciliationService {
     // 5b-4. Gateway-settled tournament payment with no settlement history line.
     // Reads the DURABLE history (not payment.gateway_settlement_id, which a
     // dismantle clears) so it also catches a partially dismantled batch.
-    const [settledNoHistory] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, pt.gateway_settlement_id
-       FROM payment_transactions pt
-       WHERE pt.reference_type = 'tournament'
-         AND pt.gateway_settlement_id IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM gateway_settlement_transactions gst
-           WHERE gst.payment_transaction_id = pt.id
-         )
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const settledNoHistory = await reconciliationRepository.findSettledTournamentPaymentsMissingHistory(options);
     itemsChecked += (settledNoHistory as any[]).length;
     for (const r of settledNoHistory as any[]) {
       push(
@@ -421,21 +321,7 @@ export class ReconciliationService {
     // 5b-5. Refund-after-settlement with an inconsistent bank / clearing state.
     // The settled refund must have left 1100 untouched and 1120 debited; the
     // unsettled one must have credited 1100 and never touched 1120.
-    const [refundBankClearing] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, pt.amount,
-              COALESCE(SUM(CASE WHEN c.code = '1100' THEN gl.credit - gl.debit ELSE 0 END), 0) AS clearing_net,
-              COALESCE(SUM(CASE WHEN c.code = '1120' THEN gl.debit - gl.credit ELSE 0 END), 0) AS bank_debit
-       FROM payment_transactions pt
-       JOIN ledger_entries le
-         ON le.source_type = 'tournament'
-        AND le.source_id = pt.id
-        AND le.event_type = 'tournament_registration_card_refund_settled'
-       JOIN general_ledger gl ON gl.ledger_entry_id = le.id
-       JOIN chart_of_accounts c ON c.id = gl.account_id
-       WHERE pt.reference_type = 'tournament'
-       GROUP BY pt.id, pt.reference_id, pt.amount
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const refundBankClearing = await reconciliationRepository.findTournamentRefundBankClearing(options);
     itemsChecked += (refundBankClearing as any[]).length;
     for (const r of refundBankClearing as any[]) {
       const clearingNet = Math.round(Number(r.clearing_net) * 100) / 100;
@@ -453,18 +339,7 @@ export class ReconciliationService {
     }
 
     // 5b-6. Settlement line / payment mismatch for a tournament payment.
-    const [lineMismatch] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.reference_id AS registration_id, pt.gateway_settlement_id,
-              gst.id AS line_id, gst.gateway_settlement_id AS line_settlement_id,
-              gst.active_payment_transaction_id
-       FROM payment_transactions pt
-       JOIN gateway_settlement_transactions gst ON gst.payment_transaction_id = pt.id
-       WHERE pt.reference_type = 'tournament'
-         AND pt.gateway_settlement_id IS NOT NULL
-         AND (gst.gateway_settlement_id <> pt.gateway_settlement_id
-              OR gst.active_payment_transaction_id IS NULL)
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const lineMismatch = await reconciliationRepository.findTournamentSettlementLineMismatches(options);
     itemsChecked += (lineMismatch as any[]).length;
     for (const r of lineMismatch as any[]) {
       push(
@@ -486,10 +361,7 @@ export class ReconciliationService {
    * ledger/batch discrepancy is a human decision.
    */
   private async runMarketplaceChecks(
-    pool: Pool,
-    dateFilter: string,
-    dateFilter2: string,
-    limit: string,
+    options: ReconciliationQueryOptions,
   ): Promise<{ issues: ReconciliationIssue[]; itemsChecked: number }> {
     const issues: ReconciliationIssue[] = [];
     let itemsChecked = 0;
@@ -503,17 +375,7 @@ export class ReconciliationService {
     ) => issues.push({ type, status, entityType, entityId, detail, recommendation, autoFixable: false });
 
     // 5c-1. Gateway-settled Marketplace order payment with no settlement history line.
-    const [settledNoHistory] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.order_id, pt.gateway_settlement_id
-       FROM payment_transactions pt
-       WHERE pt.reference_type = 'order'
-         AND pt.gateway_settlement_id IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM gateway_settlement_transactions gst
-           WHERE gst.payment_transaction_id = pt.id
-         )
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const settledNoHistory = await reconciliationRepository.findSettledMarketplacePaymentsMissingHistory(options);
     itemsChecked += (settledNoHistory as any[]).length;
     for (const r of settledNoHistory as any[]) {
       push(
@@ -530,24 +392,7 @@ export class ReconciliationService {
     // settled-refund posting (`marketplace_merchant_refund_settled`). A completed
     // batch moved the funds to 1120, so the refund must come out of the bank —
     // booking it against 1100 leaves a phantom negative clearing balance.
-    const [settledRefundMissingVariant] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.order_id, pt.amount
-       FROM payment_transactions pt
-       WHERE pt.reference_type = 'order'
-         AND pt.payment_status = 'refunded'
-         AND EXISTS (
-           SELECT 1 FROM gateway_settlement_transactions gst
-           JOIN gateway_settlements gs ON gs.id = gst.gateway_settlement_id
-           WHERE gst.payment_transaction_id = pt.id
-             AND gs.settlement_status = 'completed'
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM ledger_entries le
-           WHERE le.source_type = 'marketplace' AND le.source_id = pt.order_id
-             AND le.event_type = 'marketplace_merchant_refund_settled'
-         )
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const settledRefundMissingVariant = await reconciliationRepository.findSettledMarketplaceRefundsMissingVariant(options);
     itemsChecked += (settledRefundMissingVariant as any[]).length;
     for (const r of settledRefundMissingVariant as any[]) {
       push(
@@ -564,21 +409,7 @@ export class ReconciliationService {
     // bank/clearing movement. The settled variant CREDITS 1120 by the gross
     // (refund paid out of the bank) and never touches 1100 — so the expected
     // state is bank_credit == gross AND clearing net == 0.
-    const [refundBankClearing] = await pool.execute<any[]>(
-      `SELECT pt.id AS payment_id, pt.order_id, pt.amount,
-              COALESCE(SUM(CASE WHEN c.code = '1100' THEN gl.credit - gl.debit ELSE 0 END), 0) AS clearing_net,
-              COALESCE(SUM(CASE WHEN c.code = '1120' THEN gl.credit - gl.debit ELSE 0 END), 0) AS bank_credit
-       FROM payment_transactions pt
-       JOIN ledger_entries le
-         ON le.source_type = 'marketplace'
-        AND le.source_id = pt.order_id
-        AND le.event_type = 'marketplace_merchant_refund_settled'
-       JOIN general_ledger gl ON gl.ledger_entry_id = le.id
-       JOIN chart_of_accounts c ON c.id = gl.account_id
-       WHERE pt.reference_type = 'order'
-       GROUP BY pt.id, pt.order_id, pt.amount
-       ORDER BY pt.id DESC ${limit}`,
-    );
+    const refundBankClearing = await reconciliationRepository.findMarketplaceRefundBankClearing(options);
     itemsChecked += (refundBankClearing as any[]).length;
     for (const r of refundBankClearing as any[]) {
       const clearingNet = Math.round(Number(r.clearing_net) * 100) / 100;
@@ -599,15 +430,7 @@ export class ReconciliationService {
   }
 
   async getHistory(limit = 20): Promise<any[]> {
-    const pool = getPool();
-    const [rows] = await pool.query<any[]>(
-      `SELECT * FROM audit_logs
-       WHERE action = 'RECONCILIATION.RUN'
-       ORDER BY created_at DESC
-       LIMIT ?`,
-      [limit]
-    );
-    return rows;
+    return reconciliationRepository.getHistory(limit);
   }
 }
 

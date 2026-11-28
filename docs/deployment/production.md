@@ -171,7 +171,7 @@ In production, the backend redirects HTTP to HTTPS automatically when `x-forward
 | `GET /health/database` | DB connectivity | 200 / 503 |
 | `GET /health/redis` | Redis connectivity | 200 / 503 |
 | `GET /health/storage` | Storage backend | 200 / 503 |
-| `GET /metrics` | Prometheus metrics | 200 (requires `METRICS_TOKEN`) |
+| `GET /metrics` | Prometheus metrics | 200 (requires Bearer `METRICS_TOKEN`; query token rejected) |
 
 ### Docker healthchecks
 

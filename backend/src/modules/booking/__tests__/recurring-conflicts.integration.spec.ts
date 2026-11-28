@@ -124,8 +124,8 @@ async function countSeriesBookings(seriesId: number): Promise<number> {
   return Number((rows as any[])[0].cnt);
 }
 
-function previewOf(def: Record<string, any>) {
-  return bookingService.previewRecurringSeries(def);
+function previewOf(def: Record<string, any>, actor: number = SUPER) {
+  return bookingService.previewRecurringSeries(def, actor);
 }
 
 beforeAll(async () => {

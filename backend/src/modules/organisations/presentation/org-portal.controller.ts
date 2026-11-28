@@ -9,7 +9,7 @@ import { auditOrganisationMutation } from './organisation-audit.js';
 import { cancellationPolicyRepository } from '../infrastructure/repositories/cancellation-policy.repository.js';
 import { branchFinancialRepository } from '../infrastructure/repositories/branch-financial.repository.js';
 import { rbacRepository } from '../../rbac/infrastructure/repositories/rbac.repository.js';
-import { getPool } from '../../../database/mysql.js';
+import { orgPortalPresentationRepository } from '../infrastructure/repositories/org-portal-presentation.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { positionService } from '../../financial/application/position.service.js';
 import { unifiedSettlementService } from '../../settlement/application/unified-settlement.service.js';
@@ -591,11 +591,7 @@ export async function getOrgSettlementDetailHandler(request: FastifyRequest, rep
 
 export async function listAnnouncementsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    'SELECT * FROM org_announcements WHERE organisation_id = ? ORDER BY created_at DESC', [Number(orgId)],
-  );
+  const rows = await orgPortalPresentationRepository.listAnnouncements(Number(orgId));
   return reply.send(rows);
 }
 
@@ -603,33 +599,20 @@ export async function createAnnouncementHandler(request: FastifyRequest, reply: 
   const userId = getUserId(request);
   const { orgId } = request.params as any;
   const body = request.body as any;
-  const pool = getPool();
-  const [result] = await pool.execute<import('mysql2').ResultSetHeader>(
-    'INSERT INTO org_announcements (organisation_id, title, content, priority, status, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-    [Number(orgId), body.title, body.content, body.priority || 'normal', body.status || 'draft', userId],
-  );
+  const insertId = await orgPortalPresentationRepository.createAnnouncement(Number(orgId), body, userId);
   recordAudit({
     actorId: userId, action: 'ORG_ANNOUNCEMENT.CREATE', entityType: 'org_announcement',
-    entityId: (result as any).insertId, afterState: { title: body.title },
+    entityId: insertId, afterState: { title: body.title },
     ipAddress: request.ip, userAgent: getUserAgent(request),
   });
-  return reply.status(201).send({ id: (result as any).insertId });
+  return reply.status(201).send({ id: insertId });
 }
 
 export async function updateAnnouncementHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { announcementId } = request.params as any;
   const body = request.body as any;
-  const pool = getPool();
-  const fields: string[] = []; const params: any[] = [];
-  if (body.title !== undefined) { fields.push('title = ?'); params.push(body.title); }
-  if (body.content !== undefined) { fields.push('content = ?'); params.push(body.content); }
-  if (body.priority !== undefined) { fields.push('priority = ?'); params.push(body.priority); }
-  if (body.status !== undefined) { fields.push('status = ?'); params.push(body.status); }
-  if (fields.length) {
-    params.push(Number(announcementId));
-    await pool.execute(`UPDATE org_announcements SET ${fields.join(', ')}, updated_at = NOW() WHERE id = ?`, params);
-  }
+  await orgPortalPresentationRepository.updateAnnouncement(Number(announcementId), body);
   recordAudit({
     actorId: userId, action: 'ORG_ANNOUNCEMENT.UPDATE', entityType: 'org_announcement',
     entityId: Number(announcementId), afterState: body,
@@ -641,8 +624,7 @@ export async function updateAnnouncementHandler(request: FastifyRequest, reply: 
 export async function deleteAnnouncementHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { announcementId } = request.params as any;
-  const pool = getPool();
-  await pool.execute('DELETE FROM org_announcements WHERE id = ?', [Number(announcementId)]);
+  await orgPortalPresentationRepository.deleteAnnouncement(Number(announcementId));
   recordAudit({
     actorId: userId, action: 'ORG_ANNOUNCEMENT.DELETE', entityType: 'org_announcement',
     entityId: Number(announcementId), ipAddress: request.ip, userAgent: getUserAgent(request),
@@ -653,10 +635,7 @@ export async function deleteAnnouncementHandler(request: FastifyRequest, reply: 
 export async function publishAnnouncementHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { announcementId } = request.params as any;
-  const pool = getPool();
-  await pool.execute(
-    "UPDATE org_announcements SET status = 'published', published_at = NOW() WHERE id = ?", [Number(announcementId)],
-  );
+  await orgPortalPresentationRepository.publishAnnouncement(Number(announcementId));
   recordAudit({
     actorId: userId, action: 'ORG_ANNOUNCEMENT.PUBLISH', entityType: 'org_announcement',
     entityId: Number(announcementId), ipAddress: request.ip, userAgent: getUserAgent(request),
@@ -668,20 +647,14 @@ export async function publishAnnouncementHandler(request: FastifyRequest, reply:
 
 export async function listOrgDocumentsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    `SELECT * FROM uploads WHERE entity_type = 'organisation' AND entity_id = ? AND file_category = 'document' ORDER BY created_at DESC`,
-    [Number(orgId)],
-  );
+  const rows = await orgPortalPresentationRepository.listOrgDocuments(Number(orgId));
   return reply.send(rows);
 }
 
 export async function deleteOrgDocumentHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { documentId } = request.params as any;
-  const pool = getPool();
-  await pool.execute('DELETE FROM uploads WHERE id = ? AND entity_type = \'organisation\' AND file_category = \'document\'', [Number(documentId)]);
+  await orgPortalPresentationRepository.deleteOrgDocument(Number(documentId));
   recordAudit({
     actorId: userId, action: 'ORG_DOCUMENT.DELETE', entityType: 'upload',
     entityId: Number(documentId), ipAddress: request.ip, userAgent: getUserAgent(request),
@@ -691,12 +664,7 @@ export async function deleteOrgDocumentHandler(request: FastifyRequest, reply: F
 
 export async function listOrgGalleryHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    `SELECT * FROM uploads WHERE entity_type = 'organisation' AND entity_id = ? AND file_category = 'image' ORDER BY created_at DESC`,
-    [Number(orgId)],
-  );
+  const rows = await orgPortalPresentationRepository.listOrgGallery(Number(orgId));
   return reply.send(rows);
 }
 
@@ -711,8 +679,7 @@ export async function uploadOrgGalleryHandler(request: FastifyRequest, reply: Fa
 export async function deleteOrgGalleryHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = getUserId(request);
   const { imageId } = request.params as any;
-  const pool = getPool();
-  await pool.execute('DELETE FROM uploads WHERE id = ? AND entity_type = \'organisation\' AND file_category = \'image\'', [Number(imageId)]);
+  await orgPortalPresentationRepository.deleteOrgGallery(Number(imageId));
   recordAudit({
     actorId: userId, action: 'ORG_GALLERY.DELETE', entityType: 'upload',
     entityId: Number(imageId), ipAddress: request.ip, userAgent: getUserAgent(request),
@@ -727,31 +694,7 @@ export async function getOrgBookingReportHandler(request: FastifyRequest, reply:
   const query = request.query as any;
   const from = query.from || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
   const to = query.to || new Date().toISOString().split('T')[0];
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-
-  const [rows] = await pool.query<RowData>(
-    `SELECT b.*, r.name AS resource_name, br.name AS branch_name, u.full_name AS player_name
-     FROM bookings b
-     JOIN resources r ON r.id = b.resource_id
-     JOIN branches br ON br.id = r.branch_id
-     LEFT JOIN users u ON u.id = b.user_id
-     WHERE br.organisation_id = ? AND b.booking_date BETWEEN ? AND ?
-     ORDER BY b.booking_date DESC, b.start_time ASC`,
-    [Number(orgId), from, to],
-  );
-
-  const [[summary]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS total, COALESCE(SUM(b.total_amount), 0) AS total_revenue,
-            COALESCE(SUM(CASE WHEN b.booking_status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
-            COALESCE(SUM(CASE WHEN b.booking_status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled
-     FROM bookings b
-     JOIN resources r ON r.id = b.resource_id
-     JOIN branches br ON br.id = r.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date BETWEEN ? AND ?`,
-    [Number(orgId), from, to],
-  );
-
+  const { rows, summary } = await orgPortalPresentationRepository.getBookingReport(Number(orgId), from, to);
   return reply.send({ data: rows, summary });
 }
 
@@ -760,65 +703,13 @@ export async function getOrgRevenueReportHandler(request: FastifyRequest, reply:
   const query = request.query as any;
   const from = query.from || new Date(Date.now() - 90 * 86400000).toISOString().split('T')[0];
   const to = query.to || new Date().toISOString().split('T')[0];
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-
-  const [dailyRevenue] = await pool.query<RowData>(
-    `SELECT b.booking_date AS date, COALESCE(SUM(b.total_amount), 0) AS revenue
-     FROM bookings b
-     JOIN resources r ON r.id = b.resource_id
-     JOIN branches br ON br.id = r.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date BETWEEN ? AND ? AND b.booking_status = 'completed'
-     GROUP BY b.booking_date ORDER BY b.booking_date`,
-    [Number(orgId), from, to],
-  );
-
-  const [[totals]] = await pool.query<RowData>(
-    `SELECT COALESCE(SUM(b.total_amount), 0) AS total_revenue,
-            COUNT(*) AS total_transactions,
-            COALESCE(AVG(b.total_amount), 0) AS avg_transaction
-     FROM bookings b
-     JOIN resources r ON r.id = b.resource_id
-     JOIN branches br ON br.id = r.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date BETWEEN ? AND ? AND b.booking_status = 'completed'`,
-    [Number(orgId), from, to],
-  );
-
+  const { dailyRevenue, totals } = await orgPortalPresentationRepository.getRevenueReport(Number(orgId), from, to);
   return reply.send({ daily: dailyRevenue, summary: totals });
 }
 
 export async function getOrgMemberReportHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-
-  const [byStatus] = await pool.query<RowData>(
-    `SELECT bpa.status, COUNT(*) AS count
-     FROM branch_player_access bpa
-     JOIN branches br ON br.id = bpa.branch_id
-     WHERE br.organisation_id = ?
-     GROUP BY bpa.status`,
-    [Number(orgId)],
-  );
-
-  const [byBranch] = await pool.query<RowData>(
-    `SELECT br.id, br.name, COUNT(DISTINCT bpa.player_id) AS member_count
-     FROM branches br
-     LEFT JOIN branch_player_access bpa ON bpa.branch_id = br.id AND bpa.status = 'approved'
-     WHERE br.organisation_id = ? AND br.deleted_at IS NULL
-     GROUP BY br.id, br.name
-     ORDER BY member_count DESC`,
-    [Number(orgId)],
-  );
-
-  const [[total]] = await pool.query<RowData>(
-    `SELECT COUNT(DISTINCT bpa.player_id) AS total
-     FROM branch_player_access bpa
-     JOIN branches br ON br.id = bpa.branch_id
-     WHERE br.organisation_id = ? AND bpa.status = 'approved'`,
-    [Number(orgId)],
-  );
-
+  const { byStatus, byBranch, total } = await orgPortalPresentationRepository.getMemberReport(Number(orgId));
   return reply.send({ total_members: total.total, by_status: byStatus, by_branch: byBranch });
 }
 
@@ -826,16 +717,7 @@ export async function getOrgMemberReportHandler(request: FastifyRequest, reply: 
 
 export async function getClubProfileHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    `SELECT o.*, ot.name AS org_type_name, c.name AS country_name
-     FROM organisations o
-     LEFT JOIN organisation_types ot ON ot.id = o.organisation_type_id
-     LEFT JOIN countries c ON c.id = o.country_id
-     WHERE o.id = ?`,
-    [Number(orgId)],
-  );
+  const rows = await orgPortalPresentationRepository.getClubProfile(Number(orgId));
   if (!rows[0]) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Organisation not found' });
   return reply.send(rows[0]);
 }
@@ -844,17 +726,7 @@ export async function updateClubProfileHandler(request: FastifyRequest, reply: F
   const userId = getUserId(request);
   const { orgId } = request.params as any;
   const body = request.body as any;
-  const pool = getPool();
-  const fields: string[] = []; const params: any[] = [];
-  if (body.name !== undefined) { fields.push('name = ?'); params.push(body.name); }
-  if (body.description !== undefined) { fields.push('description = ?'); params.push(body.description); }
-  if (body.email !== undefined) { fields.push('email = ?'); params.push(body.email); }
-  if (body.phone !== undefined) { fields.push('phone = ?'); params.push(body.phone); }
-  if (body.website !== undefined) { fields.push('website = ?'); params.push(body.website); }
-  if (fields.length) {
-    params.push(Number(orgId));
-    await pool.execute(`UPDATE organisations SET ${fields.join(', ')} WHERE id = ?`, params);
-  }
+  await orgPortalPresentationRepository.updateClubProfile(Number(orgId), body);
   recordAudit({
     actorId: userId, action: 'ORG_PROFILE.UPDATE', entityType: 'organisation',
     entityId: Number(orgId), afterState: body,
@@ -867,51 +739,17 @@ export async function updateClubProfileHandler(request: FastifyRequest, reply: F
 
 export async function listOrgBranchesManageHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [branches] = await pool.query<RowData>(
-    `SELECT b.*,
-      (SELECT COUNT(*) FROM resources r WHERE r.branch_id = b.id AND r.deleted_at IS NULL) AS courts_count,
-      (SELECT GROUP_CONCAT(DISTINCT s.name SEPARATOR ', ') FROM resources r JOIN sports s ON s.id = r.sport_id WHERE r.branch_id = b.id AND r.deleted_at IS NULL) AS assigned_sports,
-      b.opening_time, b.closing_time
-     FROM branches b WHERE b.organisation_id = ? AND b.deleted_at IS NULL ORDER BY b.name`,
-    [Number(orgId)],
-  );
-  for (const branch of branches) {
-    const [managers] = await pool.query<RowData>(
-      `SELECT u.id, u.full_name, u.email FROM branch_staff bs JOIN users u ON u.id = bs.user_id WHERE bs.branch_id = ? AND bs.role = 'branch-mgr'`,
-      [branch.id],
-    );
-    branch.managers = managers;
-    const [amenities] = await pool.query<RowData>(
-      `SELECT a.name FROM branch_amenities ba JOIN amenities a ON a.id = ba.amenity_id WHERE ba.branch_id = ?`,
-      [branch.id],
-    );
-    branch.amenities = amenities.map((a: any) => a.name);
-  }
+  const branches = await orgPortalPresentationRepository.listBranchesManage(Number(orgId));
   return reply.send(branches);
 }
 
 export async function getOrgBranchDetailHandler(request: FastifyRequest, reply: FastifyReply) {
   const { branchId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [rows] = await pool.query<RowData>(
-    `SELECT b.*, (SELECT COUNT(*) FROM resources r WHERE r.branch_id = b.id AND r.deleted_at IS NULL) AS courts_count
-     FROM branches b WHERE b.id = ? AND b.deleted_at IS NULL`,
-    [Number(branchId)],
-  );
+  const rows = await orgPortalPresentationRepository.getBranchDetailBase(Number(branchId));
   if (!rows[0]) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Branch not found' });
   const branch = rows[0];
-  const [sports] = await pool.query<RowData>(
-    `SELECT DISTINCT s.id, s.name FROM resources r JOIN sports s ON s.id = r.sport_id WHERE r.branch_id = ? AND r.deleted_at IS NULL`,
-    [Number(branchId)],
-  );
+  const { sports, amenities } = await orgPortalPresentationRepository.getBranchDetailExtras(Number(branchId));
   branch.sports = sports;
-  const [amenities] = await pool.query<RowData>(
-    `SELECT a.name FROM branch_amenities ba JOIN amenities a ON a.id = ba.amenity_id WHERE ba.branch_id = ?`,
-    [branch.id],
-  );
   branch.amenities = amenities.map((a: any) => a.name);
   return reply.send(branch);
 }
@@ -920,25 +758,7 @@ export async function getOrgBranchDetailHandler(request: FastifyRequest, reply: 
 
 export async function getOrgWorkingHoursHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [branches] = await pool.query<RowData>(
-    `SELECT id, name, opening_time, closing_time, timezone FROM branches WHERE organisation_id = ? AND deleted_at IS NULL ORDER BY name`,
-    [Number(orgId)],
-  );
-  for (const branch of branches) {
-    const [holidays] = await pool.query<RowData>(
-      `SELECT * FROM branch_holidays WHERE branch_id = ? ORDER BY holiday_date`,
-      [branch.id],
-    );
-    branch.holidays = holidays;
-    const [resources] = await pool.query<RowData>(
-      `SELECT r.id, r.name, r.opening_time, r.closing_time, r.sport_id, s.name AS sport_name
-       FROM resources r LEFT JOIN sports s ON s.id = r.sport_id WHERE r.branch_id = ? AND r.deleted_at IS NULL ORDER BY r.name`,
-      [branch.id],
-    );
-    branch.resources = resources;
-  }
+  const branches = await orgPortalPresentationRepository.getWorkingHours(Number(orgId));
   return reply.send(branches);
 }
 
@@ -946,22 +766,7 @@ export async function updateBranchHoursHandler(request: FastifyRequest, reply: F
   const userId = getUserId(request);
   const { branchId } = request.params as any;
   const body = request.body as any;
-  const pool = getPool();
-  if (body.opening_time !== undefined || body.closing_time !== undefined) {
-    const fields: string[] = []; const params: any[] = [];
-    if (body.opening_time !== undefined) { fields.push('opening_time = ?'); params.push(body.opening_time); }
-    if (body.closing_time !== undefined) { fields.push('closing_time = ?'); params.push(body.closing_time); }
-    params.push(Number(branchId));
-    await pool.execute(`UPDATE branches SET ${fields.join(', ')} WHERE id = ?`, params);
-  }
-  if (body.resourceHours && Array.isArray(body.resourceHours)) {
-    for (const rh of body.resourceHours) {
-      await pool.execute(
-        'UPDATE resources SET opening_time = ?, closing_time = ? WHERE id = ?',
-        [rh.opening_time, rh.closing_time, Number(rh.resourceId)],
-      );
-    }
-  }
+  await orgPortalPresentationRepository.updateBranchHours(Number(branchId), body);
   recordAudit({
     actorId: userId, action: 'BRANCH_HOURS.UPDATE', entityType: 'branch',
     entityId: Number(branchId), afterState: body,
@@ -996,11 +801,7 @@ export async function getOrgPaymentSettingsHandler(request: FastifyRequest, repl
     });
   }
 
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [paymentMethods] = await pool.query<RowData>(
-    `SELECT pm.* FROM payment_methods pm WHERE pm.is_active = 1 ORDER BY pm.sort_order`,
-  );
+  const paymentMethods = await orgPortalPresentationRepository.listPaymentMethods();
   return reply.send({ branches, paymentMethods });
 }
 
@@ -1112,38 +913,14 @@ export async function updateOrgPaymentSettingsHandler(request: FastifyRequest, r
 
 export async function getOrgReviewsHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [reviews] = await pool.query<RowData>(
-    `SELECT r.*, u.full_name AS user_name, u.avatar_url AS user_avatar
-     FROM organisation_reviews r
-     JOIN users u ON u.id = r.user_id
-     WHERE r.organisation_id = ?
-     ORDER BY r.created_at DESC`,
-    [Number(orgId)],
-  );
-  const [[avg]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS review_count, COALESCE(ROUND(AVG(rating), 1), 0) AS average_rating
-     FROM organisation_reviews WHERE organisation_id = ?`,
-    [Number(orgId)],
-  );
+  const { reviews, avg } = await orgPortalPresentationRepository.getOrgReviews(Number(orgId));
   return reply.send({ reviews, summary: avg });
 }
 
 // ── Referees ──
 
-export async function listOrgRefereesHandler(request: FastifyRequest, reply: FastifyReply) {
-  const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [referees] = await pool.query<RowData>(
-    `SELECT r.id AS referee_id, u.id, u.full_name, u.email, u.phone, u.avatar_url,
-            r.status AS referee_status
-     FROM referees r
-     JOIN users u ON u.id = r.user_id
-     ORDER BY u.full_name`,
-    [],
-  );
+export async function listOrgRefereesHandler(_request: FastifyRequest, reply: FastifyReply) {
+  const referees = await orgPortalPresentationRepository.listOrgReferees();
   return reply.send(referees);
 }
 
@@ -1151,17 +928,7 @@ export async function listOrgRefereesHandler(request: FastifyRequest, reply: Fas
 
 export async function listOrgAcademiesHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [programs] = await pool.query<RowData>(
-    `SELECT ap.*, ap.category AS category_name,
-       (SELECT COUNT(*) FROM academy_enrollments ae WHERE ae.program_id = ap.id AND ae.status = 'confirmed') AS enrolled_count,
-       (SELECT COUNT(*) FROM academy_enrollments ae WHERE ae.program_id = ap.id AND ae.status = 'waiting') AS waiting_count
-     FROM academy_programs ap
-     WHERE ap.organisation_id = ?
-     ORDER BY ap.created_at DESC`,
-    [Number(orgId)],
-  );
+  const programs = await orgPortalPresentationRepository.listOrgAcademies(Number(orgId));
   return reply.send(programs);
 }
 
@@ -1169,17 +936,7 @@ export async function listOrgAcademiesHandler(request: FastifyRequest, reply: Fa
 
 export async function listOrgLeaguesHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [leagues] = await pool.query<RowData>(
-    `SELECT l.*, s.name AS season_name, s.start_date AS season_start, s.end_date AS season_end,
-       (SELECT COUNT(*) FROM league_teams lt WHERE lt.league_id = l.id) AS team_count
-     FROM leagues l
-     JOIN seasons s ON s.id = l.season_id
-     WHERE l.organisation_id = ?
-     ORDER BY s.start_date DESC, l.name`,
-    [Number(orgId)],
-  );
+  const leagues = await orgPortalPresentationRepository.listOrgLeagues(Number(orgId));
   return reply.send(leagues);
 }
 
@@ -1195,22 +952,9 @@ export async function getOrgPositionHandler(request: FastifyRequest, reply: Fast
 
 export async function getOrgVerificationHandler(request: FastifyRequest, reply: FastifyReply) {
   const { orgId } = request.params as any;
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-  const [[org]] = await pool.query<RowData>(
-    // Only columns that exist in the baseline schema — verification state is
-    // is_verified/is_active; there is no verification_status/verified_at column.
-    `SELECT id, name, is_verified, is_active, updated_at FROM organisations WHERE id = ?`,
-    [Number(orgId)],
-  );
+  const rows = await orgPortalPresentationRepository.getVerificationOrg(Number(orgId));
+  const org = rows[0];
   if (!org) return reply.status(404).send({ error: 'NOT_FOUND', message: 'Organisation not found' });
-  const [documents] = await pool.query<RowData>(
-    `SELECT * FROM uploads WHERE entity_type = 'organisation' AND entity_id = ? AND file_category = 'document' ORDER BY created_at DESC`,
-    [Number(orgId)],
-  );
-  const [history] = await pool.query<RowData>(
-    `SELECT * FROM organisation_verification_log WHERE organisation_id = ? ORDER BY created_at DESC`,
-    [Number(orgId)],
-  );
+  const { documents, history } = await orgPortalPresentationRepository.getVerificationDetails(Number(orgId));
   return reply.send({ org, documents, history });
 }

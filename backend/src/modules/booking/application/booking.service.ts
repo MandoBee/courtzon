@@ -1,4 +1,5 @@
 import { bookingRepository } from '../infrastructure/repositories/booking.repository.js';
+import { bookingDataRepository } from '../infrastructure/repositories/booking-data.repository.js';
 import { pricingEngine, PricingEngine } from '../domain/pricing-engine.js';
 import { commissionService } from '../../financial/application/commission.service.js';
 import { transactionService } from '../../financial/application/transaction.service.js';
@@ -7,8 +8,6 @@ import { walletRepository } from '../../wallet/infrastructure/repositories/walle
 import { resourceRepository } from '../../organisations/infrastructure/repositories/resource.repository.js';
 import { redisLock, createLockOwner } from '../infrastructure/redis/redis-lock.js';
 import { getRedisClient } from '../../../infrastructure/redis/redis.client.js';
-import { getPool } from '../../../database/mysql.js';
-import { withTransaction, runProvidedTransaction } from '../../../database/database.transaction.js';
 import { TimeEngine } from '../../time/index.js';
 import { NotFoundError, ForbiddenError, ConflictError, ValidationError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
@@ -32,8 +31,6 @@ import { expireBookingHandler } from '../commands/expire-booking.command.js';
 import { noShowBookingHandler, type NoShowBookingPayload } from '../commands/no-show-booking.command.js';
 import type { Command } from '../../../shared/command/command-base.js';
 import { CancellationReason } from '../../../platform/shared/booking-types.js';
-
-type RowData = mysql.RowDataPacket[];
 
 /**
  * A rejected command surfaces as { status:'error', code, message } from the
@@ -65,6 +62,13 @@ async function executeBookingCommand(commandType: string, handler: any, payload:
 }
 
 const log = createModuleLogger('booking');
+
+/**
+ * Phase 1F-8A — one generic denial for preview callers. A nonexistent branch
+ * and an existing-but-inaccessible branch must be externally indistinguishable;
+ * no branch/resource/timezone/pricing signal may be returned to either caller.
+ */
+const RECURRING_PREVIEW_ACCESS_DENIED = 'Not authorized to preview a recurring series in this branch';
 
 /**
  * R5-B — lazy accessor for `recurring-payment.service`. `recurring-payment`
@@ -268,12 +272,8 @@ export class BookingService {
       return this.createBookingV2(input, userId);
     }
 
-    const pool = getPool();
-
     // Derive organisation_id from branch
-    const [branchRows] = await pool.execute<RowData>(
-      'SELECT id, organisation_id, timezone, opening_time, closing_time FROM branches WHERE id = ?', [input.branchId],
-    );
+    const branchRows = await bookingDataRepository.findBranchDetails(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
     const branchData = branchRows[0] as any;
     const organisationId = branchData.organisation_id;
@@ -386,9 +386,14 @@ export class BookingService {
     }
 
     try {
-    const conn = await pool.getConnection();
+    const conn = await bookingDataRepository.getConnection();
+    // The transaction may legitimately end before the post-commit phase. These
+    // flags keep the shared catch/finally from rolling back or releasing a
+    // connection that has already been committed and returned to the pool.
+    let txFinalized = false;
+    let connReleased = false;
     try {
-      await conn.beginTransaction();
+      await bookingDataRepository.beginTransaction(conn);
 
       if (isGatewayOrWallet) {
         // Check slot availability for ALL individual slots
@@ -413,20 +418,19 @@ export class BookingService {
         }, conn);
 
         // Populate booking_slots for each individual slot
-        for (const slot of individualSlots) {
-          await conn.execute(
-            `INSERT INTO booking_slots (booking_id, resource_id, booking_date, slot_start, slot_end, is_available)
-             VALUES (?, ?, ?, ?, ?, FALSE)`,
-            [bookingId, input.resourceId, bookingDate, slot.start, slot.end]
-          );
-        }
+        await bookingDataRepository.insertBookingSlots(
+          conn, bookingId, input.resourceId, bookingDate,
+          individualSlots.map((s) => ({ start: s.start, end: s.end })),
+        );
 
-        await conn.commit();
-        conn.release();
+        await bookingDataRepository.commit(conn);
+        txFinalized = true;
+        bookingDataRepository.release(conn);
+        connReleased = true;
 
-        // Charge payment gateway (outside transaction — may take time).
+        // Charge payment gateway (outside transaction - may take time).
         const { paymentService } = await import('../../payment/application/payment.service.js');
-        const [userRows] = await pool.execute<RowData>('SELECT full_name, email, full_phone FROM users WHERE id = ?', [userId]);
+        const userRows = await bookingDataRepository.findGatewayCustomer(userId);
         const user = userRows[0] as any;
 
         let gwResult: Awaited<ReturnType<typeof paymentService.charge>>;
@@ -501,22 +505,17 @@ export class BookingService {
         startAtUtc, endAtUtc, businessDate,
       }, conn);
 
-      for (const slot of individualSlots) {
-        await conn.execute(
-          `INSERT INTO booking_slots (booking_id, resource_id, booking_date, slot_start, slot_end, is_available)
-           VALUES (?, ?, ?, ?, ?, FALSE)`,
-          [bookingId, input.resourceId, bookingDate, slot.start, slot.end]
-        );
-      }
+      await bookingDataRepository.insertBookingSlots(
+        conn, bookingId, input.resourceId, bookingDate,
+        individualSlots.map((s) => ({ start: s.start, end: s.end })),
+      );
 
       if (input.participants?.length) {
-        for (const p of input.participants) {
-          await conn.execute(
-            `INSERT INTO booking_participants (booking_id, full_name, email, phone)
-             VALUES (?, ?, ?, ?)`,
-            [bookingId, null, null, p.phone || null]
-          );
-        }
+        await bookingDataRepository.insertBookingParticipants(
+          conn,
+          bookingId,
+          input.participants.map((p) => p.phone || null),
+        );
       }
 
       // COD operational wallet-flow history on the same connection. This is NOT
@@ -525,21 +524,14 @@ export class BookingService {
       // accounting) is published ONLY when the cash is actually collected and
       // payment_status='paid' has been persisted — see updatePaymentStatus().
       if (paymentMethod === 'cash' || paymentMethod === 'cod') {
-        const [txnResult] = await conn.execute<mysql.ResultSetHeader>(
-          `INSERT INTO transactions (type, source_type, source_id, currency_id, total_amount, status)
-           VALUES ('booking_payment', 'booking', ?, 2, ?, 'completed')`,
-          [bookingId, bookingTotal]
-        );
-        await conn.execute(
-          `INSERT INTO transaction_entries (transaction_id, side, entity_type, entity_id, amount, currency_id, branch_id, organisation_id, description)
-           VALUES (?, 'debit', 'user_wallet', ?, ?, 2, ?, ?, ?),
-                   (?, 'credit', 'branch', ?, ?, 2, ?, ?, ?)`,
-          [txnResult.insertId, userId, bookingTotal, input.branchId, organisationId, `COD booking #${bookingId}`,
-           txnResult.insertId, input.branchId, bookingTotal, input.branchId, organisationId, `COD booking #${bookingId}`]
+        const txnResult = await bookingDataRepository.insertCodBookingPayment(conn, bookingId, bookingTotal);
+        await bookingDataRepository.insertCodBookingPaymentEntries(
+          conn, txnResult.insertId, userId, bookingTotal, input.branchId, organisationId, bookingId,
         );
       }
 
-      await conn.commit();
+      await bookingDataRepository.commit(conn);
+      txFinalized = true;
 
       const booking = await bookingRepository.findById(bookingId!);
 
@@ -590,10 +582,15 @@ export class BookingService {
 
       return { ...booking, timezone: branchTz };
     } catch (err) {
-      try { await conn.rollback(); } catch {}
+      if (!txFinalized) {
+        try { await bookingDataRepository.rollback(conn); } catch {}
+      }
       throw err;
     } finally {
-      try { conn.release(); } catch {}
+      if (!connReleased) {
+        connReleased = true;
+        try { bookingDataRepository.release(conn); } catch {}
+      }
     }
     } finally {
       // Release all distributed Redis locks regardless of outcome
@@ -606,12 +603,8 @@ export class BookingService {
   }
 
   async prepareGatewayBooking(input: PrepareBookingInput, userId: number) {
-    const pool = getPool();
-
     // Derive organisation_id from branch
-    const [branchRows] = await pool.execute<RowData>(
-      'SELECT id, organisation_id, timezone, opening_time, closing_time FROM branches WHERE id = ?', [input.branchId],
-    );
+    const branchRows = await bookingDataRepository.findBranchDetails(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
     const branchData = branchRows[0] as any;
     const organisationId = branchData.organisation_id;
@@ -693,7 +686,7 @@ export class BookingService {
 
       // Create payment gateway session
       const { paymentService } = await import('../../payment/application/payment.service.js');
-      const [userRows] = await pool.execute<RowData>('SELECT full_name, email, full_phone FROM users WHERE id = ?', [userId]);
+      const userRows = await bookingDataRepository.findGatewayCustomer(userId);
       const user = userRows[0] as any;
 
       const prepareId = generateUUID();
@@ -794,14 +787,13 @@ export class BookingService {
     const data = JSON.parse(raw);
     if (data.userId !== userId) throw new ForbiddenError('Not your preparation');
 
-    const pool = getPool();
     // R1 — re-validate the player booking window at confirm time. The prepare
     // session may have been created within the window and confirmed later (e.g.
     // a player prepared on day 6 and returns on day 12). Resolve the branch
     // timezone and apply the same authoritative guard before any booking row is
     // inserted. Administrative bypass is resolved server-side.
     if (data.branchId) {
-      const [branchRows] = await pool.execute<RowData>('SELECT timezone FROM branches WHERE id = ?', [data.branchId]);
+      const branchRows = await bookingDataRepository.findBranchTimezone(data.branchId);
       const branchTz = (branchRows[0] as any)?.timezone || 'Africa/Cairo';
       await this.assertPlayerBookingWindow(
         { bookingDate: data.bookingDate, branchId: data.branchId, resourceId: data.resourceId, bookingType: data.bookingType, startTime: data.startTime, endTime: data.endTime } as CreateBookingInput,
@@ -810,12 +802,12 @@ export class BookingService {
       );
     }
     let bookingId: number | undefined;
-    const conn = await pool.getConnection();
+    const conn = await bookingDataRepository.getConnection();
     try {
       // Group 6 — manual connection transactions run inside the ALS transaction
       // context: `booking:created` and its derived `match:available` realtime
       // event are delivered ONLY after commit (never on rollback).
-      await runProvidedTransaction(conn, async () => {
+      await bookingDataRepository.runProvidedTransaction(conn, async () => {
 
       // Final availability check within transaction
       const available = await bookingRepository.checkSlotAvailability(
@@ -844,13 +836,10 @@ export class BookingService {
       }, conn);
 
       // Populate booking_slots
-      for (const slot of data.individualSlots) {
-        await conn.execute(
-          `INSERT INTO booking_slots (booking_id, resource_id, booking_date, slot_start, slot_end, is_available)
-           VALUES (?, ?, ?, ?, ?, FALSE)`,
-          [bookingId, data.resourceId, data.bookingDate, slot.start, slot.end],
-        );
-      }
+      await bookingDataRepository.insertBookingSlots(
+        conn, bookingId, data.resourceId, data.bookingDate,
+        data.individualSlots.map((s: any) => ({ start: s.start, end: s.end })),
+      );
 
       // Persist matchmaking criteria for a public match — the prepare (card)
       // flow previously dropped them (they were only stored in the gateway
@@ -892,34 +881,19 @@ export class BookingService {
       const cachedPaymentId = data.paymentId;
       let paymentAlreadyPaid = false;
       if (cachedPaymentId) {
-        const [linkResult] = await pool.execute<RowData>(
-          `UPDATE payment_transactions SET booking_id = ?, reference_type = 'booking'
-           WHERE id = ? AND reference_type = 'booking_prepare' AND booking_id IS NULL`,
-          [bookingId!, cachedPaymentId],
-        );
+        const linkResult = await bookingDataRepository.linkPreparePaymentByCachedId(bookingId!, cachedPaymentId);
         if ((linkResult as any).affectedRows > 0) {
-          const [payRows] = await pool.execute<RowData>(
-            `SELECT id, payment_status FROM payment_transactions WHERE id = ? LIMIT 1`,
-            [cachedPaymentId],
-          );
+          const payRows = await bookingDataRepository.findPaymentStatusById(cachedPaymentId);
           if (payRows.length && (payRows[0] as any).payment_status === 'paid') {
             paymentAlreadyPaid = true;
           }
         }
       } else {
         // Fallback: find by reference_type + user + recent (no paymentId cached)
-        const [linkResult] = await pool.execute<RowData>(
-          `UPDATE payment_transactions SET booking_id = ?, reference_type = 'booking'
-           WHERE user_id = ? AND reference_type = 'booking_prepare' AND booking_id IS NULL
-           ORDER BY id DESC LIMIT 1`,
-          [bookingId!, userId],
-        );
+        const linkResult = await bookingDataRepository.linkPreparePaymentByUser(bookingId!, userId);
         if ((linkResult as any).affectedRows > 0) {
           // Check status of the row we just linked
-          const [payRows] = await pool.execute<RowData>(
-            `SELECT id, payment_status FROM payment_transactions WHERE booking_id = ? AND reference_type = 'booking' LIMIT 1`,
-            [bookingId!],
-          );
+          const payRows = await bookingDataRepository.findPaymentStatusByBookingId(bookingId!);
           if (payRows.length && (payRows[0] as any).payment_status === 'paid') {
             paymentAlreadyPaid = true;
           }
@@ -933,10 +907,7 @@ export class BookingService {
       if (paymentAlreadyPaid) {
         paidPaymentId = cachedPaymentId ?? null;
         if (!paidPaymentId) {
-          const [payRows] = await pool.execute<RowData>(
-            `SELECT id FROM payment_transactions WHERE booking_id = ? AND reference_type = 'booking' AND payment_status = 'paid' ORDER BY id DESC LIMIT 1`,
-            [bookingId!],
-          );
+          const payRows = await bookingDataRepository.findPaidPaymentIdByBooking(bookingId!);
           paidPaymentId = (payRows[0] as any)?.id ?? null;
         }
         try {
@@ -975,10 +946,11 @@ export class BookingService {
 
       return { ...booking, timezone: data.timezone || 'Africa/Cairo' };
     } catch (err) {
-      try { await conn.rollback(); } catch {}
+      // runProvidedTransaction already owns begin/commit/rollback. By the time
+      // the post-commit linking/replay runs, the transaction is finished.
       throw err;
     } finally {
-      try { conn.release(); } catch {}
+      try { bookingDataRepository.release(conn); } catch {}
       await redisLock.releaseAll(data.lockSlots, data.lockOwner);
       await redis.del(`booking:prepare:${prepareId}`);
     }
@@ -1032,31 +1004,35 @@ export class BookingService {
     }
 
     // Wrap the DB writes (status + cancellation record) in a transaction
-    const pool = getPool();
-    const conn = await pool.getConnection();
+    const conn = await bookingDataRepository.getConnection();
+    let txFinalized = false;
     try {
-      await conn.beginTransaction();
+      await bookingDataRepository.beginTransaction(conn);
 
       if (isCOD) {
         await executeBookingCommand('CancelBooking', cancelBookingHandler, { bookingId: id, reason, actorId: userId }, String(id));
-        await conn.commit();
+        await bookingDataRepository.commit(conn);
+        txFinalized = true;
 
         // Canonical COD settlement: paid → refund/penalty; unpaid → receivable
         // reversal only (refunded_amount stays 0, no cash movement).
         await this._settleCODCancellation(booking, refundAmount);
       } else {
         await executeBookingCommand('CancelBooking', cancelBookingHandler, { bookingId: id, reason, actorId: userId }, String(id));
-        await conn.commit();
+        await bookingDataRepository.commit(conn);
+        txFinalized = true;
 
         if (refundAmount > 0 && booking.payment_status === 'paid') {
           await this._processGatewayRefund(booking, refundAmount);
         }
       }
     } catch (err) {
-      await conn.rollback();
+      if (!txFinalized) {
+        try { await bookingDataRepository.rollback(conn); } catch {}
+      }
       throw err;
     } finally {
-      conn.release();
+      bookingDataRepository.release(conn);
     }
 
     return this.getBooking(id);
@@ -1235,12 +1211,7 @@ export class BookingService {
   private async _moneyMovedForBooking(booking: any): Promise<boolean> {
     const paid = await this._resolveBookingPaidAmount(booking);
     if (paid > 0) return true;
-    const [rows] = await getPool().execute<RowData>(
-      `SELECT 1 FROM wallet_transactions
-       WHERE reference_type = 'booking' AND reference_id = ? AND direction = 'debit' LIMIT 1`,
-      [booking.id],
-    );
-    return rows.length > 0;
+    return bookingDataRepository.hasWalletDebitForBooking(booking.id);
   }
 
   /**
@@ -1263,11 +1234,7 @@ export class BookingService {
   }
 
   private async _canUserCancel(booking: any): Promise<boolean> {
-    const pool = getPool();
-    const [orgRows] = await pool.execute<RowData>(
-      `SELECT cancellation_policy_level FROM organisations WHERE id = ?`,
-      [booking.organisation_id]
-    );
+    const orgRows = await bookingDataRepository.findCancellationPolicyLevel(booking.organisation_id);
     if (!orgRows.length) return true;
 
     const org = orgRows[0] as any;
@@ -1276,12 +1243,7 @@ export class BookingService {
     const policyId = org.cancellation_policy_level === 'branch'
       ? booking.branch_id : booking.organisation_id;
 
-    const [polRows] = await pool.execute<RowData>(
-      `SELECT MAX(cancellation_window_minutes) as max_window
-       FROM cancellation_policies
-       WHERE ${policyCol} = ? AND is_active = 1`,
-      [policyId]
-    );
+    const polRows = await bookingDataRepository.findMaxCancellationWindow(policyCol, policyId);
 
     const maxWindow = (polRows[0] as any)?.max_window;
     if (!maxWindow) return true;
@@ -1335,21 +1297,12 @@ export class BookingService {
 
   private async _resolveBookingTimezone(branchId: number | null | undefined): Promise<string> {
     if (branchId == null) return 'Africa/Cairo';
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT timezone FROM branches WHERE id = ?', [branchId]
-    );
+    const rows = await bookingDataRepository.findBranchTimezone(branchId);
     return (rows[0] as any)?.timezone || 'Africa/Cairo';
   }
 
   private async _calculateCancellationFee(booking: any): Promise<{ feeAmount: number; refundAmount: number }> {
-    const pool = getPool();
-    const [orgRows] = await pool.execute<RowData>(
-      `SELECT cancellation_policy_level, cancellation_before_hours,
-              cancellation_fee_percentage, cancellation_fee_fixed
-       FROM organisations WHERE id = ?`,
-      [booking.organisation_id]
-    );
+    const orgRows = await bookingDataRepository.findOrgCancellationConfig(booking.organisation_id);
 
     let feeAmount = 0;
     // P3-9: the refund/fee base is the ACTUAL amount paid for the booking
@@ -1375,13 +1328,7 @@ export class BookingService {
       const policyId = org.cancellation_policy_level === 'branch'
         ? booking.branch_id : booking.organisation_id;
 
-      const [polRows] = await pool.execute<RowData>(
-        `SELECT cancellation_window_minutes, refund_percent
-         FROM cancellation_policies
-         WHERE ${policyCol} = ? AND is_active = 1
-         ORDER BY cancellation_window_minutes DESC`,
-        [policyId]
-      );
+      const polRows = await bookingDataRepository.findCancellationPolicies(policyCol, policyId);
 
       const policies = polRows as any[];
       const matched = policies.find((p: any) => p.cancellation_window_minutes <= minutesUntil);
@@ -1505,10 +1452,7 @@ export class BookingService {
     const duration = resource.slot_duration || resource.default_slot_duration || 60;
     log.info({ resourceId, resourceName: resource.name, opening, closing, duration }, 'getResourceSlots: resource loaded');
 
-    const pool = getPool();
-    const [branchRows] = await pool.execute<RowData>(
-      `SELECT id, timezone, name FROM branches WHERE id = ?`, [resource.branch_id]
-    );
+    const branchRows = await bookingDataRepository.findBranchResourceDetails(resource.branch_id);
     const branch = branchRows[0] as any;
     const tz = branch?.timezone || 'Africa/Cairo';
     log.info({ branchId: resource.branch_id, branchName: branch?.name, tz }, 'getResourceSlots: branch loaded');
@@ -1585,10 +1529,7 @@ export class BookingService {
   async getResourceBookingWindow(resourceId: number, userId?: number): Promise<{ timezone: string; minDate: string; maxDate: string | null }> {
     const resource = await resourceRepository.findById(resourceId);
     if (!resource) throw new NotFoundError('Resource');
-    const pool = getPool();
-    const [branchRows] = await pool.execute<RowData>(
-      `SELECT timezone FROM branches WHERE id = ?`, [resource.branch_id]
-    );
+    const branchRows = await bookingDataRepository.findBranchTimezone(resource.branch_id);
     const tz = (branchRows[0] as any)?.timezone || 'Africa/Cairo';
     const window = BookingWindowPolicy.getWindow({ timezone: tz });
     const bypassed = userId ? await this.canBypassPlayerBookingWindow(userId) : false;
@@ -1671,16 +1612,38 @@ export class BookingService {
    * R2 — Side-effect-free preview: generated deterministic occurrence list for
    * a weekly recurrence definition. No bookings, no reservations, no locks,
    * no payment calls. The branch IANA timezone is resolved read-only.
+   *
+   * Phase 1F-8 — preview applies the SAME tenant isolation as creation: the
+   * authenticated actor is checked against the persisted branch/organisation
+   * relationship BEFORE any resource read, pricing, availability or alternative
+   * lookup. Client-supplied organisation/ownership claims are never trusted.
    */
-  async previewRecurringSeries(input: RecurringSeriesInput) {
-    const pool = getPool();
-    const [branchRows] = await pool.execute<RowData>(
-      'SELECT id, organisation_id, timezone FROM branches WHERE id = ?', [input.branchId],
-    );
-    if (branchRows.length === 0) throw new NotFoundError('Branch');
+  async previewRecurringSeries(input: RecurringSeriesInput, userId?: number) {
+    // 0. Trusted actor identity — fail closed before any data access. The
+    //    controller resolves userId from authMiddleware, never from the body.
+    if (!userId || !Number.isFinite(Number(userId)) || Number(userId) <= 0) {
+      throw new ForbiddenError('An authenticated actor is required to preview a recurring series');
+    }
+    const actorId = Number(userId);
+
+    // 1. Resolve the requested branch from persisted data only. A missing row
+    //    is deliberately reported with the SAME generic denial as a cross-tenant
+    //    branch below, so callers cannot infer branch existence from the response.
+    const branchRows = await bookingDataRepository.findBranchOrganisationTimezone(input.branchId);
+    if (branchRows.length === 0) throw new ForbiddenError(RECURRING_PREVIEW_ACCESS_DENIED);
+    const branchId = Number((branchRows[0] as any).id ?? input.branchId);
     const organisationId = Number((branchRows[0] as any).organisation_id);
     const branchTz = (branchRows[0] as any).timezone || 'Africa/Cairo';
 
+    // 2. Tenant isolation — identical to createRecurringSeries. A cross-tenant
+    //    actor receives a generic 403 before any branch-specific preview data
+    //    (resource, pricing, availability, alternatives, timezone) is produced.
+    const { isPlatformAdmin } = await import('../../../shared/middleware/org-access.js');
+    if (!(await isPlatformAdmin(actorId)) && !(await canAccessBranch(actorId, branchId))) {
+      throw new ForbiddenError(RECURRING_PREVIEW_ACCESS_DENIED);
+    }
+
+    // 3. The resource must actually belong to the authorised branch.
     const resource = await resourceRepository.findById(input.resourceId);
     if (!resource) throw new NotFoundError('Resource');
     if (Number(resource.branch_id) !== Number(input.branchId)) {
@@ -1895,19 +1858,37 @@ export class BookingService {
    * surfaced so the admin can re-resolve — nothing is silently created.
    */
   async createRecurringSeries(input: RecurringSeriesInput & { playerUserId: number; idempotencyKey?: string; resolutions?: RecurrenceResolution[] }, userId: number) {
+    // 0. Trusted actor identity — userId is resolved by authMiddleware from the
+    //    session, never from the request body. A missing/invalid actor must fail
+    //    closed before any data access or write.
+    if (!userId || !Number.isFinite(Number(userId)) || Number(userId) <= 0) {
+      throw new ForbiddenError('An authenticated actor is required to create a recurring series');
+    }
+    const actorId = Number(userId);
+
     // 1. Authorization — existing responsible-user authorities only.
-    if (!(await this.canBypassPlayerBookingWindow(userId))) {
+    //    NOTE: this permission gate is NOT a tenant/branch access check.
+    if (!(await this.canBypassPlayerBookingWindow(actorId))) {
       throw new ForbiddenError('Only authorised responsible users can create recurring reservations');
     }
 
     // 2. Branch → organisation + timezone (identical resolution to createBooking).
-    const pool = getPool();
-    const [branchRows] = await pool.execute<RowData>(
-      'SELECT id, organisation_id, timezone FROM branches WHERE id = ?', [input.branchId],
-    );
+    const branchRows = await bookingDataRepository.findBranchOrganisationTimezone(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
+    const branchId = Number(input.branchId);
     const organisationId = Number((branchRows[0] as any).organisation_id);
     const branchTz = (branchRows[0] as any).timezone || 'Africa/Cairo';
+
+    // 2b. TENANT ISOLATION — must happen BEFORE any resource read, transaction
+    //     or write. canAccessBranch is the canonical org/branch check (owner,
+    //     active/unexpired org or branch role scopes, non-deleted roles); it
+    //     also admits platform admins through canAccessOrganisation. The
+    //     explicit isPlatformAdmin clause preserves the same global operator
+    //     path already used by detail/list/cancel — no new bypass is created.
+    const { isPlatformAdmin } = await import('../../../shared/middleware/org-access.js');
+    if (!(await isPlatformAdmin(actorId)) && !(await canAccessBranch(actorId, branchId))) {
+      throw new ForbiddenError('Not authorized to create a recurring series in this branch');
+    }
 
     // 3. Tenant/branch isolation — the resource must actually belong to the branch.
     const resource = await resourceRepository.findById(input.resourceId);
@@ -1943,9 +1924,7 @@ export class BookingService {
     }
 
     // 6. Player (beneficiary) must exist. Operator = userId; beneficiary = player.
-    const [pRows] = await pool.execute<RowData>(
-      'SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', [input.playerUserId],
-    );
+    const pRows = await bookingDataRepository.findActivePlayerById(input.playerUserId);
     if (pRows.length === 0) throw new NotFoundError('Player');
 
     // 6b. Whole-series idempotency (BEFORE any availability re-check so a
@@ -1954,7 +1933,7 @@ export class BookingService {
     if (input.idempotencyKey) {
       const existing = await bookingSeriesRepository.findByIdempotencyKey(input.idempotencyKey);
       if (existing) {
-        return this.describeRecurringSeries(existing.id);
+        return this.describeRecurringSeries(existing.id, userId);
       }
     }
 
@@ -2001,10 +1980,10 @@ export class BookingService {
 
     // 10. Transactional creation — ONE commit for the series + ALL planned occurrences.
     const publicId = generateUUID();
-    const conn = await pool.getConnection();
+    const conn = await bookingDataRepository.getConnection();
     const resourceById = await this.resourceMapForPlanned(planned, resource, input.branchId);
     try {
-      const seriesId = await runProvidedTransaction(conn, async () => {
+      const seriesId = await bookingDataRepository.runProvidedTransaction(conn, async () => {
         const newSeriesId = await bookingSeriesRepository.create({
           publicId,
           organisationId,
@@ -2032,9 +2011,8 @@ export class BookingService {
 
           // Occurrence-level idempotency pre-check (hard guarantee: the unique
           // key uk_booking_series_occurrence below).
-          const [dupRows] = await conn.execute<RowData>(
-            'SELECT id FROM bookings WHERE series_id = ? AND booking_date = ? AND start_time = ? LIMIT 1',
-            [newSeriesId, occ.date, occ.startTime],
+          const dupRows = await bookingDataRepository.findSeriesOccurrenceId(
+            conn, newSeriesId, occ.date, occ.startTime,
           );
           if (dupRows.length) continue;
 
@@ -2091,13 +2069,10 @@ export class BookingService {
           // Canonical booking_slots footprint (is_available FALSE).
           const slotDuration = (court as any)?.slot_duration || (court as any)?.default_slot_duration || 60;
           const segs = splitTimeRange(occ.startTime, occ.endTime, slotDuration);
-          for (const seg of segs) {
-            await conn.execute(
-              `INSERT INTO booking_slots (booking_id, resource_id, booking_date, slot_start, slot_end, is_available)
-               VALUES (?, ?, ?, ?, ?, FALSE)`,
-              [bookingId, occ.courtId, occ.date, seg.start, seg.end],
-            );
-          }
+          await bookingDataRepository.insertBookingSlots(
+            conn, bookingId, occ.courtId, occ.date,
+            segs.map((seg) => ({ start: seg.start, end: seg.end })),
+          );
 
           // Canonical event (player is the beneficiary → notify the player).
           await eventBusV2.emit('booking:created', {
@@ -2120,9 +2095,9 @@ export class BookingService {
       });
 
       log.info({ seriesId, occurrences: planned.length, operator: userId, player: input.playerUserId }, 'recurring.series_created');
-      return this.describeRecurringSeries(seriesId);
+      return this.describeRecurringSeries(seriesId, userId);
     } finally {
-      conn.release();
+      bookingDataRepository.release(conn);
     }
   }
 
@@ -2265,26 +2240,55 @@ export class BookingService {
    * authorities only; no new permission). Returns active player accounts
    * matching name/email/phone.
    */
-  async searchRecurringPlayers(search: string, limit = 20): Promise<any> {
+  async searchRecurringPlayers(search: string, limit = 20, actorId?: number): Promise<any> {
+    if (!actorId) throw new ForbiddenError('Not authenticated');
+    const { isPlatformAdmin, findAccessibleOrgIds } = await import('../../../shared/middleware/org-access.js');
+
+    // CZ-048 — a permission-holder must not enumerate personal data belonging
+    // to players outside its own organisation/branch scope. The platform-admin
+    // policy stays global; every other actor is limited to players with a
+    // canonical booking relationship to one of its accessible organisations.
+    let allowedUserIds: Set<number> | null = null;
+    if (!(await isPlatformAdmin(actorId))) {
+      const orgIds = await findAccessibleOrgIds(actorId);
+      if (!orgIds.length) throw new ForbiddenError('Not authorized to search players');
+      const userIds = await bookingRepository.findPlayerUserIdsByOrgIds(orgIds);
+      allowedUserIds = new Set(userIds.map((id: any) => Number(id)));
+    }
+
     const { listUsers } = rbacRepository;
     const result = await listUsers(1, Math.min(Math.max(limit, 1), 50), {
       search: search || undefined,
       status: 'active',
     });
     return {
-      data: (result.data || []).map((u: any) => ({
-        userId: Number(u.id),
-        fullName: u.full_name || '',
-        email: u.email || '',
-        phone: u.full_phone || u.phone_number || '',
-      })),
+      data: (result.data || [])
+        .filter((u: any) => !allowedUserIds || allowedUserIds.has(Number(u.id)))
+        .map((u: any) => ({
+          userId: Number(u.id),
+          fullName: u.full_name || '',
+          email: u.email || '',
+          phone: u.full_phone || u.phone_number || '',
+        })),
     };
   }
 
   /** R2 — Read a series + every generated occurrence booking. */
-  async describeRecurringSeries(seriesId: number) {
+  async describeRecurringSeries(seriesId: number, actorId?: number) {
     const series = await bookingSeriesRepository.findById(seriesId);
     if (!series) throw new NotFoundError('Recurring series');
+
+    // CZ-048 — authorise on the PERSISTED organisation/branch BEFORE any
+    // occurrence, player id or financial total is read. `canAccessBranch` is the
+    // canonical helper (org owner, platform admin, org-scoped and branch-scoped
+    // operators); platform admins keep their existing global access.
+    if (actorId) {
+      const { isPlatformAdmin, canAccessBranch } = await import('../../../shared/middleware/org-access.js');
+      if (!(await isPlatformAdmin(actorId)) && !(await canAccessBranch(actorId, Number(series.branchId)))) {
+        throw new ForbiddenError('Not authorized to view this recurring series');
+      }
+    }
+
     const bookings = await bookingRepository.findBySeries(series.id);
     // R5-A — authoritative series SUBTOTAL: the exact sum of the PERSISTED
     // per-occurrence canonical totals (never a client-supplied value). The
@@ -2362,10 +2366,7 @@ export class BookingService {
     // Resolve the org when only a branch is provided.
     let orgId = input.organisationId;
     if (!orgId && input.branchId) {
-      const pool = getPool();
-      const [bRows] = await pool.execute<RowData>(
-        'SELECT organisation_id FROM branches WHERE id = ?', [input.branchId],
-      );
+      const bRows = await bookingDataRepository.findBranchOrganisationId(input.branchId);
       if (bRows.length) orgId = Number((bRows[0] as any).organisation_id);
     }
     if (orgId) {
@@ -2416,6 +2417,14 @@ export class BookingService {
 
     const series = await bookingSeriesRepository.findById(seriesId);
     if (!series) throw new NotFoundError('Recurring series');
+
+    // CZ-048 — the responsible-user permission alone is not a tenant boundary.
+    // Require the actor's actual organisation/branch scope on the PERSISTED
+    // series before reading occurrences or executing any cancellation.
+    const { isPlatformAdmin, canAccessBranch } = await import('../../../shared/middleware/org-access.js');
+    if (!(await isPlatformAdmin(actorId)) && !(await canAccessBranch(actorId, Number(series.branchId)))) {
+      throw new ForbiddenError('Not authorized to cancel this recurring series');
+    }
 
     const occurrences = await bookingRepository.findBySeries(seriesId);
     const nowMs = new Date(TimeEngine.now()).getTime();
@@ -2712,23 +2721,13 @@ export class BookingService {
 
   private async _createCODDoubleEntry(booking: any, walletId: number, amount: number, walletSide: string, counterSide: string, type: string, description: string): Promise<void> {
     try {
-      const pool = getPool();
       const currencyId = 2;
-      const [txnResult] = await pool.execute<mysql.ResultSetHeader>(
-        `INSERT INTO transactions (type, source_type, source_id, currency_id, total_amount, status)
-         VALUES (?, 'booking', ?, ?, ?, 'completed')`,
-        [type, booking.id, currencyId, amount]
-      );
+      const txnResult = await bookingDataRepository.insertCODTransaction(booking.id, currencyId, amount, type);
       const txnId = txnResult.insertId;
 
-      await pool.execute(
-        `INSERT INTO transaction_entries (transaction_id, side, entity_type, entity_id, amount, currency_id, branch_id, organisation_id, description)
-         VALUES (?, ?, 'user_wallet', ?, ?, ?, ?, ?, ?),
-                (?, ?, 'platform_account', 1, ?, ?, ?, ?, ?)`,
-        [
-          txnId, walletSide, walletId, amount, currencyId, booking.branch_id, booking.organisation_id, description,
-          txnId, counterSide, amount, currencyId, booking.branch_id, booking.organisation_id, description,
-        ]
+      await bookingDataRepository.insertCODDoubleEntryLines(
+        txnId, walletSide, counterSide, walletId, amount, currencyId,
+        booking.branch_id, booking.organisation_id, description,
       );
     } catch {
       // non-fatal
@@ -2737,14 +2736,10 @@ export class BookingService {
 
   private async _emitBookingRefunded(booking: any, refundAmount: number, conn?: mysql.PoolConnection, options?: { incrementRefundedAmount?: boolean }): Promise<void> {
     if (refundAmount <= 0) return;
-    const db = conn ?? getPool();
 
     // Over-refund guard: cumulative refunds must not exceed the original gross payable.
     const grossPayable = Number(booking.total_amount || 0) + Number(booking.tax_amount || 0);
-    const [refundRows] = await db.execute<RowData>(
-      `SELECT COALESCE(refunded_amount, 0) AS refunded_amount FROM bookings WHERE id = ?${conn ? ' FOR UPDATE' : ''}`,
-      [booking.id],
-    );
+    const refundRows = await bookingDataRepository.findBookingRefundAmount(conn, booking.id);
     const alreadyRefunded = Number((refundRows as any[])[0]?.refunded_amount ?? 0);
     const remaining = grossPayable - alreadyRefunded;
     if (refundAmount > remaining + 0.001) {
@@ -2758,10 +2753,7 @@ export class BookingService {
     // refund: the accounting event is still emitted, but `refunded_amount`
     // must stay 0 because no money was ever collected from the customer.
     if (options?.incrementRefundedAmount !== false) {
-      await db.execute(
-        `UPDATE bookings SET refunded_amount = refunded_amount + ? WHERE id = ?`,
-        [refundAmount, booking.id],
-      );
+      await bookingDataRepository.incrementBookingRefundedAmount(conn, refundAmount, booking.id);
     }
 
     // Emit canonical booking refund accounting event. The accounting listener
@@ -2791,10 +2783,7 @@ export class BookingService {
    */
   private async _computeRefundCap(booking: any): Promise<number> {
     const grossPayable = Number(booking.total_amount || 0) + Number(booking.tax_amount || 0);
-    const [refundRows] = await getPool().execute<RowData>(
-      `SELECT COALESCE(refunded_amount, 0) AS refunded_amount FROM bookings WHERE id = ?`,
-      [booking.id],
-    );
+    const refundRows = await bookingDataRepository.findBookingRefundAmount(undefined, booking.id);
     const alreadyRefunded = Number((refundRows as any[])[0]?.refunded_amount ?? 0);
     return Math.max(0, grossPayable - alreadyRefunded);
   }
@@ -2807,12 +2796,7 @@ export class BookingService {
    * total_amount so the refund ceiling is never inflated beyond what was paid.
    */
   private async _resolveBookingPaidAmount(booking: any): Promise<number> {
-    const [rows] = await getPool().execute<RowData>(
-      `SELECT COALESCE(SUM(amount), 0) AS paid
-       FROM payment_transactions
-       WHERE booking_id = ? AND payment_status IN ('paid', 'refunded')`,
-      [booking.id],
-    );
+    const rows = await bookingDataRepository.sumCapturedPaymentsForBooking(booking.id);
     return Number((rows[0] as any)?.paid ?? 0);
   }
 
@@ -2849,13 +2833,9 @@ export class BookingService {
     // on the booking row and re-compute the cap against the UPDATED
     // refunded_amount after the first commits → money can never move twice and
     // partial refunds always respect the remaining refundable amount.
-    await withTransaction(async (conn) => {
+    await bookingDataRepository.withTransaction(async (conn) => {
       // Re-read the booking under the lock so the cap is authoritative.
-      const [brows] = await conn.execute<RowData>(
-        `SELECT id, refunded_amount, total_amount, tax_amount, payment_method, payment_status, user_id, organisation_id, branch_id
-         FROM bookings WHERE id = ? FOR UPDATE`,
-        [booking.id],
-      );
+      const brows = await bookingDataRepository.findBookingForRefundUpdate(conn, booking.id);
       if (!brows.length) {
         log.error({ bookingId: booking.id }, 'Booking not found for refund — skipping');
         return;
@@ -2878,10 +2858,7 @@ export class BookingService {
       }
 
       const { paymentService } = await import('../../payment/application/payment.service.js');
-      const [ptRows] = await conn.execute<RowData>(
-        `SELECT id FROM payment_transactions WHERE booking_id = ? ORDER BY id DESC LIMIT 1`,
-        [booking.id],
-      );
+      const ptRows = await bookingDataRepository.findLatestPaymentTransactionId(conn, booking.id);
       const paymentTransactionId = ptRows.length ? Number((ptRows[0] as any).id) : null;
       const paymentMethod = locked.payment_method;
 
@@ -2957,7 +2934,7 @@ export class BookingService {
     //  - EventBusV2 defers in-memory handlers/subscriber enqueueing until after
     //    commit, and the outbox poller recovers a committed event if immediate
     //    dispatch fails.
-    const claimed = await withTransaction(async (conn) => {
+    const claimed = await bookingDataRepository.withTransaction(async (conn) => {
       const won = await bookingRepository.claimPaidStatus(id, conn);
       if (!won) {
         // A concurrent request already completed the transition. Re-read on the
@@ -3176,16 +3153,12 @@ export class BookingService {
   }
 
   private async createBookingV2(input: CreateBookingInput, userId: number) {
-    const pool = getPool();
-
     // PHASE 1 (temporary) — wallet is not an active booking payment method.
     if ((input.paymentMethod as string) === 'wallet') {
       throw new ConflictError('Wallet is temporarily unavailable as a payment method. Please use Card or Cash.');
     }
 
-    const [branchRows] = await pool.execute<RowData>(
-      'SELECT id, organisation_id, timezone, opening_time, closing_time FROM branches WHERE id = ?', [input.branchId],
-    );
+    const branchRows = await bookingDataRepository.findBranchDetails(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
     const branchData = branchRows[0] as any;
     const organisationId = branchData.organisation_id;
@@ -3424,20 +3397,14 @@ export class BookingService {
   }
 
   private async getResourceSport(resourceId: number): Promise<number> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      'SELECT sport_id FROM resources WHERE id = ?', [resourceId]
-    );
-    if (!rows.length || !rows[0].sport_id) throw new NotFoundError('Resource sport');
-    return rows[0].sport_id;
+    const rows = await bookingDataRepository.findResourceSportId(resourceId);
+    if (!rows.length || !(rows[0] as any).sport_id) throw new NotFoundError('Resource sport');
+    return (rows[0] as any).sport_id;
   }
 
   private async getUserName(userId: number): Promise<string> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      'SELECT full_name FROM users WHERE id = ?', [userId]
-    );
-    return rows.length ? rows[0].full_name : 'Player';
+    const rows = await bookingDataRepository.findUserName(userId);
+    return rows.length ? (rows[0] as any).full_name : 'Player';
   }
 }
 

@@ -87,10 +87,11 @@ import { mobileRoutes } from "./modules/mobile/index.js";
 import { createPool, getPool } from "./database/mysql.js";
 import type mysql from "mysql2/promise";
 import { AppError } from "./shared/errors/app-error.js";
-import { getAppVersion, getBuildTime, getExpectedMigration, getGitCommitInfo } from "./shared/utils/build-info.js";
 import { formatZodErrorDetails, isZodError } from "./shared/validation/zod-error.util.js";
-import { getHealth, healthDatabase, healthRedis, healthStorage, isDiagnosticHealthStatus } from "./infrastructure/health/health.service.js";
+import { registerHealthRoutes } from "./infrastructure/health/routes.js";
 import { registerMetrics } from "./infrastructure/metrics/metrics.js";
+import { registerDocsAccessHook } from "./shared/security/docs-access.js";
+import { requestCompletedHook, requestLogSerializers } from "./shared/security/request-log-redaction.js";
 import { createMaintenanceMiddleware } from "./shared/middleware/maintenance.middleware.js";
 import { authMiddleware, initAuthMiddleware, evaluateFinancialReportsAccess, type FinancialReportsRoleRow } from "./shared/middleware/auth.middleware.js";
 import { initRouteGuard } from "./shared/middleware/route-guard.js";
@@ -124,6 +125,7 @@ export const app = Fastify({
     ...(isDev && {
       transport: { target: 'pino-pretty', options: { colorize: true, translateTime: 'HH:MM:ss Z' } },
     }),
+    serializers: requestLogSerializers,
   },
   requestIdHeader: 'x-request-id',
   genReqId: () => randomUUID(),
@@ -171,19 +173,9 @@ app.addHook('onRequest', async (_request, reply) => {
   reply.header('Permissions-Policy', 'payment=(self "https://accept.paymob.com" "https://accept.paymobsandbox.com" "https://accept.paymobsolutions.com" "https://*.checkout.paymob.com" "https://pay.google.com" "https://checkout.google.com")');
 });
 
-// Structured production logging — enrich every request log with IDs
-app.addHook('onResponse', async (request, reply) => {
-  if (process.env.NODE_ENV === 'production') {
-    request.log.info({
-      requestId: request.id,
-      userId: (request as any).userId,
-      method: request.method,
-      url: request.url,
-      statusCode: reply.statusCode,
-      responseTime: reply.elapsedTime,
-    }, 'request completed');
-  }
-});
+// Structured production logging — enrich every request log with IDs.
+// The URL is redacted by the shared hook (and by the Fastify req serializer).
+app.addHook('onResponse', requestCompletedHook);
 
 const isDockerLocal = process.env.RELAX_RATE_LIMIT === 'true';
 
@@ -319,8 +311,12 @@ initAuthMiddleware({
     const [scopedRows] = await pool.execute<RowData>(
       `SELECT 1 FROM user_role_scopes urs
        JOIN user_roles ur ON ur.id = urs.user_role_id
+       JOIN roles r ON r.id = ur.role_id
        JOIN organisations o ON o.id = urs.scope_id AND o.is_active = TRUE AND o.deleted_at IS NULL
-       WHERE ur.user_id = ? AND urs.scope_type = 'organisation' AND ur.is_active = TRUE
+       WHERE ur.user_id = ? AND urs.scope_type = 'organisation'
+         AND ur.is_active = TRUE
+         AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
+         AND r.is_active = TRUE AND r.deleted_at IS NULL
        LIMIT 1`,
       [userId],
     );
@@ -447,6 +443,12 @@ await app.register(fastifyStatic, {
 // the route plugins so @fastify/swagger's dynamic mode captures every route.
 const enableApiDocs = isDev || process.env.ENABLE_API_DOCS === 'true';
 if (enableApiDocs) {
+  // SEC-002: register the docs access hook BEFORE Swagger/Swagger UI so their
+  // encapsulated plugin scopes inherit the guard. Production-only; development
+  // behavior stays unchanged.
+  if (!isDev) {
+    registerDocsAccessHook(app);
+  }
   await app.register(swagger, {
     openapi: {
       info: {
@@ -475,6 +477,7 @@ if (enableApiDocs) {
   app.get('/openapi.json', async (_request, reply) => {
     return reply.send(app.swagger());
   });
+
   // Relax the strict global CSP only for the Swagger UI assets (it needs inline
   // script/style). Runs after helmet's onRequest hook so it overrides the header.
   app.addHook('onRequest', async (request, reply) => {
@@ -487,79 +490,7 @@ if (enableApiDocs) {
   });
 }
 
-app.get("/health", async (_request, reply) => {
-  const result = await getHealth();
-  const statusCode = result.status === 'down' ? 503 : result.status === 'degraded' ? 200 : 200;
-  return reply.status(statusCode).send(result);
-});
-
-app.get("/health/live", async (_request, reply) => {
-  return reply.send({ status: 'ok', uptime: process.uptime() });
-});
-
-app.get("/health/ready", async (_request, reply) => {
-  const result = await getHealth();
-  const diagnostic = isDiagnosticHealthStatus(result);
-  const ok = result.status !== 'down' && !diagnostic;
-  return reply.status(ok ? 200 : 503).send({
-    status: ok ? 'ok' : result.status,
-    ...(diagnostic ? { mode: result.mode, ready: false } : {}),
-    checks: result.checks,
-  });
-});
-
-app.get("/health/database", async (_request, reply) => {
-  const result = await healthDatabase();
-  return reply.status(result.status === 'down' ? 503 : 200).send(result);
-});
-
-app.get("/health/redis", async (_request, reply) => {
-  const result = await healthRedis();
-  return reply.status(result.status === 'down' ? 503 : 200).send(result);
-});
-
-app.get("/health/storage", async (_request, reply) => {
-  const result = await healthStorage();
-  return reply.status(result.status === 'down' ? 503 : 200).send(result);
-});
-
-app.get("/health/socket", async (_request, reply) => {
-  try {
-    const { getIO } = await import("./realtime/index.js");
-    const io = getIO();
-    const sockets = await io.fetchSockets();
-    const rooms = new Set<string>();
-    for (const s of sockets) { for (const r of s.rooms) rooms.add(r); }
-    return reply.send({
-      status: 'ok',
-      connected: sockets.length,
-      rooms: rooms.size,
-    });
-  } catch { return reply.send({ status: 'down', message: 'Socket.IO not initialized' }); }
-});
-
-app.get("/health/version", async (_request, reply) => {
-  const git = getGitCommitInfo();
-  return reply.send({
-    buildTime: getBuildTime(),
-    // Report the actual deployed commit, with explicit provenance. `gitCommit`
-    // is only marked consistent when no available source contradicts it, so a
-    // stale value can never be presented silently as the running revision.
-    gitCommit: git.commit,
-    gitCommitSource: git.source,
-    gitCommitConsistent: git.consistent,
-    gitCommitMismatch: git.mismatch,
-    imageGitCommit: git.imageCommit,
-    platformGitCommit: git.platformCommit,
-    applicationVersion: getAppVersion(),
-    expectedMigration: getExpectedMigration(),
-    nodeVersion: process.version,
-    user: process.getuid?.() ?? 'unknown',
-    pid: process.pid,
-    ppid: process.ppid,
-    storageProvider: process.env.STORAGE_PROVIDER || 'local',
-  });
-});
+registerHealthRoutes(app);
 
 registerMetrics(app);
 

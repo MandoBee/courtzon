@@ -141,7 +141,8 @@ export async function getResourceSlotsHandler(request: FastifyRequest, reply: Fa
 
 export async function previewRecurringSeriesHandler(request: FastifyRequest, reply: FastifyReply) {
   const body = RecurringPreviewSchema.parse(request.body);
-  const preview = await bookingService.previewRecurringSeries(body);
+  const userId = (request as any).userId;
+  const preview = await bookingService.previewRecurringSeries(body, userId);
   return reply.send(preview);
 }
 
@@ -181,7 +182,8 @@ export async function createRecurringSeriesHandler(request: FastifyRequest, repl
 
 export async function searchRecurringPlayersHandler(request: FastifyRequest, reply: FastifyReply) {
   const query = RecurringPlayerSearchSchema.parse(request.query || {});
-  const result = await bookingService.searchRecurringPlayers(query.search, query.limit);
+  const actorId = (request as any).userId;
+  const result = await bookingService.searchRecurringPlayers(query.search, query.limit, actorId);
   return reply.send(result);
 }
 
@@ -194,7 +196,8 @@ export async function listRecurringSeriesHandler(request: FastifyRequest, reply:
 
 export async function getRecurringSeriesHandler(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as any;
-  const result = await bookingService.describeRecurringSeries(Number(id));
+  const actorId = (request as any).userId;
+  const result = await bookingService.describeRecurringSeries(Number(id), actorId);
   return reply.send(result);
 }
 

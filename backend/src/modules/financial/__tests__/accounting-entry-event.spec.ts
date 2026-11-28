@@ -100,7 +100,11 @@ describe('postAccountingEvent → accounting:entry-recorded placement', () => {
     const emitIdx = callOrder.findIndex((c) => c.startsWith('emit:'));
     expect(commitIdx).toBeGreaterThan(-1);
     expect(emitIdx).toBeGreaterThan(commitIdx); // strictly post-COMMIT
-    expect(callOrder.indexOf('release')).toBeGreaterThan(emitIdx);
+    // The connection is finished at COMMIT and returned to the pool before
+    // post-commit hooks (events/audit) run; a hook failure must never turn into
+    // a ROLLBACK or a second release on that pooled connection.
+    expect(callOrder.indexOf('release')).toBeGreaterThan(commitIdx);
+    expect(callOrder.indexOf('release')).toBeLessThan(emitIdx);
   });
 
   it('does NOT emit when joining an outer transaction (caller announces post-commit)', async () => {

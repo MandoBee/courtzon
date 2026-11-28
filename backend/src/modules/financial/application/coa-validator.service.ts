@@ -1,9 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { coaValidationRepository } from '../infrastructure/repositories/coa-validation.repository.js';
 
 const log = createModuleLogger('coa-validator');
-type RowData = RowDataPacket[];
 
 /** Fixed COA hierarchy: max 4 levels */
 export const MAX_COA_DEPTH = 4;
@@ -24,8 +22,6 @@ export interface CoaAccountInfo {
 }
 
 export class CoaLevelValidator {
-  private pool = getPool();
-
   /** Cache of account_id → level for performance */
   private levelCache = new Map<number, number>();
   private childCache = new Map<number, boolean>();
@@ -39,10 +35,7 @@ export class CoaLevelValidator {
   }
 
   private async computeLevel(accountId: number): Promise<number> {
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT id, parent_id FROM chart_of_accounts WHERE id = ? AND is_active = 1 LIMIT 1`,
-      [accountId],
-    );
+    const rows = await coaValidationRepository.findActiveAccountNode(accountId);
     if (!rows.length) return 0;
 
     const acct = (rows as any[])[0];
@@ -61,10 +54,7 @@ export class CoaLevelValidator {
       visited.add(currentId);
       level++;
 
-      const [parentRows] = await this.pool.execute<RowData>(
-        `SELECT id, parent_id FROM chart_of_accounts WHERE id = ? AND is_active = 1 LIMIT 1`,
-        [currentId],
-      );
+      const parentRows = await coaValidationRepository.findActiveAccountNode(currentId);
       if (!parentRows.length) break;
       currentId = (parentRows as any[])[0].parent_id ?? null;
     }
@@ -75,10 +65,7 @@ export class CoaLevelValidator {
   async hasChildren(accountId: number): Promise<boolean> {
     if (this.childCache.has(accountId)) return this.childCache.get(accountId)!;
 
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT 1 FROM chart_of_accounts WHERE parent_id = ? AND is_active = 1 LIMIT 1`,
-      [accountId],
-    );
+    const rows = await coaValidationRepository.findActiveChild(accountId);
     const result = rows.length > 0;
     this.childCache.set(accountId, result);
     return result;
@@ -88,10 +75,7 @@ export class CoaLevelValidator {
     const level = await this.getAccountLevel(accountId);
     if (level !== POSTABLE_LEVEL) return false;
 
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT is_active FROM chart_of_accounts WHERE id = ? LIMIT 1`,
-      [accountId],
-    );
+    const rows = await coaValidationRepository.findActiveFlag(accountId);
     if (!rows.length) return false;
     if (!(rows as any[])[0].is_active) return false;
 
@@ -114,10 +98,7 @@ export class CoaLevelValidator {
       throw new Error(`${context}: Account ${accountId} is at level ${level} (structural, only L4 is postable)`);
     }
 
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT is_active FROM chart_of_accounts WHERE id = ? LIMIT 1`,
-      [accountId],
-    );
+    const rows = await coaValidationRepository.findActiveFlag(accountId);
     if (!(rows as any[])[0].is_active) {
       throw new Error(`${context}: Account ${accountId} is inactive`);
     }
@@ -168,10 +149,7 @@ export class CoaLevelValidator {
    * The resulting child must be at most level 4.
    */
   async validateTemplateParent(l3ParentCode: string, context: string): Promise<number> {
-    const [rows] = await this.pool.execute<RowData>(
-      `SELECT id FROM chart_of_accounts WHERE code = ? AND organisation_id IS NULL AND is_active = 1 LIMIT 1`,
-      [l3ParentCode],
-    );
+    const rows = await coaValidationRepository.findActiveGlobalAccountByCode(l3ParentCode);
     if (!rows.length) {
       throw new Error(`${context}: L3 parent with code '${l3ParentCode}' not found`);
     }

@@ -1,7 +1,8 @@
-import { getPool } from '../../../database/mysql.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
-
-type RowData = any[];
+import {
+  coachSessionDataRepository,
+  type CoachSessionStatusUpdate,
+} from '../infrastructure/repositories/coach-session-data.repository.js';
 
 const COACH_SESSION_STATUSES = [
   'requested', 'accepted', 'declined', 'counter_proposal',
@@ -56,13 +57,8 @@ export class CoachSessionStateService {
     actor: { id: number; role: string },
     metadata?: Record<string, any>,
   ): Promise<{ session: any; eventId: number }> {
-    const pool = getPool();
-
     // 1. Fetch current session
-    const [rows] = await pool.execute<RowData>(
-      'SELECT * FROM coach_sessions WHERE id = ? LIMIT 1',
-      [sessionId],
-    );
+    const rows = await coachSessionDataRepository.findSessionById(sessionId);
     if (!rows.length) {
       throw new NotFoundError('Coach session');
     }
@@ -71,9 +67,9 @@ export class CoachSessionStateService {
 
     // 2. Idempotency: if already in target state, return success
     if (from === to) {
-      const [existingEvents] = await pool.execute<RowData>(
-        'SELECT id FROM coach_session_events WHERE session_id = ? AND event = ? ORDER BY id DESC LIMIT 1',
-        [sessionId, this.eventNameForTransition(from, to)],
+      const existingEvents = await coachSessionDataRepository.findLatestTransitionEvent(
+        sessionId,
+        this.eventNameForTransition(from, to),
       );
       return {
         session,
@@ -86,73 +82,51 @@ export class CoachSessionStateService {
 
     // 4. Build timestamp updates
     const now = new Date();
-    const timestampCol = this.timestampColumnFor(to);
-    const extras: string[] = [];
-    const extraParams: any[] = [];
-
-    if (timestampCol) {
-      extras.push(`${timestampCol} = ?`);
-      extraParams.push(now);
-    }
+    const updates: CoachSessionStatusUpdate = {
+      timestampColumn: this.timestampColumnFor(to),
+      timestampValue: now,
+      status: to,
+    };
 
     if (to === 'cancelled') {
       if (metadata?.cancelledBy) {
-        extras.push('cancelled_by = ?');
-        extraParams.push(metadata.cancelledBy);
+        updates.cancelledBy = metadata.cancelledBy;
       }
       if (metadata?.reason) {
-        extras.push('cancellation_reason = ?');
-        extraParams.push(metadata.reason);
+        updates.cancellationReason = metadata.reason;
       }
     }
 
     if (to === 'counter_proposal' || to === 'pending_acceptance') {
       if (metadata?.proposedStartTime) {
-        extras.push('proposed_start_time = ?');
-        extraParams.push(metadata.proposedStartTime);
+        updates.proposedStartTime = metadata.proposedStartTime;
       }
       if (metadata?.proposedEndTime) {
-        extras.push('proposed_end_time = ?');
-        extraParams.push(metadata.proposedEndTime);
+        updates.proposedEndTime = metadata.proposedEndTime;
       }
       if (metadata?.proposedCourtId) {
-        extras.push('proposed_court_id = ?');
-        extraParams.push(metadata.proposedCourtId);
+        updates.proposedCourtId = metadata.proposedCourtId;
       }
     }
 
-    extras.push('status = ?');
-    extraParams.push(to);
-
     // 5. Apply transaction
-    const conn = await pool.getConnection();
+    const conn = await coachSessionDataRepository.acquireConnection();
     try {
       await conn.beginTransaction();
 
-      await conn.execute(
-        `UPDATE coach_sessions SET ${extras.join(', ')} WHERE id = ?`,
-        [...extraParams, sessionId],
-      );
+      await coachSessionDataRepository.updateSessionStatus(sessionId, updates, conn);
 
       const eventName = this.eventNameForTransition(from, to);
-      const [eventResult] = await conn.execute<RowData>(
-        `INSERT INTO coach_session_events (session_id, event, actor_id, actor_role, metadata)
-         VALUES (?, ?, ?, ?, ?)`,
-        [
-          sessionId,
-          eventName,
-          actor.id,
-          actor.role,
-          metadata ? JSON.stringify(metadata) : null,
-        ],
+      const eventId = await coachSessionDataRepository.insertEvent(
+        sessionId,
+        eventName,
+        actor,
+        metadata,
+        conn,
       );
-      const eventId = (eventResult as any).insertId;
 
       // Re-fetch updated session
-      const [updatedRows] = await conn.execute<RowData>(
-        'SELECT * FROM coach_sessions WHERE id = ?',
-        [sessionId],
-      );
+      const updatedRows = await coachSessionDataRepository.findSessionByIdForUpdate(sessionId, conn);
 
       await conn.commit();
 
@@ -174,25 +148,14 @@ export class CoachSessionStateService {
     actor: { id: number; role: string },
     metadata?: Record<string, any>,
   ): Promise<number> {
-    const pool = getPool();
-    const [result] = await pool.execute<RowData>(
-      `INSERT INTO coach_session_events (session_id, event, actor_id, actor_role, metadata)
-       VALUES (?, ?, ?, ?, ?)`,
-      [sessionId, event, actor.id, actor.role, metadata ? JSON.stringify(metadata) : null],
-    );
-    return (result as any).insertId;
+    return coachSessionDataRepository.insertEvent(sessionId, event, actor, metadata);
   }
 
   /**
    * Get the timeline for a session.
    */
   async getTimeline(sessionId: number): Promise<any[]> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT * FROM coach_session_events WHERE session_id = ? ORDER BY created_at ASC',
-      [sessionId],
-    );
-    return rows;
+    return coachSessionDataRepository.findTimeline(sessionId);
   }
 
   /**

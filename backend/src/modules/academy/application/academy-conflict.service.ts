@@ -12,14 +12,12 @@
 import { TimeEngine } from '../../time/time-engine.js';
 import { bookingRepository } from '../../booking/infrastructure/repositories/booking.repository.js';
 import { academyScheduleRepository } from '../infrastructure/repositories/academy-schedule.repository.js';
-import { getPool } from '../../../database/mysql.js';
+import { academyConflictDataRepository } from '../infrastructure/repositories/academy-conflict-data.repository.js';
 import type {
   AcademyConflictAlternative,
   AcademyConflictEvaluation,
   AcademySchedule,
 } from '../domain/academy-schedule.types.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export interface AcademyResourceView {
   id: number;
@@ -93,23 +91,13 @@ async function resolveAcademyCoachBusy(
   branchId: number | undefined,
   excludeSessionId: number | null,
 ): Promise<{ busy: boolean; reason: string | null }> {
-  const pool = getPool();
-
   // Group.coach_id is a USER id; the shared coach tables are keyed by profile id.
-  const [profiles] = await pool.query<RowData>(
-    'SELECT id FROM coach_profiles WHERE user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [coachUserId],
-  );
+  const profiles = await academyConflictDataRepository.findCoachProfileIdByUser(coachUserId);
   const profileId = profiles.length ? Number((profiles[0] as any).id) : null;
   if (!profileId) return { busy: false, reason: null };
 
   // Coach venue-local timezone (shared infrastructure); fall back to the Academy branch timezone.
-  const [tzRows] = await pool.query<RowData>(
-    `SELECT b.timezone FROM coach_service_locations csl
-     JOIN branches b ON b.id = csl.branch_id AND b.deleted_at IS NULL
-     WHERE csl.coach_id = ? ORDER BY csl.id ASC LIMIT 1`,
-    [profileId],
-  );
+  const tzRows = await academyConflictDataRepository.findCoachVenueTimezone(profileId);
   const coachTz = tzRows.length && (tzRows[0] as any).timezone ? String((tzRows[0] as any).timezone) : academyTz;
 
   // Candidate Academy window mapped into the coach-local frame.
@@ -127,10 +115,7 @@ async function resolveAcademyCoachBusy(
 
   // A. Weekly availability — coach-local window overlap (day_of_week: 0=Sun..6=Sat).
   const dow = new Date(`${localDate}T12:00:00Z`).getUTCDay();
-  const [availRows] = await pool.query<RowData>(
-    'SELECT start_time, end_time FROM coach_availability WHERE coach_id = ? AND day_of_week = ?',
-    [profileId, dow],
-  );
+  const availRows = await academyConflictDataRepository.listCoachAvailability(profileId, dow);
   if (availRows.length) {
     const hasOverlap = (availRows as any[]).some((slot) => windowOverlaps(fmtTime(String(slot.start_time)), fmtTime(String(slot.end_time)), localStart, localEnd));
     if (!hasOverlap) {
@@ -139,31 +124,19 @@ async function resolveAcademyCoachBusy(
   }
 
   // B. Blackout — coach-local date.
-  const [bRows] = await pool.query<RowData>(
-    'SELECT id FROM coach_availability_blackouts WHERE coach_id = ? AND blackout_date = ? LIMIT 1',
-    [profileId, localDate],
-  );
+  const bRows = await academyConflictDataRepository.findCoachBlackout(profileId, localDate);
   if (bRows.length) return { busy: true, reason: `blackout on ${localDate}` };
 
   // C. 1:1 coach sessions — canonical overlap semantics (reused, not duplicated).
-  const [sRows] = await pool.query<RowData>(
-    `SELECT id FROM coach_sessions
-     WHERE coach_id = ? AND DATE(start_time) = ?
-       AND status NOT IN ('cancelled','no_show','completed')
-       AND start_time < ? AND end_time > ?
-     LIMIT 1`,
-    [profileId, localDate, `${localDate}T${localEnd}:00`, `${localDate}T${localStart}:00`],
+  const sRows = await academyConflictDataRepository.findOverlappingCoachSession(
+    profileId, localDate, localStart, localEnd,
   );
   if (sRows.length) return { busy: true, reason: `overlapping 1:1 coach session #${(sRows[0] as any).id}` };
 
   // D. Other Academy sessions assigned to the same coach (branch-local frame,
   // tenant-scoped by the academy group/session), current session excluded.
-  const [aRows] = await pool.query<RowData>(
-    `SELECT id FROM academy_group_sessions
-     WHERE coach_id = ? AND session_date = ? AND status <> 'cancelled' AND id <> ?
-       AND ((start_time < ? AND end_time > ?) OR (start_time < ? AND end_time > ?))
-     LIMIT 1`,
-    [coachUserId, date, excludeSessionId ?? 0, fmtTime(end), fmtTime(start), fmtTime(end), fmtTime(start)],
+  const aRows = await academyConflictDataRepository.findOverlappingAcademySession(
+    coachUserId, date, excludeSessionId, start, end,
   );
   if (aRows.length) return { busy: true, reason: `overlapping Academy session #${(aRows[0] as any).id} for the same coach` };
 

@@ -33,6 +33,43 @@ export interface SettlementFinancialWrite {
 }
 
 export const unifiedSettlementRepository = {
+  acquireConnection(): Promise<mysql.PoolConnection> {
+    return getPool().getConnection();
+  },
+
+  /** Batch-fetch the settlement → entitlement links for the export payload. */
+  async findSettlementEntitlementLinks(settlementIds: number[]): Promise<RowData> {
+    if (!settlementIds.length) return [];
+    const pool = getPool();
+    const placeholders = settlementIds.map(() => '?').join(',');
+    const [rows] = await pool.execute<RowData>(
+      `SELECT se.settlement_id, se.entitlement_id
+       FROM settlement_entitlements se
+       WHERE se.settlement_id IN (${placeholders})`,
+      settlementIds,
+    );
+    return rows;
+  },
+
+  /** Canonical entitlement row loader (also used by the settlement detail path).
+   * amount/collector/metadata coercion is data normalisation, not a business
+   * rule — the financials are still computed by the application service. */
+  async findEntitlementsByIds(ids: number[], conn?: mysql.PoolConnection): Promise<any[]> {
+    if (!ids.length) return [];
+    const pool = conn ?? getPool();
+    const placeholders = ids.map(() => '?').join(',');
+    const [rows] = await pool.execute<RowData>(
+      `SELECT * FROM financial_entitlements WHERE id IN (${placeholders}) ORDER BY id`,
+      ids,
+    );
+    return rows.map((row: any) => ({
+      ...row,
+      amount: Number(row.amount),
+      collector: row.collector ?? null,
+      metadata: row.metadata ? (typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata) : null,
+    }));
+  },
+
   async create(data: CreateUnifiedSettlementData, conn?: mysql.PoolConnection): Promise<number> {
     const db = conn ?? getPool();
     const [result] = await db.execute<mysql.ResultSetHeader>(
@@ -165,8 +202,8 @@ export const unifiedSettlementRepository = {
     return rows.map((r: any) => r.entitlement_id);
   },
 
-  async findBySettlementId(settlementId: number): Promise<any> {
-    const pool = getPool();
+  async findBySettlementId(settlementId: number, conn?: mysql.PoolConnection): Promise<any> {
+    const pool = conn ?? getPool();
     const [rows] = await pool.execute<RowData>(
       `SELECT s.*, o.name as organisation_name
        FROM settlements s

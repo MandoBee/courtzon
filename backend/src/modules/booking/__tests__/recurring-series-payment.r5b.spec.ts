@@ -240,9 +240,10 @@ describe('R5-B — canonical reference-type enum is extended, not replaced', () 
 describe('R5-B — accounting safety guards are present in source', () => {
   const accounting = be('src/modules/financial/application/accounting-event.listener.ts');
   const econ = be('src/modules/financial/application/booking-accounting.service.ts');
+  const econRepo = be('src/modules/financial/infrastructure/repositories/booking-accounting.repository.ts');
 
   it('resolveBookingEconomics surfaces series_id so a series occurrence is identifiable', () => {
-    expect(econ).toContain('SELECT id, organisation_id, series_id,');
+    expect(econRepo).toContain('SELECT id, organisation_id, series_id,');
     expect(econ).toContain('seriesId: number | null;');
     expect(econ).toMatch(/seriesId:\s*b\.series_id\s*!=\s*null/);
   });
@@ -707,6 +708,7 @@ describe('R5-D2-A — payment allocation foundation contract (infra only, no ref
 describe('R5-D2-B — partial refund payment lifecycle contract (internal only)', () => {
   const svc = be('src/modules/payment/application/payment.service.ts');
   const repo = be('src/modules/payment/infrastructure/repositories/payment.repository.ts');
+  const statusRepo = be('src/modules/payment/infrastructure/repositories/payment-status.repository.ts');
   const mock = be('src/shared/services/gateway/mock-gateway.ts');
   const paymob = be('src/shared/services/gateway/paymob-gateway.ts');
   const alloc = be('src/modules/booking/infrastructure/repositories/payment-allocation.repository.ts');
@@ -730,8 +732,10 @@ describe('R5-D2-B — partial refund payment lifecycle contract (internal only)'
   it('payment stays paid until the FULL amount is returned; refunded exactly once', () => {
     const start = svc.indexOf('private async _finalizeAllocationRefund');
     const fn = svc.slice(start, start + 6000);
-    expect(fn).toContain("UPDATE payment_allocations");
-    expect(fn).toContain("payment_status = 'refunded'");
+    expect(fn).toContain('markAllocationRefunded(');
+    expect(fn).toContain('markRefundedById(');
+    expect(statusRepo).toContain('UPDATE payment_allocations');
+    expect(statusRepo).toContain("payment_status = 'refunded'");
     // D2-C — the allocation path emits the per-line event (accounting per refund
     // line); the full-series payment:refunded event rides ONLY the D1 path.
     expect(fn).toContain("eventBusV2.emit('payment:allocation-refunded'");

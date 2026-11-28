@@ -7,7 +7,7 @@ import { canOrgRoleReceivePermission } from '../../rbac/domain/org-permission-po
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { getPlanNumericLimit } from './plan-limits.util.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
-import { getPool } from '../../../database/mysql.js';
+import { orgPortalDataRepository } from '../infrastructure/repositories/org-portal-data.repository.js';
 
 export function getOrgInfo(orgId: number) {
   return repo.getOrgInfo(orgId);
@@ -357,19 +357,8 @@ export async function submitSubscriptionRequest(
     throw new ConflictError('Your next subscription period is already scheduled. No further renewal is needed right now.');
   }
 
-  const { getPool } = await import('../../../database/mysql.js');
-  const pool = getPool();
-
   // Snapshot current plan data
-  const [subRows] = await pool.execute<any[]>(
-    `SELECT os.plan_id, sp.plan_name, sp.price_monthly, sp.price_yearly, os.billing_cycle, os.end_date
-     FROM organisation_subscriptions os
-     LEFT JOIN subscription_plans sp ON sp.id = os.plan_id
-     WHERE os.organisation_id = ? AND os.subscription_status = 'active'
-       AND (os.end_date IS NULL OR os.end_date >= CURDATE())
-     ORDER BY os.created_at DESC LIMIT 1`,
-    [orgId],
-  );
+  const subRows = await orgPortalDataRepository.findActiveSubscriptionSnapshot(orgId);
   const currentPlanId = subRows.length ? subRows[0].plan_id : null;
   const currentPlanName = subRows.length ? subRows[0].plan_name : null;
   const currentPrice = subRows.length
@@ -378,10 +367,7 @@ export async function submitSubscriptionRequest(
   const currentBillingCycle = subRows.length ? subRows[0].billing_cycle : null;
 
   // Snapshot requested plan data
-  const [planRows] = await pool.execute<any[]>(
-    `SELECT plan_name, price_monthly, price_yearly, is_active, is_unlimited FROM subscription_plans WHERE id = ?`,
-    [planId],
-  );
+  const planRows = await orgPortalDataRepository.findRequestedPlan(planId);
   if (!planRows.length || !planRows[0].is_active) {
     throw new ConflictError('The requested plan is not available');
   }
@@ -447,10 +433,7 @@ export async function submitSubscriptionRequest(
   const paymentRepository = (await import('../../payment/infrastructure/repositories/payment.repository.js')).paymentRepository;
   const currency = await paymentRepository.getUserDefaultCurrency(userId);
 
-  const [userRows] = await pool.execute<any[]>(
-    'SELECT full_name, email, full_phone FROM users WHERE id = ?',
-    [userId],
-  );
+  const userRows = await orgPortalDataRepository.findUserForGatewayIntention(userId);
   const customerName = userRows.length ? userRows[0].full_name : undefined;
   const customerEmail = userRows.length ? userRows[0].email : undefined;
   const customerPhone = userRows.length ? userRows[0].full_phone : undefined;
@@ -588,100 +571,40 @@ export function getOrgStats(orgId: number) {
 }
 
 export async function getOrgDashboard(orgId: number): Promise<any> {
-  const pool = getPool();
-  type RowData = import('mysql2').RowDataPacket[];
-
   // Get org info
-  const [orgRows] = await pool.query<RowData>('SELECT id, name, logo_url, is_verified, is_active, created_at FROM organisations WHERE id = ?', [orgId]);
+  const orgRows = await orgPortalDataRepository.findDashboardOrg(orgId);
   const org = orgRows[0] || null;
   if (!org) throw new NotFoundError('Organisation', ErrorCodes.ORGANISATION_NOT_FOUND);
 
   // Today's date
   const today = new Date().toISOString().split('T')[0];
+  const data = await orgPortalDataRepository.loadDashboardRows(orgId, today);
 
   // Today's bookings count + revenue
-  const [[todayStats]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS booking_count, COALESCE(SUM(total_amount), 0) AS revenue
-     FROM bookings b
-     JOIN branches br ON br.id = b.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date = ? AND b.booking_status NOT IN ('cancelled','no_show')`,
-    [orgId, today],
-  );
+  const todayStats = data.todayStats;
 
   // Weekly booking trend (last 7 days)
-  const [weeklyTrend] = await pool.query<RowData>(
-    `SELECT b.booking_date AS date, COUNT(*) AS count, COALESCE(SUM(b.total_amount), 0) AS revenue
-     FROM bookings b
-     JOIN branches br ON br.id = b.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
-       AND b.booking_status NOT IN ('cancelled','no_show')
-     GROUP BY b.booking_date
-     ORDER BY b.booking_date ASC`,
-    [orgId],
-  );
+  const weeklyTrend = data.weeklyTrend;
 
   // Monthly revenue trend (last 6 months)
-  const [monthlyTrend] = await pool.query<RowData>(
-    `SELECT DATE_FORMAT(b.booking_date, '%Y-%m') AS month, COALESCE(SUM(b.total_amount), 0) AS revenue
-     FROM bookings b
-     JOIN branches br ON br.id = b.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
-       AND b.booking_status NOT IN ('cancelled','no_show')
-     GROUP BY DATE_FORMAT(b.booking_date, '%Y-%m')
-     ORDER BY month ASC`,
-    [orgId],
-  );
+  const monthlyTrend = data.monthlyTrend;
 
   // Top resources by booking count
-  const [topResources] = await pool.query<RowData>(
-    `SELECT r.id, r.name, COUNT(*) AS booking_count
-     FROM bookings b
-     JOIN resources r ON r.id = b.resource_id
-     JOIN branches br ON br.id = r.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
-       AND b.booking_status NOT IN ('cancelled','no_show')
-     GROUP BY r.id, r.name
-     ORDER BY booking_count DESC
-     LIMIT 5`,
-    [orgId],
-  );
+  const topResources = data.topResources;
 
   // Occupancy rate (approximate: bookings today / total available slots across all resources)
-  const [[occupiedSlots]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS cnt FROM bookings b
-     JOIN branches br ON br.id = b.branch_id
-     WHERE br.organisation_id = ? AND b.booking_date = ? AND b.booking_status NOT IN ('cancelled','no_show')`,
-    [orgId, today],
-  );
-  const [[totalSlots]] = await pool.query<RowData>(
-    `SELECT COALESCE(SUM(r.capacity), 0) AS cnt FROM resources r
-     JOIN branches br ON br.id = r.branch_id
-     WHERE br.organisation_id = ? AND r.is_active = 1`,
-    [orgId],
-  );
+  const occupiedSlots = data.occupiedSlots;
+  const totalSlots = data.totalSlots;
   const occupancyRate = totalSlots.cnt > 0 ? Math.round((occupiedSlots.cnt / totalSlots.cnt) * 100) : 0;
 
   // Pending actions
-  const [[pendingAccess]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS cnt FROM branch_player_access bpa
-     JOIN branches br ON br.id = bpa.branch_id
-     WHERE br.organisation_id = ? AND bpa.status = 'pending'`,
-    [orgId],
-  );
-  const [[pendingCoaches]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS cnt FROM coach_org_agreements WHERE organisation_id = ? AND status = 'pending'`,
-    [orgId],
-  );
+  const pendingAccess = data.pendingAccess;
+  const pendingCoaches = data.pendingCoaches;
 
   // Total branches, resources, members
-  const [[branchCount]] = await pool.query<RowData>('SELECT COUNT(*) AS cnt FROM branches WHERE organisation_id = ? AND deleted_at IS NULL', [orgId]);
-  const [[resourceCount]] = await pool.query<RowData>(
-    `SELECT COUNT(*) AS cnt FROM resources r JOIN branches br ON br.id = r.branch_id WHERE br.organisation_id = ? AND r.deleted_at IS NULL`, [orgId],
-  );
-  const [[memberCount]] = await pool.query<RowData>(
-    `SELECT COUNT(DISTINCT bpa.player_id) AS cnt FROM branch_player_access bpa
-     JOIN branches br ON br.id = bpa.branch_id WHERE br.organisation_id = ? AND bpa.status = 'approved'`, [orgId],
-  );
+  const branchCount = data.branchCount;
+  const resourceCount = data.resourceCount;
+  const memberCount = data.memberCount;
 
   return {
     org: { id: org.id, name: org.name, logo_url: org.logo_url, is_verified: !!org.is_verified, is_active: !!org.is_active },

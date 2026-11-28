@@ -112,7 +112,26 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   echo "Baseline schema imported."
 
   echo "Importing seed data..."
-  $_MYSQL "$DB_NAME" < /app/database/seeds/001_baseline.sql
+  # CZ-FRESH_SEED_BEGIN
+  # Empty databases receive the canonical seed set in the documented order.
+  # This block is inside the empty-DB branch only; populated databases never
+  # re-run seeds, and migration stamping below is unchanged.
+  for _CZ_SEED_REL in \
+    001_baseline.sql \
+    002_academy_programs.sql \
+    003_player_demo.sql \
+    004_chart_of_accounts.sql \
+    005_accounting_defaults.sql \
+    006_account_templates.sql
+  do
+    _CZ_SEED_FILE="/app/database/seeds/$_CZ_SEED_REL"
+    if [ ! -f "$_CZ_SEED_FILE" ]; then
+      echo "ERROR: required seed artifact missing: $_CZ_SEED_FILE" >&2
+      exit 1
+    fi
+    $_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"
+  done
+  # CZ-FRESH_SEED_END
   echo "Seed data imported."
   # CZ-022:FRESH_STAMP_BEGIN
   # Baseline provenance + explicit baseline-COVERAGE stamping.

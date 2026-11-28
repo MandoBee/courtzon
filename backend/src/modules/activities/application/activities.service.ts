@@ -1,8 +1,7 @@
 import { NotFoundError, ConflictError, ForbiddenError, ValidationError } from '../../../shared/errors/app-error.js';
 import { commissionService } from '../../financial/application/commission.service.js';
 import { activitiesRepository as repo } from '../infrastructure/repositories/activities.repository.js';
-import { getPool } from '../../../database/mysql.js';
-import type mysql from 'mysql2/promise';
+import { activitiesApplicationDataRepository as appData } from '../infrastructure/repositories/activities-application-data.repository.js';
 import { getPlanNumericLimit } from '../../organisations/application/plan-limits.util.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { bookingService } from '../../booking/application/booking.service.js';
@@ -10,8 +9,6 @@ import { bookingRepository } from '../../booking/infrastructure/repositories/boo
 import { coachSessionStateService } from '../../coaches/application/coach-session-state.service.js';
 import type { CoachSessionActor } from '../../coaches/application/coach-session-access.js';
 import { getLocalToday } from '../../../shared/utils/business-date.js';
-
-type RowData = mysql.RowDataPacket[];
 
 /**
  * Resolve the coach's venue-local business date (YYYY-MM-DD) for "today".
@@ -98,12 +95,7 @@ export const activitiesService = {
   async createAcademy(data: any) {
     if (data.organisationId) {
       const limit = await getPlanNumericLimit(data.organisationId, 'academies', 0);
-      const pool = getPool();
-      const [countRows] = await pool.execute<RowData>(
-        'SELECT COUNT(*) AS cnt FROM academies WHERE organisation_id = ? AND deleted_at IS NULL',
-        [data.organisationId],
-      );
-      const current = Number((countRows[0] as any)?.cnt ?? 0);
+      const current = await appData.countActiveAcademiesForOrganisation(data.organisationId);
       if (current >= limit) {
         throw new ConflictError(
           limit === Infinity ? '' : `Academy limit reached (max ${limit}). Upgrade your plan to create more academies.`,
@@ -216,11 +208,8 @@ export const activitiesService = {
     if (unique.length === 0) {
       throw new ValidationError('At least one service location (branch) is required.');
     }
-    const pool = getPool();
     for (const branchId of unique) {
-      const [[branchRow]] = await pool.execute<RowData>(
-        'SELECT id FROM branches WHERE id = ? AND deleted_at IS NULL', [branchId]
-      ) as any;
+      const [branchRow] = await appData.findActiveBranchRows(branchId) as any;
       if (!branchRow) throw new NotFoundError('Branch');
     }
     await repo.setCoachServiceLocations(coach.id, unique);
@@ -255,9 +244,7 @@ export const activitiesService = {
 
   async createCoachProfile(userId: number, data: any) {
     const existing = await repo.findCoachByUserId(userId);
-    const pool = getPool();
-    const [userRows] = await pool.execute(`SELECT full_name FROM users WHERE id = ?`, [userId]) as any;
-    const playerName = userRows[0]?.full_name || 'A player';
+    const playerName = (await appData.findUserFullName(userId)) || 'A player';
     if (existing) {
       await repo.resetCoachStatus(userId);
       const coach = await repo.findCoachByUserId(userId);
@@ -312,13 +299,12 @@ export const activitiesService = {
     const affected = await repo.respondToOrgInvite(coach.id, agreementId, accept);
     if (!affected) throw new NotFoundError('Pending invite');
 
-    const pool = getPool();
-    const [agrRows] = await pool.execute(`SELECT organisation_id FROM coach_org_agreements WHERE id = ?`, [agreementId]) as any;
+    const agrRows = await appData.findAgreementOrganisationRows(agreementId);
     if (agrRows.length) {
-      const orgId = agrRows[0].organisation_id;
+      const orgId = (agrRows[0] as any).organisation_id;
       const orgName = await repo.findOrgNameById(orgId);
       const coachProf = await repo.findCoachByUserId(userId);
-      const coachName = (await pool.execute('SELECT full_name FROM users WHERE id = ?', [userId]) as any)[0]?.[0]?.full_name || 'A coach';
+      const coachName = (await appData.findUserFullName(userId)) || 'A coach';
       const eventName = accept ? 'coach:invite-accepted' : 'coach:invite-rejected';
       eventBusV2.emit(eventName as any, {
         coachId: coachProf?.id,

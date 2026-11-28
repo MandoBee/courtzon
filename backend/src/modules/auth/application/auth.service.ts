@@ -5,7 +5,7 @@ import { DeviceRepository } from '../infrastructure/repositories/device.reposito
 import { hashPassword, verifyPassword } from '../../../shared/utils/password.js';
 import { generateSessionToken, generateRefreshToken, generateUUID, hashToken } from '../../../shared/utils/token.js';
 import { randomBytes } from 'node:crypto';
-import { getPool } from '../../../database/mysql.js';
+import { authRegistrationRepository } from '../infrastructure/repositories/auth-registration.repository.js';
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
 import { eventBusV2 } from '../../../shared/event-bus/index.js';
 import { rbacRepository } from '../../rbac/infrastructure/repositories/rbac.repository.js';
@@ -173,35 +173,34 @@ export class AuthService {
     await userRepository.createWallet(userId);
     await userRepository.assignPlayerRole(userId);
 
-    const pool = getPool();
-
     // Normalize the optional payment method: free plans omit it entirely, so store explicit
     // SQL NULL (never undefined) in chosen_payment_method. .optional() lets undefined through
     // the DTO, and mysql2 rejects undefined bind values.
     const paymentMethod = input.paymentMethod?.trim() || null;
 
     // Create Shop org
-    const [orgTypeRows] = await pool.execute(
-      `SELECT id FROM organisation_types WHERE slug = 'shop' LIMIT 1`
-    ) as any;
+    const orgTypeRows = await authRegistrationRepository.findShopOrgType();
     const orgTypeId = orgTypeRows[0]?.id || 1;
     const shopSlug = input.shopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + userId;
     const orgPublicId = generateUUID();
-    const [orgResult] = await pool.execute(
-      `INSERT INTO organisations (public_id, org_type_id, owner_id, name, slug, country_id, is_verified, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, FALSE, FALSE)`,
-      [orgPublicId, orgTypeId, userId, input.shopName, shopSlug, input.countryId]
-    ) as any;
-    const orgId = orgResult.insertId;
+    const orgId = await authRegistrationRepository.insertShopOrganisation({
+      publicId: orgPublicId,
+      orgTypeId,
+      ownerId: userId,
+      name: input.shopName,
+      slug: shopSlug,
+      countryId: input.countryId,
+    });
 
     // Create main branch
     const branchPublicId = generateUUID();
     const branchSlug = `main-branch-${orgId}`;
-    await pool.execute(
-      `INSERT INTO branches (public_id, organisation_id, name, slug, country_id, access_type, is_active)
-       VALUES (?, ?, 'Main Branch', ?, ?, 'open', TRUE)`,
-      [branchPublicId, orgId, branchSlug, input.countryId]
-    );
+    await authRegistrationRepository.insertMainBranch({
+      publicId: branchPublicId,
+      organisationId: orgId,
+      slug: branchSlug,
+      countryId: input.countryId,
+    });
 
     // Clone shop-admin role for this org and assign to owner
     const templateRole = await rbacRepository.getTemplateRoleBySlug('shop-admin');
@@ -212,20 +211,17 @@ export class AuthService {
 
     // Subscription
     if (input.planId) {
-      const [planRows] = await pool.execute(
-        'SELECT id, is_internal FROM subscription_plans WHERE id = ? AND is_active = TRUE',
-        [input.planId],
-      ) as any;
+      const planRows = await authRegistrationRepository.findActiveSellerPlan(input.planId);
       if (!planRows.length || isInternalSubscriptionPlan(planRows[0])) {
         throw new ValidationError('This subscription plan is not available for registration');
       }
 
       const billingCycle = input.billingCycle === 'yearly' ? 'yearly' : 'monthly';
-      await pool.execute(
-        `INSERT INTO organisation_subscriptions (organisation_id, plan_id, billing_cycle, subscription_status, start_date, end_date, auto_renew)
-         VALUES (?, ?, ?, 'pending', NULL, NULL, TRUE)`,
-        [orgId, input.planId, billingCycle]
-      );
+      await authRegistrationRepository.insertOrganisationSubscription({
+        organisationId: orgId,
+        planId: input.planId,
+        billingCycle,
+      });
     }
 
     // Create upgrade request — persist plan price/cycle/name (see organization flow)
@@ -239,12 +235,16 @@ export class AuthService {
         sellerRequestedPrice = sellerBillingCycle === 'yearly' ? planInfo.priceYearly : planInfo.priceMonthly;
       }
     }
-    const [upgradeResult] = await pool.execute(
-      `INSERT INTO organisation_upgrade_requests (organisation_id, registration_type, requested_by, requested_plan_id, requested_plan_name, requested_price, requested_billing_cycle, chosen_payment_method, status, metadata)
-       VALUES (?, 'seller', ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      [orgId, userId, input.planId || null, sellerRequestedPlanName, sellerRequestedPrice, sellerBillingCycle, paymentMethod, JSON.stringify({ shopName: input.shopName })]
-    ) as any;
-    const upgradeRequestId = upgradeResult.insertId as number;
+    const upgradeRequestId = await authRegistrationRepository.insertSellerUpgradeRequest({
+      organisationId: orgId,
+      requestedBy: userId,
+      requestedPlanId: input.planId || null,
+      requestedPlanName: sellerRequestedPlanName,
+      requestedPrice: sellerRequestedPrice,
+      requestedBillingCycle: sellerBillingCycle,
+      chosenPaymentMethod: paymentMethod,
+      metadata: JSON.stringify({ shopName: input.shopName }),
+    });
 
     // Same realtime contract as the player flow — sellers must appear in the
     // Admin Users list immediately after registration.
@@ -360,27 +360,17 @@ export class AuthService {
     await userRepository.createWallet(userId);
     await userRepository.assignPlayerRole(userId);
 
-    const pool = getPool();
-
     // Normalize the optional payment method (free plans omit it) to explicit SQL NULL.
     const paymentMethod = input.paymentMethod?.trim() || null;
 
-    const [orgTypeRows] = await pool.execute(
-      'SELECT id, slug FROM organisation_types WHERE id = ? AND is_active = TRUE AND deleted_at IS NULL',
-      [input.orgTypeId],
-    ) as any;
+    const orgTypeRows = await authRegistrationRepository.findOrganisationTypeForRegistration(input.orgTypeId);
     if (!orgTypeRows.length || isExcludedOrgRegistrationType(orgTypeRows[0].slug)) {
       throw new ValidationError('This organization type is not available for organization registration');
     }
 
     if (input.planId) {
-      const [planRows] = await pool.execute(
-        'SELECT id, plan_name, applicable_org_types, is_internal FROM subscription_plans WHERE id = ? AND is_active = TRUE',
-        [input.planId],
-      ) as any;
-      const [allOrgTypes] = await pool.execute(
-        'SELECT id, slug FROM organisation_types WHERE is_active = TRUE AND deleted_at IS NULL',
-      ) as any;
+      const planRows = await authRegistrationRepository.findOrganisationRegistrationPlan(input.planId);
+      const allOrgTypes = await authRegistrationRepository.findActiveOrganisationTypes();
       if (!planRows.length || !isOrganizationRegistrationPlan(planRows[0], allOrgTypes)) {
         throw new ValidationError('This subscription plan is not available for organization registration');
       }
@@ -389,12 +379,16 @@ export class AuthService {
     // Create Org with chosen type
     const orgSlug = input.orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + userId;
     const orgPublicId = generateUUID();
-    const [orgResult] = await pool.execute(
-      `INSERT INTO organisations (public_id, org_type_id, owner_id, name, slug, country_id, website, email, is_verified, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, FALSE, FALSE)`,
-      [orgPublicId, input.orgTypeId, userId, input.orgName, orgSlug, input.countryId, input.orgWebsite || null, input.orgEmail || null]
-    ) as any;
-    const orgId = orgResult.insertId;
+    const orgId = await authRegistrationRepository.insertOrganisation({
+      publicId: orgPublicId,
+      orgTypeId: input.orgTypeId,
+      ownerId: userId,
+      name: input.orgName,
+      slug: orgSlug,
+      countryId: input.countryId,
+      website: input.orgWebsite || null,
+      email: input.orgEmail || null,
+    });
 
     // Clone org-admin role for this org and assign to owner
     const templateRole = await rbacRepository.getTemplateRoleBySlug('org-admin');
@@ -406,11 +400,11 @@ export class AuthService {
     // Subscription
     if (input.planId) {
       const billingCycle = input.billingCycle === 'yearly' ? 'yearly' : 'monthly';
-      await pool.execute(
-        `INSERT INTO organisation_subscriptions (organisation_id, plan_id, billing_cycle, subscription_status, start_date, end_date, auto_renew)
-         VALUES (?, ?, ?, 'pending', NULL, NULL, TRUE)`,
-        [orgId, input.planId, billingCycle]
-      );
+      await authRegistrationRepository.insertOrganisationSubscription({
+        organisationId: orgId,
+        planId: input.planId,
+        billingCycle,
+      });
     }
 
     // Create upgrade request — persist the resolved plan price/cycle/name so
@@ -426,12 +420,17 @@ export class AuthService {
         requestedPrice = billingCycle === 'yearly' ? planInfo.priceYearly : planInfo.priceMonthly;
       }
     }
-    const [upgradeResult] = await pool.execute(
-      `INSERT INTO organisation_upgrade_requests (organisation_id, registration_type, requested_by, requested_plan_id, requested_org_type_id, requested_plan_name, requested_price, requested_billing_cycle, chosen_payment_method, status, metadata)
-       VALUES (?, 'organization', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      [orgId, userId, input.planId, input.orgTypeId, requestedPlanName, requestedPrice, billingCycle, paymentMethod, JSON.stringify({ orgName: input.orgName, documents: input.orgDocuments || [] })]
-    ) as any;
-    const upgradeRequestId = upgradeResult.insertId as number;
+    const upgradeRequestId = await authRegistrationRepository.insertOrganisationUpgradeRequest({
+      organisationId: orgId,
+      requestedBy: userId,
+      requestedPlanId: input.planId,
+      requestedOrgTypeId: input.orgTypeId,
+      requestedPlanName: requestedPlanName,
+      requestedPrice: requestedPrice,
+      requestedBillingCycle: billingCycle,
+      chosenPaymentMethod: paymentMethod,
+      metadata: JSON.stringify({ orgName: input.orgName, documents: input.orgDocuments || [] }),
+    });
 
     eventBusV2.emit('organisation:created', { organisationId: orgId, name: input.orgName, userId });
 
@@ -558,6 +557,20 @@ export class AuthService {
       await sessionRepository.revoke(session.id);
       throw new SessionExpiredError();
     }
+
+    // P4-02 / B5 — the refresh token is a bearer credential, not proof that the
+    // account is still entitled to access. Read the PERSISTED user state before
+    // rotating. `findById` already filters `deleted_at IS NULL`; a missing user
+    // is treated exactly like a non-active one. No token claim is trusted.
+    const user = await userRepository.findById(session.user_id);
+    if (!user || user.account_status !== 'active') {
+      // Consume the presented refresh token so a suspended/deleted account
+      // cannot retry rotation with the same cookie. No replacement is issued.
+      await sessionRepository.revoke(session.id);
+      // Do not echo the persisted status for a deleted/missing user.
+      throw new AccountNotActiveError(user?.account_status || 'not active');
+    }
+
     await sessionRepository.revoke(session.id);
     return this.createSession(session.user_id, { ip: '' });
   }
@@ -767,8 +780,10 @@ export class AuthService {
 
   private async createSession(userId: number, meta: { ip: string; userAgent?: string; deviceFingerprint?: string }, rememberMe?: boolean): Promise<AuthResponse> {
     const user = await userRepository.findById(userId);
-    if (!user) {
-      throw new Error('User not found');
+    if (!user || user.account_status !== 'active') {
+      // P4-02 / B5 — defence in depth: no session may be created for a
+      // deleted/missing or non-active account, regardless of the caller path.
+      throw new AccountNotActiveError(user?.account_status || 'not active');
     }
 
     let deviceId: number | null = null;
@@ -788,7 +803,7 @@ export class AuthService {
     const sessionExpiresAt = new Date(Date.now() + SESSION_ACCESS_TOKEN_EXPIRY_MS);
     const refreshExpiresAt = new Date(Date.now() + (rememberMe ? SESSION_REFRESH_TOKEN_EXPIRY_MS : SESSION_REFRESH_TOKEN_NO_REMEMBER_MS));
 
-    await sessionRepository.create({
+    const created = await sessionRepository.create({
       userId,
       deviceId,
       sessionTokenHash,
@@ -798,6 +813,12 @@ export class AuthService {
       expiresAt: sessionExpiresAt,
       refreshTokenExpiresAt: refreshExpiresAt,
     });
+    // The repository's INSERT carries the active-user predicate atomically.
+    // Zero rows means the account changed state before the write landed — do
+    // not return tokens for a session that was never persisted.
+    if (created === false) {
+      throw new AccountNotActiveError('not active');
+    }
 
     if (SESSION_MAX_DEVICES > 0) {
       const activeCount = await sessionRepository.countActiveForUser(userId);
@@ -824,15 +845,7 @@ export class AuthService {
 
   private async getUserRoles(userId: number): Promise<string[]> {
     try {
-      const pool = getPool();
-      const [rows] = await pool.query<any[]>(
-        `SELECT DISTINCT r.slug as role_slug FROM user_roles ur
-         JOIN roles r ON r.id = ur.role_id
-         WHERE ur.user_id = ? AND ur.is_active = TRUE
-         AND (ur.expires_at IS NULL OR ur.expires_at > NOW())
-         AND r.is_active = TRUE AND r.deleted_at IS NULL`,
-        [userId]
-      );
+      const rows = await authRegistrationRepository.findActiveUserRoleSlugs(userId);
       return rows.map((r: any) => r.role_slug);
     } catch {
       return [];

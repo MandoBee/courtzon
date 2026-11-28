@@ -23,8 +23,7 @@ import { enforcePlayerEventLimit } from './registration-limit.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { ratingRepository } from '../../match-result/infrastructure/rating.repository.js';
 import { ratingService } from '../../match-result/application/rating/rating.service.js';
-import { getPool } from '../../../database/mysql.js';
-import { runProvidedTransaction } from '../../../database/database.transaction.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 
 /**
  * Participant row shape used by draw (re)generation — the competition-scoped
@@ -403,15 +402,12 @@ export class ParticipantDrawService {
     // current draw, no partially inserted entries, and the previous current draw
     // is never cleared. Other competitions' draws are untouched (all operations
     // here are scoped to `scopedCompetitionId`).
-    const conn = await getPool().getConnection();
     let drawId: number | null = null;
     let attempt = 1;
     let drawSeedValue = 0;
     let order: DrawParticipant[] = [];
-    try {
-      await runProvidedTransaction(conn, async () => {
-        await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-        const participants = competition
+    await tournamentTransactionRepository.runInProvidedTransactionWithTournamentLock(tournamentId, async (conn) => {
+      const participants = competition
           ? await participantDrawRepository.listParticipantsByCompetition(tournamentId, Number(competition.id), conn)
           : await participantDrawRepository.listParticipantsByTournament(tournamentId);
         if (participants.length < 2) {
@@ -464,10 +460,7 @@ export class ParticipantDrawService {
             conn,
           });
         }
-      });
-    } finally {
-      conn.release();
-    }
+    });
     if (drawId == null) {
       // Unreachable in practice — the transaction either commits with a draw id
       // or throws. Fail closed rather than proceeding with a null draw.
@@ -895,7 +888,6 @@ export class ParticipantDrawService {
       }
     }
 
-    const conn = await getPool().getConnection();
     let headId: number | null = null;
     let registrationId: number | null = null;
     let priorOrder: number | null = null;
@@ -903,20 +895,18 @@ export class ParticipantDrawService {
     // falling back to the resolved target for legacy rows with no competition id).
     // Every fee/currency decision below uses this, not the raw client input.
     let promotedCompetitionId: number | null = null;
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn, tx) => {
       const head = await participantDrawRepository.findWaitlistHead(
         tournamentId,
         targetCompetition?.id ?? null,
         conn,
       );
       if (!head) {
-        await conn.rollback();
+        await tx.rollback();
         return null;
       }
       if (head.status !== 'waiting') {
-        await conn.rollback();
+        await tx.rollback();
         return null;
       }
       // Group 7-B — promotion REVALIDATES eligibility. An ineligible head stays
@@ -972,13 +962,7 @@ export class ParticipantDrawService {
       headId = head.id ?? null;
       registrationId = head.registration_id ?? null;
       priorOrder = head.waiting_order ?? null;
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
 
     if (headId == null) return null;
 
@@ -1109,12 +1093,9 @@ export class ParticipantDrawService {
     }
 
     // Atomic promotion of B (new active participant identity is B's own row).
-    const conn = await getPool().getConnection();
     let registrationId: number | null = null;
-    try {
-      await conn.beginTransaction();
-      await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-      // G11.20 — capacity re-check under the same FOR UPDATE lock, so a
+    await tournamentTransactionRepository.runWithTournamentLock(tournamentId, async (conn) => {
+      // G11.20 — capacity re-check under the same row lock, so a
       // replacement can never push a competition past its maximum.
       if (effectiveCompetitionId != null && effectiveCompetition != null) {
         const cap = competitionService.maxParticipants(effectiveCompetition, t);
@@ -1136,13 +1117,7 @@ export class ParticipantDrawService {
         await tournamentRepository.updateRegistrationWaitingOrder(replacement.registration_id, null, conn);
         registrationId = replacement.registration_id;
       }
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
 
     // A's seed is preserved (never transferred). Draw impact on A's removal.
     const impact = await this.getDrawImpact(tournamentId, withdrawnParticipantId);

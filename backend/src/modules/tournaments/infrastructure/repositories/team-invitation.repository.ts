@@ -89,6 +89,17 @@ export class TeamInvitationRepository {
     return rows as Array<TournamentTeamInvitation & { team_name?: string | null; tournament_name?: string | null }>;
   }
 
+  /** P7-03 Wave B — exact lazy-expiration lookup moved from the service. */
+  async listOverduePendingIds(participantId?: number): Promise<Array<{ id: number | string }>> {
+    const [rows] = await getPool().query<RowData>(
+      `SELECT id FROM tournament_team_invitations
+       WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= NOW()
+       ${participantId != null ? 'AND participant_id = ?' : ''}`,
+      participantId != null ? [participantId] : [],
+    );
+    return rows as Array<{ id: number | string }>;
+  }
+
   async updateStatus(
     id: number,
     status: TeamInvitationStatus,

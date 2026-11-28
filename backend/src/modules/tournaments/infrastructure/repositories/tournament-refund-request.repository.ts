@@ -81,6 +81,19 @@ export const tournamentRefundRequestRepository = {
     return rows.length ? mapRow(rows[0]) : null;
   },
 
+  /**
+   * P7-03 Wave B — player self-service read. Returns the RAW row (snake_case)
+   * because the service's public response shape has always been the raw row.
+   */
+  async findLatestRawByRegistration(registrationId: number): Promise<any | null> {
+    const [rows] = await getPool().execute<RowData>(
+      `SELECT * FROM tournament_registration_refund_requests
+       WHERE registration_id = ? ORDER BY id DESC LIMIT 1`,
+      [registrationId],
+    );
+    return (rows as any[])[0] ?? null;
+  },
+
   async findByIdForUpdate(id: number, conn: PoolConnection): Promise<TournamentRefundRequest | null> {
     const [rows] = await conn.execute<RowData>(
       'SELECT * FROM tournament_registration_refund_requests WHERE id = ? FOR UPDATE',

@@ -30,6 +30,8 @@ export interface DeadLetterCreate {
   payload?: Record<string, unknown>;
   errorMessage: string;
   errorStack?: string;
+  /** Override the default one-hour delay (used by immediate outbox retries). */
+  nextRetryAt?: Date;
 }
 
 export interface DeadLetterRecord {
@@ -77,10 +79,11 @@ class DeadLetterRepository {
 
   async insert(data: DeadLetterCreate, conn?: mysql.PoolConnection): Promise<number> {
     const pool = resolveExecutor(conn);
+    const nextRetryAt = data.nextRetryAt ?? new Date(Date.now() + 60 * 60 * 1000);
     const [result] = await pool.execute(
       `INSERT INTO dead_letter_entries
        (message_id, message_type, message_category, source, subscriber_id, workflow_id, correlation_id, causation_id, payload, error_message, error_stack, next_retry_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR))`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.messageId,
         data.messageType,
@@ -93,6 +96,7 @@ class DeadLetterRepository {
         data.payload ? JSON.stringify(data.payload) : null,
         data.errorMessage,
         data.errorStack || null,
+        nextRetryAt,
       ],
     );
     deadLetterInsertedTotal.inc({ message_category: data.messageCategory, resolution_status: 'pending' });
@@ -125,6 +129,40 @@ class DeadLetterRepository {
       `SELECT * FROM dead_letter_entries
        WHERE resolution_status = 'retrying' AND next_retry_at IS NOT NULL AND next_retry_at <= NOW()
        ORDER BY next_retry_at ASC`,
+    );
+    return rows as DeadLetterRecord[];
+  }
+
+  /** Find an unresolved durable retry for one message without creating duplicates. */
+  async findPendingByMessageIdAndType(
+    messageId: string,
+    messageType: string,
+    conn?: mysql.PoolConnection,
+  ): Promise<DeadLetterRecord | null> {
+    const pool = resolveExecutor(conn);
+    const [rows] = await pool.execute(
+      `SELECT * FROM dead_letter_entries
+       WHERE message_id = ? AND message_type = ? AND resolution_status IN ('pending', 'retrying')
+       ORDER BY failed_at DESC LIMIT 1`,
+      [messageId, messageType],
+    );
+    return (rows as any[])[0] || null;
+  }
+
+  /** Due durable retries of a specific producer, used by the fallback sweeper. */
+  async findRetryableByType(
+    messageType: string,
+    limit = 100,
+    conn?: mysql.PoolConnection,
+  ): Promise<DeadLetterRecord[]> {
+    const pool = resolveExecutor(conn);
+    const safeLimit = Math.max(1, Math.floor(limit));
+    const [rows] = await pool.execute(
+      `SELECT * FROM dead_letter_entries
+       WHERE message_type = ? AND resolution_status IN ('pending', 'retrying')
+         AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+       ORDER BY failed_at ASC LIMIT ?`,
+      [messageType, safeLimit],
     );
     return rows as DeadLetterRecord[];
   }

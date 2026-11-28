@@ -139,6 +139,7 @@ services:
       dockerfile: frontend/Dockerfile
       args:
         VITE_PAYMOB_PUBLIC_KEY: ${VITE_PAYMOB_PUBLIC_KEY:-}
+        VITE_API_URL: ${VITE_API_URL:-}
         VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED: ${VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED:-false}
     container_name: courtzon-frontend
     restart: unless-stopped
@@ -166,6 +167,11 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
+    # METRICS_TOKEN is provisioned as a Docker Compose secret file (not a bind-mounted host path).
+    # This avoids Docker creating a host directory when the file is missing; compose fails clearly if absent.
+    # Operator must create ./monitoring/secrets/metrics_token before starting monitoring profile.
+    secrets:
+      - metrics_token
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -202,6 +208,10 @@ services:
 networks:
   default:
     name: courtzon
+
+secrets:
+  metrics_token:
+    file: ./monitoring/secrets/metrics_token
 
 volumes:
   mysql_data:

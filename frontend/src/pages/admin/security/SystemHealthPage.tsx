@@ -14,16 +14,13 @@ export default function SystemHealthPage() {
   });
 
   const { data: metrics } = useQuery({
-    queryKey: ['admin', 'metrics'],
-    queryFn: () => api.get('/metrics').then(r => {
-      const lines = r.data.split('\n').filter((l: string) => l.startsWith('courtzon_') && !l.startsWith('#'));
-      const parsed: Record<string, number> = {};
-      for (const line of lines) {
-        const [name, val] = line.split(' ');
-        if (name && val) parsed[name.split('{')[0]] = Number(val);
-      }
-      return parsed;
-    }).catch(() => ({})),
+    queryKey: ['admin', 'security', 'metrics'],
+    // Server-side admin endpoint returns a numeric-only JSON summary. No
+    // METRICS_TOKEN is used: the shared api client sends only the normal
+    // session cookie, never a metrics bearer token.
+    queryFn: () => api.get('/admin/security/metrics')
+      .then((r): Record<string, number> => (r.data?.data?.metrics ?? {}))
+      .catch((): Record<string, number> => ({})),
   });
 
   if (isLoading) return <div className="space-y-4"><SkeletonRow count={6} /></div>;

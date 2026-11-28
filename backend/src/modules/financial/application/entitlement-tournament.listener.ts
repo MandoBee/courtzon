@@ -1,17 +1,15 @@
-import type mysql from 'mysql2/promise';
 import type { EventEnvelope } from '../../../shared/event-bus/event-envelope.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { createSubscriberWorker } from '../../../shared/event-bus/subscriber.worker.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
-import { getPool } from '../../../database/mysql.js';
 import { tournamentRepository } from '../../tournaments/infrastructure/repositories/tournament.repository.js';
 import { financialEntitlementService } from './financial-entitlement.service.js';
 import { recordAudit } from '../../audit-log/index.js';
+import { entitlementTournamentRepository } from '../infrastructure/repositories/entitlement-tournament.repository.js';
+import { withFinancialTransaction, committed, rolledBack } from '../infrastructure/repositories/financial-transaction.repository.js';
 import type { Worker } from 'bullmq';
 
 const log = createModuleLogger('entitlement-tournament-listener');
-
-type RowData = mysql.RowDataPacket[];
 
 const SUBSCRIBER_ID_PAID = 'entitlement-tournament-registration-paid';
 const SUBSCRIBER_ID_REFUNDED = 'entitlement-tournament-refunded';
@@ -153,12 +151,7 @@ export async function handleTournamentRegistrationPaid(envelope: EventEnvelope):
   }
 
   // ── Amount authority: the PAYMENT, never the catalogue entry_fee ──
-  const pool = getPool();
-  const [paymentRows] = await pool.execute<RowData>(
-    `SELECT id, amount, currency, payment_method, payment_status
-     FROM payment_transactions WHERE id = ?`,
-    [paymentId],
-  );
+  const paymentRows = await entitlementTournamentRepository.findPaymentById(paymentId);
   const payment = (paymentRows as any[])[0];
   if (!payment) {
     log.error({ registrationId, paymentId }, 'Payment transaction missing for tournament entitlement creation');
@@ -271,69 +264,59 @@ export async function handleTournamentRegistrationPaid(envelope: EventEnvelope):
   }
 
   // ── Atomic create, serialised on the registration row ──
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    // Lock the registration so two concurrent deliveries of the same event (or a
-    // redelivery racing the refund path) serialise here; the second one then sees
-    // the entitlements created by the first and skips.
-    await conn.execute<RowData>(
-      'SELECT id FROM tournament_registrations WHERE id = ? FOR UPDATE',
-      [registrationId],
-    );
-    const [dupeRows] = await conn.execute<RowData>(
-      `SELECT id FROM financial_entitlements
-       WHERE source_type = 'tournament' AND source_id = ? LIMIT 1`,
-      [registrationId],
-    );
-    if ((dupeRows as any[]).length > 0) {
-      await conn.rollback();
-      log.info({ registrationId, paymentId }, 'Tournament entitlements already exist (locked check) — idempotent skip');
-      return;
+  let entitlementIds: number[] = [];
+  return withFinancialTransaction(async (conn) => {
+    try {
+      // Lock the registration so two concurrent deliveries of the same event (or a
+      // redelivery racing the refund path) serialise here; the second one then sees
+      // the entitlements created by the first and skips.
+      await entitlementTournamentRepository.lockRegistration(conn, registrationId);
+      const dupeRows = await entitlementTournamentRepository.findEntitlementBySource(conn, registrationId);
+      if (dupeRows.length > 0) {
+        log.info({ registrationId, paymentId }, 'Tournament entitlements already exist (locked check) — idempotent skip');
+        return rolledBack(undefined);
+      }
+
+      entitlementIds = await financialEntitlementService.createEntitlements(inputs, conn);
+
+      await recordAudit({
+        actorId: Number(data?.userId) || null,
+        action: 'TOURNAMENT.ENTITLEMENT_CREATED',
+        entityType: 'tournament_registration',
+        entityId: registrationId,
+        afterState: {
+          entitlementIds: entitlementIds,
+          tournamentId: Number(tournament.id),
+          organisationId: orgId,
+          branchId,
+          paymentId,
+          paymentMethod,
+          currency,
+          grossAmount: gross,
+          commissionAmount: commission,
+          orgNetAmount: orgNet,
+          commissionRate: round2(Number(tournament.commission_rate ?? 0)),
+          entitlementTypes: inputs.map((i) => i.entitlementType),
+        },
+      });
+
+      return committed(undefined);
+    } catch (err) {
+      // uk_fe_source_type (source_type, source_id, entitlement_type) is the final
+      // idempotency guarantee — a duplicate insert from a concurrent worker is a
+      // benign no-op, not a failure.
+      if ((err as any)?.code === 'ER_DUP_ENTRY') {
+        log.info({ registrationId, paymentId }, 'Concurrent tournament entitlement creation detected — idempotent skip');
+        return rolledBack(undefined);
+      }
+      throw err;
     }
-
-    const ids = await financialEntitlementService.createEntitlements(inputs, conn);
-
-    await recordAudit({
-      actorId: Number(data?.userId) || null,
-      action: 'TOURNAMENT.ENTITLEMENT_CREATED',
-      entityType: 'tournament_registration',
-      entityId: registrationId,
-      afterState: {
-        entitlementIds: ids,
-        tournamentId: Number(tournament.id),
-        organisationId: orgId,
-        branchId,
-        paymentId,
-        paymentMethod,
-        currency,
-        grossAmount: gross,
-        commissionAmount: commission,
-        orgNetAmount: orgNet,
-        commissionRate: round2(Number(tournament.commission_rate ?? 0)),
-        entitlementTypes: inputs.map((i) => i.entitlementType),
-      },
-    });
-
-    await conn.commit();
-
+  }, () => {
     log.info(
-      { registrationId, paymentId, tournamentId: tournament.id, orgId, paymentMethod, gross, commission, orgNet, entitlementIds: ids },
+      { registrationId, paymentId, tournamentId: tournament.id, orgId, paymentMethod, gross, commission, orgNet, entitlementIds: entitlementIds },
       'Tournament entitlements created',
     );
-  } catch (err) {
-    await conn.rollback();
-    // uk_fe_source_type (source_type, source_id, entitlement_type) is the final
-    // idempotency guarantee — a duplicate insert from a concurrent worker is a
-    // benign no-op, not a failure.
-    if ((err as any)?.code === 'ER_DUP_ENTRY') {
-      log.info({ registrationId, paymentId }, 'Concurrent tournament entitlement creation detected — idempotent skip');
-      return;
-    }
-    throw err;
-  } finally {
-    conn.release();
-  }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

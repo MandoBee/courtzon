@@ -1,10 +1,8 @@
 import type { PoolConnection } from 'mysql2/promise';
-import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { auditLogRepository } from '../infrastructure/audit-log.repository.js';
+import { executeAuditWrite } from '../infrastructure/audit-failure.observability.js';
 import { createAuditEntry } from '../domain/audit-log-aggregate.js';
 import type { Command, CommandHandler } from '../../../shared/command/command-base.js';
-
-const log = createModuleLogger('audit');
 
 export interface RecordAuditPayload {
   actorId: number | null;
@@ -33,8 +31,10 @@ export const recordAuditHandler: CommandHandler<Command, RecordAuditResult> = {
   execute: async (command, _conn: PoolConnection) => {
     const p = command.payload as unknown as RecordAuditPayload;
     const entry = createAuditEntry(p);
-    try {
-      await auditLogRepository.create({
+    // Existing policy: a failed audit write is reported but does not fail the
+    // command result (callers already tolerate { recorded: false }).
+    const recorded = await executeAuditWrite(
+      () => auditLogRepository.create({
         actorId: entry.actorId,
         action: entry.action,
         entityType: entry.entityType,
@@ -44,12 +44,17 @@ export const recordAuditHandler: CommandHandler<Command, RecordAuditResult> = {
         reason: entry.reason,
         ipAddress: entry.ipAddress,
         userAgent: entry.userAgent,
-      });
-      return { recorded: true };
-    } catch (err) {
-      log.error({ err, action: p.action }, 'audit.record_failed');
-      return { recorded: false };
-    }
+      }),
+      {
+        source: 'audit_command',
+        action: entry.action,
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+        commandId: command.commandId,
+        correlationId: command.correlationId,
+      },
+    );
+    return { recorded };
   },
 
   events: (command, result) => [{

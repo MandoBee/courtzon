@@ -456,7 +456,7 @@ Checks: mobile routes inside AppLayout, BottomNav z-index, notification template
 ## Monitoring & Observability
 
 ### Metrics
-- Prometheus at `GET /metrics` (requires `METRICS_TOKEN` in production)
+- Prometheus at `GET /metrics` (requires dedicated Bearer `METRICS_TOKEN` in production; no query token; `API_DOCS_TOKEN` is separate for docs only)
 - Custom metrics: `courtzon_http_request_duration_seconds`, `courtzon_http_requests_total`
 - Default Node.js metrics: CPU, memory, event loop, GC, handles
 

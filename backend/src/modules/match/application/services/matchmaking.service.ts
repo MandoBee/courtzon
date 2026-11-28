@@ -1,10 +1,8 @@
-import { getPool } from '../../../../database/mysql.js';
 import { eligibilityService } from './eligibility.service.js';
 import { invitationService } from './invitation.service.js';
 import type { MatchCriteria } from '../../domain/match-criteria.vo.js';
+import { matchmakingRepository } from '../../infrastructure/repositories/matchmaking.repository.js';
 import { createModuleLogger } from '../../../../shared/utils/logger.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 const log = createModuleLogger('matchmaking');
 
@@ -33,17 +31,9 @@ export class MatchmakingService {
     sportId: number;
     creatorId: number;
   } | null> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      `SELECT pmd.creator_id, pmd.min_age, pmd.max_age, pmd.target_gender,
-              pmd.target_level_id, m.sport_id
-       FROM public_match_details pmd
-       JOIN matches m ON m.id = pmd.match_id
-       WHERE pmd.match_id = ?`, [matchId]
-    );
-    if (!rows.length) return null;
+    const r = await matchmakingRepository.findPublicMatchCriteria(matchId);
+    if (!r) return null;
 
-    const r = rows[0] as any;
     const { MatchCriteria } = await import('../../domain/match-criteria.vo.js');
     return {
       criteria: new MatchCriteria({

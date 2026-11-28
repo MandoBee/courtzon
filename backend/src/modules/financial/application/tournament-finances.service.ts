@@ -1,6 +1,6 @@
-import { getPool } from '../../../database/mysql.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
 import { tournamentRepository } from '../../tournaments/infrastructure/repositories/tournament.repository.js';
+import { tournamentFinanceRepository } from '../infrastructure/repositories/tournament-finance.repository.js';
 
 /**
  * G11-Tournament Phase 4 — LEDGER-AUTHORITATIVE Tournament Finances / P&L.
@@ -133,13 +133,7 @@ export const tournamentFinancesService = {
   async aggregateForOrganisation(
     orgId: number,
   ): Promise<OrganisationTournamentFinanceAggregate> {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      `SELECT id, currency_code FROM tournaments
-       WHERE organisation_id = ? AND deleted_at IS NULL AND status NOT IN ('cancelled','archived')
-       ORDER BY id`,
-      [orgId],
-    );
+    const rows = await tournamentFinanceRepository.findActiveTournaments(orgId);
     const currencies: Record<string, TournamentLedgerBucket & { tournaments: number; postings: number }> = {};
     for (const row of rows as any[]) {
       const report = await this.compute({ id: Number(row.id), currency_code: row.currency_code ?? 'EGP', organisation_id: orgId } as any);
@@ -161,36 +155,21 @@ export const tournamentFinancesService = {
   },
 
   async compute(t: any): Promise<TournamentFinancialReport> {
-    const pool = getPool();
     const tournamentId = Number(t.id);
     const orgId = t.organisation_id != null ? Number(t.organisation_id) : null;
     const currency = String(t.currency_code ?? 'EGP');
 
     // ── Collect the tournament's ledger source ids (payments + prize awards) ──
-    const [payRows] = await pool.execute<any[]>(
-      `SELECT pt.id FROM payment_transactions pt
-       JOIN tournament_registrations r ON r.id = pt.reference_id
-       WHERE pt.reference_type = 'tournament' AND r.tournament_id = ?`, [tournamentId],
-    );
+    const payRows = await tournamentFinanceRepository.findPaymentIds(tournamentId);
     const paymentIds = (payRows as any[]).map((r) => Number(r.id));
-    const [awardRows] = await pool.execute<any[]>(
-      `SELECT id FROM tournament_prize_awards WHERE tournament_id = ?`, [tournamentId],
-    );
+    const awardRows = await tournamentFinanceRepository.findAwardIds(tournamentId);
     const awardIds = (awardRows as any[]).map((r) => Number(r.id));
     const sourceIds = [...paymentIds, ...awardIds];
 
     // ── Read ALL posted tournament ledger entries for this tournament ──
     let entries: any[] = [];
     if (sourceIds.length > 0) {
-      const inIds = sourceIds.map(() => '?').join(',');
-      const [le] = await pool.execute<any[]>(
-        `SELECT le.event_type, le.side, le.amount, le.organisation_id, c.code AS account_code
-         FROM ledger_entries le
-         JOIN chart_of_accounts c ON c.id = le.chart_account_id
-         WHERE le.source_type = 'tournament' AND le.source_id IN (${inIds})`,
-        sourceIds,
-      );
-      entries = le as any[];
+      entries = await tournamentFinanceRepository.findTournamentLedgerEntries(sourceIds);
     }
 
     // ── Classification (posted ledger only) ──
@@ -243,32 +222,15 @@ export const tournamentFinancesService = {
     const platformCommissionRevenue = round2(czCommissionRevenue - czCommissionRefunds);
 
     // ── Informational counts (never monetary) ──
-    const num = async (sql: string, params: any[] = []) => {
-      const [rows] = await pool.execute<any[]>(sql, params);
-      return round2(Number((rows as any[])[0]?.v ?? 0));
-    };
-    const paidRegistrations = await num(
-      `SELECT COUNT(*) AS v FROM payment_transactions pt
-       JOIN tournament_registrations r ON r.id = pt.reference_id
-       WHERE pt.reference_type = 'tournament' AND r.tournament_id = ? AND pt.payment_status = 'paid'`,
-      [tournamentId],
-    );
-    const sponsorRow = await (async () => {
-      const [rows] = await pool.execute<any[]>(
-        `SELECT
-           SUM(support_type='cash') AS cashCount,
-           SUM(support_type='inkind') AS inkindCount
-         FROM tournament_sponsors WHERE tournament_id = ?`, [tournamentId],
-      );
-      const r = (rows as any[])[0] ?? {};
+    const num = (rows: any[]) => round2(Number(rows[0]?.v ?? 0));
+    const paidRegistrations = num(await tournamentFinanceRepository.countPaidRegistrations(tournamentId));
+    const sponsorRows = await tournamentFinanceRepository.findSponsorCounts(tournamentId);
+    const sponsorRow = (() => {
+      const r = sponsorRows[0] ?? {};
       return { cashSponsors: Number(r.cashCount ?? 0), inKindSponsors: Number(r.inkindCount ?? 0) };
     })();
-    const creditedPrizes = await num(
-      `SELECT COUNT(*) AS v FROM tournament_prize_awards WHERE tournament_id = ? AND status = 'credited'`, [tournamentId],
-    );
-    const inKindPrizes = await num(
-      `SELECT COUNT(*) AS v FROM tournament_prizes WHERE tournament_id = ? AND prize_type <> 'cash'`, [tournamentId],
-    );
+    const creditedPrizes = num(await tournamentFinanceRepository.countCreditedPrizes(tournamentId));
+    const inKindPrizes = num(await tournamentFinanceRepository.countInKindPrizes(tournamentId));
 
     return {
       tournamentId,

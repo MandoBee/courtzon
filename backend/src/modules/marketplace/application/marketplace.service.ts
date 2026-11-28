@@ -6,9 +6,10 @@ import { paymentRepository } from '../../payment/infrastructure/repositories/pay
 import { commissionService } from '../../financial/application/commission.service.js';
 import { organisationService } from '../../organisations/application/organisation.service.js';
 import { walletRepository } from '../../wallet/infrastructure/repositories/wallet.repository.js';
-import { getPool } from '../../../database/mysql.js';
 import { withTransaction } from '../../../database/database.transaction.js';
-import type mysql from 'mysql2/promise';
+import { marketplaceOrderDataRepository } from '../infrastructure/repositories/marketplace-order-data.repository.js';
+import { marketplaceProductDataRepository } from '../infrastructure/repositories/marketplace-product-data.repository.js';
+import { marketplaceSellerDataRepository } from '../infrastructure/repositories/marketplace-seller-data.repository.js';
 import { getPlanNumericLimit } from '../../organisations/application/plan-limits.util.js';
 import { userRepository } from '../../auth/infrastructure/repositories/user.repository.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
@@ -20,8 +21,6 @@ import { rbacRepository } from '../../rbac/infrastructure/repositories/rbac.repo
 
 const log = createModuleLogger('marketplace');
 
-type RowData = mysql.RowDataPacket[];
-
 /**
  * Purchase eligibility: a product is purchasable only when Active AND
  * Marketplace-visible. Hidden products can never be bought through stale UI or
@@ -29,6 +28,16 @@ type RowData = mysql.RowDataPacket[];
  */
 export function isProductPurchasable(product: any): boolean {
   return !!product && product.status === 'active' && Number(product.marketplace_visible) === 1;
+}
+
+/**
+ * Phase 1F-10 — marks a shipping-rate cross-tenant denial for the controller's
+ * audit boundary. It preserves the existing 403 FORBIDDEN response exactly.
+ */
+export class ShippingRateCrossTenantError extends ForbiddenError {
+  constructor(message = 'Not authorized to access this organisation') {
+    super(message);
+  }
 }
 
 export const marketplaceService = {
@@ -220,26 +229,7 @@ export const marketplaceService = {
     if (!orgIds.length) throw new ForbiddenError('Not a seller');
     const product = await repo.findProductById(productId);
     if (!product || !orgIds.includes(Number(product.seller_id))) throw new NotFoundError('Product');
-    const placeholders = orgIds.map(() => '?').join(', ');
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.execute('DELETE FROM cart_items WHERE product_id = ?', [productId]);
-      await conn.execute('DELETE FROM wishlist_items WHERE product_id = ?', [productId]);
-      await conn.execute('UPDATE products SET is_active = 0 WHERE id = ? AND deleted_at IS NULL', [productId]);
-      const [result] = await conn.execute(
-        `UPDATE products SET deleted_at = NOW() WHERE id = ? AND seller_id IN (${placeholders}) AND deleted_at IS NULL`,
-        [productId, ...orgIds],
-      );
-      if (!(result as { affectedRows: number }).affectedRows) throw new NotFoundError('Product');
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    await marketplaceProductDataRepository.deleteSellerProduct(productId, orgIds);
   },
 
   // ── Variants (seller-only management) ──
@@ -554,14 +544,7 @@ export const marketplaceService = {
 
       // Tax for this seller
       let sellerTax = 0;
-      const taxPool = getPool();
-      const [taxRows] = await taxPool.execute<any[]>(
-        `SELECT rate, type FROM tax_rates
-         WHERE is_active = 1 AND (organisation_id = ? OR organisation_id IS NULL)
-         ORDER BY (organisation_id IS NOT NULL) DESC, id ASC
-         LIMIT 1`,
-        [sellerId],
-      );
+      const taxRows = await marketplaceOrderDataRepository.findActiveTaxRate(sellerId);
       if (taxRows.length > 0) {
         const taxRate = taxRows[0];
         if (taxRate.type === 'fixed') {
@@ -1536,11 +1519,7 @@ export const marketplaceService = {
     // but cash orders must stay as 'unpaid' (COD)
     await repo.updateOrderStatus(orderId, 'confirmed');
     if (isCash) {
-      const pool = getPool();
-      await pool.execute(
-        "UPDATE orders SET payment_status = 'unpaid', paid_at = NULL WHERE id = ?",
-        [orderId],
-      );
+      await marketplaceOrderDataRepository.resetCashOrderPaymentStatus(orderId);
     }
 
     await this._recordOrderFinancials(orderId);
@@ -1742,12 +1721,7 @@ export const marketplaceService = {
         // Only close the payment once EVERY order in the checkout group is terminal.
         const siblingsActive = await this._hasActiveGroupSiblings(order, orderId);
         if (!siblingsActive) {
-          await conn.execute(
-            `UPDATE payment_transactions
-             SET payment_status = 'refunded', updated_at = NOW()
-             WHERE id = ? AND payment_status IN ('paid', 'refunded')`,
-            [paymentTxn.id],
-          );
+          await marketplaceOrderDataRepository.markPaymentTransactionRefunded(paymentTxn.id, conn);
         }
 
         await eventBusV2.emit('payment:refunded', {
@@ -1940,11 +1914,7 @@ export const marketplaceService = {
   async getPublicSellerProfile(sellerId: number) {
     const org = await repo.findOrgById(sellerId);
     if (!org) return null;
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT full_name, avatar_url FROM users WHERE id = ?',
-      [org.owner_id]
-    );
+    const rows = await marketplaceSellerDataRepository.findPublicUserProfile(org.owner_id);
     const user = rows[0] as any;
     return {
       id: org.id,
@@ -1957,11 +1927,7 @@ export const marketplaceService = {
   },
 
   async activatePlayerSell(userId: number) {
-    const pool = getPool();
-    await pool.execute(
-      'UPDATE users SET has_activated_selling = 1 WHERE id = ?',
-      [userId]
-    );
+    await marketplaceSellerDataRepository.activateSelling(userId);
     return { success: true };
   },
 
@@ -1969,11 +1935,8 @@ export const marketplaceService = {
     const org = await repo.findOrgByUserId(userId, 'player');
     if (!org) throw new NotFoundError('No player selling account found');
 
-    const pool = getPool();
-    const [result] = await pool.execute<RowData>(
-      `INSERT INTO organisation_upgrade_requests (organisation_id, requested_by, requested_plan_id, status, notes)
-       VALUES (?, ?, ?, 'pending', ?)`,
-      [org.id, userId, data.planId || null, data.notes || null]
+    const requestId = await marketplaceSellerDataRepository.insertUpgradeRequest(
+      org.id, userId, data.planId || null, data.notes || null,
     );
 
     eventBusV2.emit('marketplace:new-seller-registered', {
@@ -1981,18 +1944,11 @@ export const marketplaceService = {
       userId,
       shopName: org.name || '',
     });
-    return { id: (result as any).insertId, status: 'pending' };
+    return { id: requestId, status: 'pending' };
   },
 
   async approveSellerUpgrade(adminUserId: number, orgId: number) {
-    const pool = getPool();
-
-    const [requests] = await pool.execute<RowData>(
-      `SELECT * FROM organisation_upgrade_requests
-       WHERE organisation_id = ? AND status = 'pending'
-       ORDER BY created_at DESC LIMIT 1`,
-      [orgId]
-    );
+    const requests = await marketplaceSellerDataRepository.findPendingUpgradeRequest(orgId);
     const request = requests[0];
     if (!request) throw new NotFoundError('No pending upgrade request');
 
@@ -2008,10 +1964,7 @@ export const marketplaceService = {
       await repo.createSubscription(orgId, request.requested_plan_id);
     }
 
-    await pool.execute(
-      `UPDATE organisation_upgrade_requests SET status = 'approved', approved_by = ?, approved_at = NOW() WHERE id = ?`,
-      [adminUserId, request.id]
-    );
+    await marketplaceSellerDataRepository.approveUpgradeRequest(request.id, adminUserId);
 
     return { success: true, orgId };
   },
@@ -2087,18 +2040,9 @@ export const marketplaceService = {
   },
 
   async getPlayerStatus(userId: number) {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT has_activated_selling FROM users WHERE id = ?',
-      [userId]
-    );
+    const rows = await marketplaceSellerDataRepository.findSellingActivation(userId);
     const active = rows.length > 0 && !!(rows[0] as any).has_activated_selling;
-    const [countRows] = await pool.execute<RowData>(
-      `SELECT COUNT(*) AS cnt FROM products
-       WHERE seller_user_id = ? AND seller_type = 'player' AND status = 'active' AND deleted_at IS NULL`,
-      [userId]
-    );
-    const activeProductCount = Number((countRows[0] as any)?.cnt ?? 0);
+    const activeProductCount = await marketplaceProductDataRepository.countActivePlayerProducts(userId);
     // P2-5: expose the seller's authorised organisations so a multi-org seller
     // can select which organisation to view/request settlement for.
     const orgRows = await repo.findSellerOrgsForUser(userId);
@@ -2112,96 +2056,51 @@ export const marketplaceService = {
   // ── Player Products ──
 
   async listPlayerProducts(userId: number, status?: string) {
-    const pool = getPool();
-    const params: any[] = [userId];
-    let statusClause = '';
-    if (status) { statusClause = 'AND p.status = ?'; params.push(status); }
-    const [rows] = await pool.execute<RowData>(
-      `SELECT p.id, p.name, p.description, p.price, p.condition_status, p.images, p.status,
-              p.created_at, p.updated_at, p.category_id, p.sport_id, p.brand_id,
-              GROUP_CONCAT(pt.tag_id) as tag_ids
-       FROM products p
-       LEFT JOIN product_tags pt ON pt.product_id = p.id
-       WHERE p.seller_user_id = ? AND p.seller_type = 'player' AND p.deleted_at IS NULL ${statusClause}
-       GROUP BY p.id
-       ORDER BY p.created_at DESC`,
-      params
-    );
-    return rows;
+    return marketplaceProductDataRepository.listPlayerProducts(userId, status);
   },
 
   async createPlayerProduct(userId: number, data: any) {
-    const pool = getPool();
-    const [countRows] = await pool.execute<RowData>(
-      `SELECT COUNT(*) AS cnt FROM products
-       WHERE seller_user_id = ? AND seller_type = 'player'
-         AND status = 'active' AND deleted_at IS NULL`,
-      [userId]
-    );
-    const activeCount = Number((countRows[0] as any).cnt);
+    const activeCount = await marketplaceProductDataRepository.countActivePlayerProducts(userId);
     if (activeCount >= 5) {
       throw new ConflictError('You can have at most 5 active products. Mark some as sold first.');
     }
 
     const imagesJson = data.images?.length ? JSON.stringify(data.images) : null;
-    const [result] = await pool.execute<RowData>(
-      `INSERT INTO products (seller_user_id, seller_type, category_id, sport_id, brand_id, name, description, price,
-         currency_code, quantity, status, condition_status, images)
-       VALUES (?, 'player', ?, ?, ?, ?, ?, ?, 'EGP', 1, 'pending', ?, ?)`,
-      [userId, data.categoryId, data.sportId || null, data.brandId || null, data.name, data.description || null, data.price, data.conditionStatus || null, imagesJson]
-    );
-    const id = (result as any).insertId;
+    const id = await marketplaceProductDataRepository.insertPlayerProduct({
+      userId,
+      categoryId: data.categoryId,
+      sportId: data.sportId || null,
+      brandId: data.brandId || null,
+      name: data.name,
+      description: data.description || null,
+      price: data.price,
+      conditionStatus: data.conditionStatus || null,
+      imagesJson,
+    });
     if (data.tagIds?.length) {
       await repo.setProductTags(id, data.tagIds);
     }
-    const [rows] = await pool.execute<RowData>('SELECT * FROM products WHERE id = ?', [id]);
-    return rows[0];
+    return marketplaceProductDataRepository.findPlayerProductById(id);
   },
 
   async updatePlayerProduct(userId: number, productId: number, data: any) {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>(
-      'SELECT id FROM products WHERE id = ? AND seller_user_id = ? AND seller_type = \'player\' AND deleted_at IS NULL',
-      [productId, userId]
-    );
+    const existing = await marketplaceProductDataRepository.findOwnedPlayerProductId(productId, userId);
     if (!existing.length) throw new NotFoundError('Product not found');
 
-    const updates: string[] = [];
-    const params: any[] = [];
-    if (data.name !== undefined) { updates.push('name = ?'); params.push(data.name); }
-    if (data.description !== undefined) { updates.push('description = ?'); params.push(data.description); }
-    if (data.price !== undefined) { updates.push('price = ?'); params.push(data.price); }
-    if (data.categoryId !== undefined) { updates.push('category_id = ?'); params.push(data.categoryId); }
-    if (data.sportId !== undefined) { updates.push('sport_id = ?'); params.push(data.sportId || null); }
-    if (data.brandId !== undefined) { updates.push('brand_id = ?'); params.push(data.brandId || null); }
-    if (data.conditionStatus !== undefined) { updates.push('condition_status = ?'); params.push(data.conditionStatus); }
-    if (data.images !== undefined) { updates.push('images = ?'); params.push(data.images?.length ? JSON.stringify(data.images) : null); }
-
-    if (updates.length) {
-      params.push(productId);
-      await pool.execute(`UPDATE products SET ${updates.join(', ')} WHERE id = ?`, params);
-    }
+    await marketplaceProductDataRepository.updatePlayerProduct(productId, data);
 
     if (data.tagIds !== undefined) {
       await repo.setProductTags(productId, data.tagIds);
     }
 
-    const [rows] = await pool.execute<RowData>('SELECT * FROM products WHERE id = ?', [productId]);
-    return rows[0];
+    return marketplaceProductDataRepository.findPlayerProductById(productId);
   },
 
   async markPlayerProductSold(userId: number, productId: number) {
-    const pool = getPool();
-    const [existing] = await pool.execute<RowData>(
-      'SELECT id FROM products WHERE id = ? AND seller_user_id = ? AND seller_type = \'player\' AND deleted_at IS NULL',
-      [productId, userId]
-    );
+    const existing = await marketplaceProductDataRepository.findOwnedPlayerProductId(productId, userId);
     if (!existing.length) throw new NotFoundError('Product not found');
 
-    await pool.execute(
-      'UPDATE products SET status = \'sold\' WHERE id = ?',
-      [productId]
-    );
+    await marketplaceProductDataRepository.markPlayerProductSold(productId);
   },
 
   async updateSellerOrg(userId: number, data: { organisationId?: number; name?: string; description?: string; email?: string; phone?: string; website?: string; crNumber?: string; taxId?: string; isVatRegistered?: boolean; financialDetails?: any }) {
@@ -2300,26 +2199,7 @@ export const marketplaceService = {
   async adminDeleteProduct(productId: number) {
     const product = await repo.findProductById(productId);
     if (!product) throw new NotFoundError('Product');
-    const pool = getPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.execute('DELETE FROM cart_items WHERE product_id = ?', [productId]);
-      await conn.execute('DELETE FROM wishlist_items WHERE product_id = ?', [productId]);
-      await conn.execute('UPDATE products SET is_active = 0 WHERE id = ? AND deleted_at IS NULL', [productId]);
-      const [result] = await conn.execute(
-        'UPDATE products SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
-        [productId],
-      );
-      if (!(result as { affectedRows: number }).affectedRows) throw new NotFoundError('Product');
-      await conn.commit();
-      return true;
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    return marketplaceProductDataRepository.adminDeleteProduct(productId);
   },
 
   async adminListOrders(filters: { status?: string; search?: string; sellerId?: number; page: number; limit: number }) {
@@ -2401,24 +2281,112 @@ export const marketplaceService = {
     return repo.findCitiesByProvince(provinceId);
   },
 
-  // ── Shipping Rates (Seller) ──
-  async getSellerShippingRates(sellerId: number) {
-    return repo.findShippingRatesBySeller(sellerId);
+  // ── Shipping Rates (Seller) ──────────────────────────────────────────────
+  // CZ-048 — the actor's identity is authoritative. Any `orgId` supplied by a
+  // client is only a REQUESTED scope: it is validated against the organisations
+  // the actor actually owns / holds a role in (or bypassed for a genuine
+  // platform admin) before it may narrow a query or become a seller id.
+  async _resolveSellerRateScope(userId: number, requestedOrgId?: number | string | null) {
+    const sellerIds = await this._resolveSellerOrgIds(userId);
+    const isAdmin = await repo.isPlatformAdmin(userId);
+
+    const raw = requestedOrgId === undefined || requestedOrgId === null || requestedOrgId === ''
+      ? null
+      : Number(requestedOrgId);
+    if (raw !== null && (!Number.isSafeInteger(raw) || raw <= 0)) {
+      throw new ValidationError('Invalid organisation scope');
+    }
+
+    if (raw !== null) {
+      if (!isAdmin && !sellerIds.includes(raw)) {
+        throw new ShippingRateCrossTenantError();
+      }
+      return { sellerIds: [raw], requestedSellerId: raw, isAdmin };
+    }
+
+    if (!isAdmin && !sellerIds.length) throw new ForbiddenError('Not a seller');
+    return { sellerIds, requestedSellerId: null, isAdmin };
   },
 
-  async createSellerShippingRate(sellerId: number, data: any) {
-    return repo.createShippingRate({ sellerId, ...data });
+  /** Single seller id for a mutation; explicit scope required when ambiguous. */
+  async _resolveSellerRateTarget(userId: number, requestedOrgId?: number | string | null) {
+    const scope = await this._resolveSellerRateScope(userId, requestedOrgId);
+    if (scope.requestedSellerId !== null) return scope.requestedSellerId;
+    if (scope.sellerIds.length === 1) return scope.sellerIds[0];
+    if (scope.isAdmin) throw new ValidationError('organisationId is required for platform administrators');
+    throw new ValidationError('organisationId is required when a seller manages multiple organisations');
   },
 
-  async updateSellerShippingRate(id: number, sellerId: number, data: any) {
-    const ok = await repo.updateShippingRate(id, sellerId, data);
+  /** The owner is read from the persisted row — never from the request. */
+  async _resolveRateOwnerForActor(userId: number, rateId: number) {
+    const rate = await repo.findShippingRateById(rateId);
+    if (!rate) throw new NotFoundError('Shipping rate');
+    const ownerId = Number(rate.seller_id);
+    const scope = await this._resolveSellerRateScope(userId, null);
+    if (!scope.isAdmin && !scope.sellerIds.includes(ownerId)) {
+      throw new ShippingRateCrossTenantError('Not authorized to modify this shipping rate');
+    }
+    return ownerId;
+  },
+
+  async getSellerShippingRates(userId: number, requestedOrgId?: number | string | null) {
+    const scope = await this._resolveSellerRateScope(userId, requestedOrgId);
+    if (!scope.sellerIds.length) {
+      throw new ValidationError('organisationId is required to view shipping rates');
+    }
+    return repo.findShippingRatesBySellers(scope.sellerIds);
+  },
+
+  /**
+   * Phase 1F-9 — platform-administration read path for the Admin Shipping Rates
+   * page. The route guard already enforces the strict platform-admin boundary;
+   * this method never consults seller approval or seller-role scope. The target
+   * organisation is resolved from persisted data, and rate retrieval reuses the
+   * same repository query as the seller path.
+   */
+  async getAdminShippingRates(userId: number, requestedOrgId?: number | string | null) {
+    if (!userId || !Number.isFinite(Number(userId)) || Number(userId) <= 0) {
+      throw new ForbiddenError('Not authorized to view shipping rates');
+    }
+    const orgId = Number(requestedOrgId);
+    if (!Number.isSafeInteger(orgId) || orgId <= 0) {
+      throw new ValidationError('Invalid organisation scope');
+    }
+    const organisation = await repo.findOrgById(orgId);
+    if (!organisation) throw new NotFoundError('Organisation');
+    return repo.findShippingRatesBySellers([orgId]);
+  },
+
+  async createSellerShippingRate(userId: number, data: any) {
+    const sellerId = await this._resolveSellerRateTarget(userId, data?.orgId);
+    // Only canonical columns are persisted — the client `orgId` is never copied.
+    const id = await repo.createShippingRate({
+      sellerId,
+      provinceId: data.provinceId ?? null,
+      cityId: data.cityId ?? null,
+      price: data.price,
+      estimatedDays: data.estimatedDays ?? null,
+    });
+    return { id, sellerId };
+  },
+
+  async updateSellerShippingRate(id: number, userId: number, data: any) {
+    const sellerId = await this._resolveRateOwnerForActor(userId, id);
+    const ok = await repo.updateShippingRate(id, sellerId, {
+      provinceId: data.provinceId,
+      cityId: data.cityId,
+      price: data.price,
+      estimatedDays: data.estimatedDays,
+    });
     if (!ok) throw new NotFoundError('Shipping rate');
-    return repo.findShippingRatesBySeller(sellerId);
+    return { sellerId };
   },
 
-  async deleteSellerShippingRate(id: number, sellerId: number) {
+  async deleteSellerShippingRate(id: number, userId: number) {
+    const sellerId = await this._resolveRateOwnerForActor(userId, id);
     const ok = await repo.deleteShippingRate(id, sellerId);
     if (!ok) throw new NotFoundError('Shipping rate');
+    return { sellerId };
   },
 
   // ── Check Shipping ──

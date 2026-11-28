@@ -193,9 +193,19 @@ export async function refreshHandler(request: FastifyRequest, reply: FastifyRepl
   if (!refreshToken) {
     return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Missing refresh token' });
   }
-  const result = await authService.refresh(refreshToken);
-  setAuthCookies(reply, result.session.sessionToken, result.session.refreshToken);
-  return reply.send(sanitizeAuthPayload(result));
+  try {
+    const result = await authService.refresh(refreshToken);
+    setAuthCookies(reply, result.session.sessionToken, result.session.refreshToken);
+    return reply.send(sanitizeAuthPayload(result));
+  } catch (error) {
+    // P4-02 / B5 — a rejected refresh must never leave stale auth cookies
+    // behind. Clear them only for authentication/authorisation failures;
+    // unexpected server errors keep the existing error handler behaviour.
+    if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403)) {
+      clearAuthCookies(reply);
+    }
+    throw error;
+  }
 }
 
 export async function logoutHandler(request: FastifyRequest, reply: FastifyReply) {

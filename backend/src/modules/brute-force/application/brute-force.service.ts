@@ -1,13 +1,10 @@
 import { getRedisClient } from '../../../infrastructure/redis/redis.client.js';
-import { getPool } from '../../../database/mysql.js';
+import { bruteForceSettingsRepository } from '../infrastructure/repositories/brute-force-settings.repository.js';
 
 async function getSetting(key: string, fallback: number): Promise<number> {
   try {
-    const pool = getPool();
-    const [rows] = await pool.execute<any[]>(
-      'SELECT value FROM system_settings WHERE `key` = ? LIMIT 1', [key]
-    );
-    if (rows.length) return parseInt(rows[0].value, 10) || fallback;
+    const value = await bruteForceSettingsRepository.findValueByKey(key);
+    if (value !== undefined) return parseInt(value, 10) || fallback;
   } catch {}
   return fallback;
 }

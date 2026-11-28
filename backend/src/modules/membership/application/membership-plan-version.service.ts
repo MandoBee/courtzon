@@ -1,4 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
 import { conflictError, notFoundError, validationError } from './membership-p1.errors.js';
 import { membershipP1Repository } from '../infrastructure/repositories/membership-p1.repository.js';
 import { membershipP2Repository } from '../infrastructure/repositories/membership-p2.repository.js';
@@ -7,8 +6,6 @@ import { normalizeCancellationRefundPolicy } from '../domain/membership-p2.types
 import { round2, todayISO } from '../domain/membership-p2.types.js';
 import { computeFixedTermWindow, computeFirstTermAmount } from '../domain/membership-p3.types.js';
 import type { PlanVersionP1Input, CreateMembershipPlanP1Input } from '../presentation/membership-p1.dto.js';
-
-type Row = import('mysql2').RowDataPacket[];
 
 const DEFAULT_DURATIONS = ['monthly', 'quarterly', 'semi_annual', 'annual'];
 const DEFAULT_PAYMENT_METHODS = ['cash', 'card'];
@@ -26,13 +23,8 @@ async function assertOrgOwnsPlan(orgId: number, planId: number): Promise<void> {
 
 async function assertBranchIdsBelongToOrg(orgId: number, branchIds: number[]): Promise<void> {
   if (!branchIds.length) return;
-  const pool = getPool();
-  const placeholders = branchIds.map(() => '?').join(', ');
-  const [rows] = await pool.execute<Row>(
-    `SELECT COUNT(*) AS c FROM branches WHERE id IN (${placeholders}) AND organisation_id = ? AND deleted_at IS NULL`,
-    [...branchIds, orgId],
-  );
-  if (Number((rows[0] as { c: number }).c) !== branchIds.length) {
+  const count = await membershipP1Repository.countBranchesOwnedByOrg(orgId, branchIds);
+  if (count !== branchIds.length) {
     throw validationError('One or more branches do not belong to this organisation');
   }
 }

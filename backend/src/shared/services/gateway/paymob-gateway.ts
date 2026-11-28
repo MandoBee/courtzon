@@ -27,6 +27,8 @@ export class PaymobGateway implements PaymentGateway {
 
   private static readonly LIVE_BASE_URL = 'https://accept.paymob.com';
   private static readonly ALLOWED_BASE_URLS = new Set<string>(['https://accept.paymob.com']);
+  /** Paymob docs specify regional Unified Checkout hosts. This deployment uses Egypt/EGP. */
+  private static readonly CHECKOUT_BASE_URL = 'https://eg.checkout.paymob.com';
 
   constructor(config: GatewayConfig) {
     this.config = config;
@@ -58,6 +60,9 @@ export class PaymobGateway implements PaymentGateway {
       body: JSON.stringify({ api_key: this.config.apiKey }),
       signal: AbortSignal.timeout(8000),
     });
+    if (!res.ok) {
+      throw new Error(`Paymob auth token request failed (HTTP ${res.status})`);
+    }
     const data = await res.json() as any;
     if (!data.token) throw new Error('Paymob auth token not returned');
     this.cachedToken = data.token;
@@ -112,6 +117,14 @@ export class PaymobGateway implements PaymentGateway {
         signal: AbortSignal.timeout(12000),
       });
 
+      if (!response.ok) {
+        return {
+          success: false,
+          transactionId: '',
+          status: 'failed',
+          errorMessage: `Paymob intention request failed (HTTP ${response.status})`,
+        };
+      }
       const data = await response.json() as any;
 
       if (!data.id || !data.client_secret) {
@@ -135,7 +148,7 @@ export class PaymobGateway implements PaymentGateway {
         gatewayReference: paymobOrderId,
         clientSecret,
         intentionId,
-        paymentUrl: `${this.baseUrl}/unifiedcheckout/?publicKey=${publicKey}&clientSecret=${clientSecret}`,
+        paymentUrl: `${PaymobGateway.CHECKOUT_BASE_URL}/unifiedcheckout/?publicKey=${publicKey}&clientSecret=${clientSecret}`,
         status: 'pending',
         rawResponse: data,
       };
@@ -157,6 +170,9 @@ export class PaymobGateway implements PaymentGateway {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ api_key: this.config.apiKey }),
       });
+      if (!tokenRes.ok) {
+        return { success: false, refundId: '', status: 'failed', errorMessage: `Paymob refund auth failed (HTTP ${tokenRes.status})` };
+      }
       const tokenData = await tokenRes.json() as any;
       const authToken = tokenData.token;
 
@@ -172,6 +188,9 @@ export class PaymobGateway implements PaymentGateway {
           amount_cents: Math.round(request.amount * 100),
         }),
       });
+      if (!refundRes.ok) {
+        return { success: false, refundId: '', status: 'failed', errorMessage: `Paymob refund request failed (HTTP ${refundRes.status})` };
+      }
       const refundData = await refundRes.json() as any;
 
       return {
@@ -357,6 +376,16 @@ export class PaymobGateway implements PaymentGateway {
       return false;
     }
     const crypto = await import('node:crypto');
+    // Constant-time comparison for equal-length hex digests. Non-hex or
+    // wrong-length signatures are rejected before timingSafeEqual (B5).
+    const safeEqualHex = (computed: string, received: string): boolean => {
+      if (computed.length !== received.length || !/^[0-9a-f]+$/.test(received)) return false;
+      try {
+        return crypto.timingSafeEqual(Buffer.from(computed, 'hex'), Buffer.from(received, 'hex'));
+      } catch {
+        return false;
+      }
+    };
 
     const data = payload as Record<string, unknown>;
 
@@ -400,7 +429,7 @@ export class PaymobGateway implements PaymentGateway {
       // Fail closed on a non-string signature (null/undefined/number): never
       // throw from the verifier — the webhook must be rejected, not 500.
       const expected = typeof signature === 'string' ? signature : '';
-      const match = computed === expected;
+      const match = safeEqualHex(computed, expected);
       if (!match) {
         console.error('Intention API HMAC mismatch', {
           computed: computed.slice(0, 20),
@@ -432,7 +461,7 @@ export class PaymobGateway implements PaymentGateway {
       .update(concatStr)
       .digest('hex');
     const expected = typeof signature === 'string' ? signature : '';
-    const match = computed === expected;
+    const match = safeEqualHex(computed, expected);
     if (!match) {
       console.error('Accept API HMAC mismatch', { computed: computed.slice(0, 20), received: expected.slice(0, 20) });
     }
@@ -482,7 +511,7 @@ export class PaymobGateway implements PaymentGateway {
           `${this.baseUrl}/api/acceptance/transactions`,
           { headers: { Authorization: `Bearer ${authToken}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
         );
-        const txnBody = await txnRes.json() as any;
+        const txnBody = txnRes.ok ? await txnRes.json() as any : {};
         const txnList: any[] = txnBody?.results ?? (Array.isArray(txnBody) ? txnBody : []);
 
         if (txnList.length > 0) {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createModuleLogger } from "../shared/utils/logger.js";
+import { isStrongProductionToken } from "../shared/security/token-strength.js";
 
 const log = createModuleLogger('env');
 
@@ -89,6 +90,7 @@ const envSchema = z.object({
   RELAX_RATE_LIMIT: z.string().optional(),
   ENABLE_API_DOCS: z.string().optional(),
   METRICS_TOKEN: z.string().optional(),
+  API_DOCS_TOKEN: z.string().optional(),
   BACKUP_ENCRYPTION_KEY: z.string().optional(),
 });
 
@@ -120,6 +122,36 @@ if (isProd) {
       log.error("PAYMOB_SANDBOX must be explicitly set when using PAYMOB in production");
       process.exit(1);
     }
+    // All five variables are actually consumed by the gateway (auth, intention,
+    // checkout widget, integration id, webhook HMAC). Presence is checked here;
+    // values are never logged and credential scope is not inferred.
+    const requiredPaymobKeys = [
+      'PAYMOB_API_KEY',
+      'PAYMOB_SECRET',
+      'PAYMOB_PUBLIC_KEY',
+      'PAYMOB_MERCHANT_ID',
+      'PAYMOB_HMAC_SECRET',
+    ] as const;
+    for (const key of requiredPaymobKeys) {
+      if (!parsed.data[key]?.trim()) {
+        log.error(`${key} is required in production when PAYMENT_GATEWAY_PROVIDER=paymob`);
+        process.exit(1);
+      }
+    }
+  }
+  // SEC-001: /metrics is always registered. In production it must not be reachable
+  // without an explicit token, so require a strong METRICS_TOKEN at startup.
+  // The token value is never logged.
+  if (!isStrongProductionToken(parsed.data.METRICS_TOKEN)) {
+    log.error("METRICS_TOKEN must be set to a strong, non-placeholder value of at least 32 characters in production");
+    process.exit(1);
+  }
+  // SEC-002: API docs are disabled by default in production. When explicitly enabled,
+  // require a dedicated, strong API_DOCS_TOKEN. No fallback to METRICS_TOKEN.
+  const enableApiDocs = parsed.data.ENABLE_API_DOCS === 'true';
+  if (enableApiDocs && !isStrongProductionToken(parsed.data.API_DOCS_TOKEN)) {
+    log.error("API_DOCS_TOKEN must be set to a strong, non-placeholder value of at least 32 characters when ENABLE_API_DOCS=true in production");
+    process.exit(1);
   }
 }
 

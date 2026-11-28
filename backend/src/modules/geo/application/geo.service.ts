@@ -1,5 +1,7 @@
 import { countriesRepository } from '../../countries/infrastructure/repositories/countries.repository.js';
 import { currenciesRepository } from '../../currencies/infrastructure/repositories/currencies.repository.js';
+import { geoCountryLookupRepository } from '../infrastructure/repositories/geo-country-lookup.repository.js';
+import { geoPlatformSettingsRepository } from '../infrastructure/repositories/geo-platform-settings.repository.js';
 import { isValidPublicIp } from '../../../shared/utils/client-ip.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 
@@ -20,12 +22,7 @@ let platformDefaultCache: DetectedCurrency | null = null;
 async function loadPlatformDefaultCurrency(): Promise<DetectedCurrency> {
   if (platformDefaultCache) return platformDefaultCache;
   try {
-    const { getPool } = await import('../../../database/mysql.js');
-    const pool = getPool();
-    const [rows] = await pool.execute(
-      `SELECT value FROM system_settings WHERE setting_key = 'platform.default_currency' LIMIT 1`,
-    ) as [{ value?: string }[], unknown];
-    const raw = rows[0]?.value;
+    const raw = await geoPlatformSettingsRepository.findDefaultCurrencyValue();
     let code = 'EGP';
     if (typeof raw === 'string') {
       try {
@@ -64,13 +61,7 @@ const IP_GEO_TTL_MS = 60 * 60 * 1000;
 
 async function isoForDefaultCurrency(currencyCode: string): Promise<string | null> {
   try {
-    const { getPool } = await import('../../../database/mysql.js');
-    const pool = getPool();
-    const [rows] = await pool.execute(
-      `SELECT iso_code FROM countries WHERE default_currency = ? AND is_active = TRUE ORDER BY sort_order, id LIMIT 1`,
-      [currencyCode.toUpperCase()],
-    ) as [{ iso_code?: string }[], unknown];
-    const iso = rows[0]?.iso_code;
+    const iso = await geoCountryLookupRepository.findActiveIsoByDefaultCurrency(currencyCode);
     return iso ? String(iso).toUpperCase() : null;
   } catch {
     return currencyCode === 'EGP' ? 'EG' : null;

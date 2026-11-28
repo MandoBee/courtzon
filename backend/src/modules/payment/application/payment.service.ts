@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { paymentRepository, type RefundIntent } from '../infrastructure/repositories/payment.repository.js';
+import { paymentStatusRepository } from '../infrastructure/repositories/payment-status.repository.js';
 import { paymentGateway } from '../../../shared/services/gateway/gateway-factory.js';
 import type { RefundState } from '../../../shared/services/gateway/payment-gateway.types.js';
 import { walletService } from '../../wallet/application/wallet.service.js';
@@ -9,7 +10,6 @@ import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.j
 import { withTransaction } from '../../../database/database.transaction.js';
 import type { ChargeInput } from '../presentation/payment.dto.js';
 import type mysql from 'mysql2/promise';
-import { getPool } from '../../../database/mysql.js';
 import { getRedisClient } from '../../../infrastructure/redis/redis.client.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
@@ -20,8 +20,6 @@ import type { Command } from '../../../shared/command/command-base.js';
 
 
 const log = createModuleLogger('payment');
-
-type RowData = mysql.RowDataPacket[];
 
 const FINAL_STATES = new Set(['paid', 'failed', 'cancelled', 'expired', 'refunded']);
 
@@ -137,7 +135,6 @@ export class PaymentService {
       }
     }
 
-    const pool = getPool();
     const wallet = await walletRepository.findByUserId(userId);
     if (!wallet) {
       throw new NotFoundError('Wallet not found');
@@ -502,12 +499,7 @@ export class PaymentService {
       const result = await withTransaction(async (conn) => {
         const transaction = await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn);
         if (!transaction) throw new NotFoundError('Payment transaction');
-        const [updateResult] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE payment_transactions
-           SET payment_status = ?, cancelled_at = NOW(), updated_at = NOW()
-           WHERE id = ? AND payment_status NOT IN ('paid', 'failed', 'cancelled', 'expired', 'refunded')`,
-          [newStatus, transaction.id],
-        );
+        const updateResult = await paymentStatusRepository.cancelPending(transaction.id, newStatus, conn);
         if (updateResult.affectedRows > 0) {
           log.info({ traceId, txnId: transaction.id, status: newStatus }, 'Payment cancelled/expired via webhook');
           const refId = transaction.reference_id || transaction.order_id || transaction.booking_id || null;
@@ -686,12 +678,7 @@ export class PaymentService {
     }
 
     // Update payment status (safe conditional — only if still mutable)
-    const [updateResult] = await conn.execute<mysql.ResultSetHeader>(
-      `UPDATE payment_transactions
-       SET payment_status = ?, paid_at = IF(? = 'paid', NOW(), paid_at), updated_at = NOW()
-       WHERE id = ? AND payment_status NOT IN ('paid', 'failed', 'cancelled', 'expired', 'refunded')`,
-      [newStatus, newStatus, transaction.id],
-    );
+    const updateResult = await paymentStatusRepository.markOutcome(transaction.id, newStatus, conn);
 
     if (updateResult.affectedRows === 0) {
       // Another process beat us — idempotent exit
@@ -704,12 +691,7 @@ export class PaymentService {
     //   1. published_events is written atomically with the status update
     //   2. emit()'s own onAfterCommit fires in-memory handlers (booking listener,
     //      notification engine, socket publisher) after commit — no nested hook nesting.
-    const [freshRows] = await conn.execute<RowData>(
-      `SELECT id, reference_type, reference_id, booking_id, order_id, user_id,
-              amount, payment_method, currency
-       FROM payment_transactions WHERE id = ? LIMIT 1`,
-      [transaction.id],
-    );
+    const freshRows = await paymentStatusRepository.findOutcomeProjection(transaction.id, conn);
     const fresh = (freshRows as any[])[0] || transaction;
     const refId = fresh.reference_id || fresh.order_id || fresh.booking_id || null;
     const commonMeta = {
@@ -973,12 +955,7 @@ export class PaymentService {
           description: reason || `Refund for payment #${paymentId}`,
         }, conn);
 
-        const [result] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE payment_transactions
-           SET payment_status = 'refunded', updated_at = NOW()
-           WHERE id = ? AND payment_status = 'paid'`,
-          [paymentId],
-        );
+        const result = await paymentStatusRepository.markWalletRefunded(paymentId, conn);
         if (result.affectedRows === 0) {
           throw new Error(`Payment ${paymentId} is not in 'paid' state — cannot mark refunded`);
         }
@@ -1055,11 +1032,10 @@ export class PaymentService {
         currency: op.currency,
         paymentAmount: Number((locked as any).amount),
       });
-      await conn.execute(
-        `UPDATE payment_transactions
-         SET gateway_response = ?, updated_at = NOW()
-         WHERE id = ? AND payment_status = 'paid'`,
-        [paymentRepository.writeGatewayResponse((locked as any).gateway_response, intent), paymentId],
+      await paymentStatusRepository.writeRefundIntent(
+        paymentId,
+        paymentRepository.writeGatewayResponse((locked as any).gateway_response, intent),
+        conn,
       );
       return intent;
     });
@@ -1416,11 +1392,13 @@ export class PaymentService {
       if (!allocation) throw new ConflictError(`Allocation ${op.allocationId} not found`);
 
       const newRefunded = Math.min(allocation.grossAmount, r2(allocation.refundedAmount + op.amount));
-      await conn.execute(
-        `UPDATE payment_allocations
-         SET refunded_amount = ?, status = ?, updated_at = NOW()
-         WHERE id = ?`,
-        [newRefunded, newRefunded >= allocation.grossAmount - 0.001 ? 'refunded' : newRefunded > 0 ? 'partially_refunded' : 'allocated', op.allocationId],
+      // The repository owns the allocation update; the round2 balance and
+      // status choice below remain application business rules.
+      await paymentStatusRepository.markAllocationRefunded(
+        op.allocationId,
+        newRefunded,
+        newRefunded >= allocation.grossAmount - 0.001 ? 'refunded' : newRefunded > 0 ? 'partially_refunded' : 'allocated',
+        conn,
       );
 
       const totalRefunded = await paymentAllocationRepository.sumRefundedByPayment(op.paymentId, conn);
@@ -1437,12 +1415,10 @@ export class PaymentService {
       await paymentRepository.writeAllocationRefundIntent(op.paymentId, payment.gateway_response, op.idempotencyKey, completed, conn);
 
       if (remaining <= 0.01 || (payment.payment_status === 'paid' && remaining <= 0.01)) {
-        const [upd] = await conn.execute<mysql.ResultSetHeader>(
-          `UPDATE payment_transactions SET payment_status = 'refunded', updated_at = NOW(), cancelled_at = COALESCE(cancelled_at, NOW())
-           WHERE id = ? AND payment_status = 'paid'`,
-          [op.paymentId],
-        );
-        void upd; // final status flip (once); per-line accounting below covers the whole amount.
+        const upd = await paymentStatusRepository.markRefundedById(op.paymentId, conn);
+        // The final status flip is repository-owned and applied once;
+        // per-line accounting below covers the whole returned amount.
+        void upd; // final status flip (once); never re-emitted for intermediate partials.
       }
 
       // R5-D2-C — ONE canonical per-refund-line accounting signal per allocation
@@ -1496,11 +1472,10 @@ export class PaymentService {
         executedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await conn.execute(
-        `UPDATE payment_transactions
-         SET gateway_response = ?, updated_at = NOW()
-         WHERE id = ? AND payment_status = 'paid'`,
-        [paymentRepository.writeGatewayResponse((locked as any).gateway_response, armed), op.paymentId],
+      await paymentStatusRepository.writeRefundIntent(
+        op.paymentId,
+        paymentRepository.writeGatewayResponse((locked as any).gateway_response, armed),
+        conn,
       );
       return { kind: 'armed' as const };
     });
@@ -1534,11 +1509,10 @@ export class PaymentService {
           executedAt: null,
           updatedAt: new Date().toISOString(),
         };
-        await conn.execute(
-          `UPDATE payment_transactions
-           SET gateway_response = ?, updated_at = NOW()
-           WHERE id = ? AND payment_status = 'paid'`,
-          [paymentRepository.writeGatewayResponse((locked as any).gateway_response, cleared), op.paymentId],
+        await paymentStatusRepository.writeRefundIntent(
+          op.paymentId,
+          paymentRepository.writeGatewayResponse((locked as any).gateway_response, cleared),
+          conn,
         );
       });
       log.error({ traceId: op.traceId, paymentId: op.paymentId, gatewayError: result.errorMessage }, 'Gateway refund failed (arm cleared)');
@@ -1587,11 +1561,10 @@ export class PaymentService {
         gatewayRefundId: state.gatewayRefundId ?? cur.gatewayRefundId,
         updatedAt: new Date().toISOString(),
       };
-      const [updated] = await conn.execute<mysql.ResultSetHeader>(
-        `UPDATE payment_transactions
-         SET payment_status = 'refunded', gateway_response = ?, updated_at = NOW()
-         WHERE id = ? AND payment_status = 'paid'`,
-        [paymentRepository.writeGatewayResponse((locked as any).gateway_response, completed), op.paymentId],
+      const updated = await paymentStatusRepository.finalizeRefund(
+        op.paymentId,
+        paymentRepository.writeGatewayResponse((locked as any).gateway_response, completed),
+        conn,
       );
       if (updated.affectedRows === 0) {
         // Under the row lock this must not happen; guard anyway so a state
@@ -1671,10 +1644,7 @@ export class PaymentService {
 
         // Paymob confirms NOT paid → safe to expire locally.
         await withTransaction(async (conn) => {
-          await conn.execute(
-            `UPDATE payment_transactions SET payment_status = 'expired', expired_at = NOW(), updated_at = NOW() WHERE id = ? AND payment_status NOT IN ('paid', 'failed', 'cancelled', 'expired', 'refunded')`,
-            [ptx.id],
-          );
+          await paymentStatusRepository.expireConfirmed(ptx.id, conn);
           const refId = ptx.reference_id || ptx.order_id || ptx.booking_id || null;
           await eventBusV2.emit('payment:expired-event', {
             paymentId: ptx.id,

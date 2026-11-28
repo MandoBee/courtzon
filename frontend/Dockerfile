@@ -16,6 +16,11 @@ COPY frontend/scripts/ scripts/
 ARG VITE_PAYMOB_PUBLIC_KEY
 ENV VITE_PAYMOB_PUBLIC_KEY=$VITE_PAYMOB_PUBLIC_KEY
 
+# Optional explicit API origin. Keep unset for same-origin nginx deployments;
+# pass it as a build arg only when the frontend is served from a different origin.
+ARG VITE_API_URL
+ENV VITE_API_URL=$VITE_API_URL
+
 ARG VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED
 ENV VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED=$VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED
 

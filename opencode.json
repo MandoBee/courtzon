@@ -2,8 +2,39 @@
   "$schema": "https://opencode.ai/config.json",
   "model": "opencode/big-pickle",
   "autoupdate": true,
-
   "server": {
     "port": 4096
+  },
+  "permissions": [
+    { "action": "playwright_browser_run_code_unsafe", "resource": "*", "effect": "deny" },
+    { "action": "playwright_browser_file_upload", "resource": "*", "effect": "deny" },
+    { "action": "playwright_browser_drop", "resource": "*", "effect": "deny" }
+  ],
+  "policies": [
+    { "action": "tool.use", "resource": "playwright_browser_run_code_unsafe:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "playwright_browser_file_upload:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "playwright_browser_drop:*", "effect": "deny" }
+  ],
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@playwright/mcp@0.0.85",
+          "--browser",
+          "chrome",
+          "--user-data-dir",
+          "C:\\Users\\mniaz\\.playwright-mcp\\courtzon-live",
+          "--output-dir",
+          "C:\\Users\\mniaz\\AppData\\Local\\Temp\\opencode\\playwright-mcp"
+        ],
+        "codemode": false,
+        "timeout": {
+          "startup": 60000
+        }
+      }
+    }
   }
 }

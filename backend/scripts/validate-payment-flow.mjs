@@ -43,6 +43,7 @@ const DB_USER = process.env.DB_USER || 'root';
 const DB_PASS = process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '';
 
 const PAYMOB_BASE = 'https://accept.paymob.com';
+const PAYMOB_CHECKOUT_BASE = 'https://eg.checkout.paymob.com';
 const SECRET = process.env.PAYMOB_SECRET || '';
 const API_KEY = process.env.PAYMOB_API_KEY || '';
 const HMAC_SECRET = process.env.PAYMOB_HMAC_SECRET || '';
@@ -144,7 +145,7 @@ if (IS_PLACEHOLDER(SECRET) || IS_PLACEHOLDER(MERCHANT_ID)) {
         }
 
         // Verify paymentUrl format
-        const paymentUrl = `${PAYMOB_BASE}/unifiedcheckout/?publicKey=${PUBLIC_KEY}&clientSecret=${res.body.client_secret}`;
+        const paymentUrl = `${PAYMOB_CHECKOUT_BASE}/unifiedcheckout/?publicKey=${PUBLIC_KEY}&clientSecret=${res.body.client_secret}`;
         ok('Payment URL constructed', paymentUrl.substring(0, 80) + '...');
 
         // Store for webhook simulation

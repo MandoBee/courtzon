@@ -9,11 +9,14 @@
  *  - T5 DEPENDS ON T4's result. T4 freezes the GL line count observed after the
  *    first real payment; T5 re-pays and proves no extra lines/transactions are
  *    created. If T4 fails, T5 is skipped (never silently "passes").
- *  - NO AUTOMATIC CLEANUP ON FAILURE. `beforeAll` creates real settlements; a
- *    failure after that point leaves `requested` settlements holding ON_HOLD
- *    entitlements behind. That is accepted (no destructive cleanup in tests) —
- *    cancel them through the official endpoint if a cleanup is ever approved.
- *  - Every write in this file is scoped to rows the test itself creates.
+ *  - NO AUTOMATIC CLEANUP ON FAILURE. ORG A uses three pre-existing seeded
+ *    settlements: 3703 stays read-only, 3704 is paid, 3706 is cancelled. The
+ *    ORG B positive control creates ONE settlement through the normal API. Any
+ *    failure after a state change leaves real rows behind — accepted because
+ *    the official cleanup requirement is None.
+ *  - Business writes are limited to the explicitly validated seeded ORG A
+ *    settlements and the one ORG B control created here. No direct SQL mutates
+ *    settlement, entitlement, audit or ledger state.
  *  - Fixtures are explicitly link-clean (see keepLinkClean): a pre-existing
  *    defect leaves `settlement_entitlements` rows behind after cancellation, so
  *    re-used entitlements would silently create a settlement with zero links.
@@ -31,6 +34,10 @@ const API = 'http://localhost:3000';
 const FRONT = 'http://localhost:5173';
 const ORG_A = 276002726; // SIM Padel Club A
 const ORG_B = 276002727; // SIM Sports Club B
+// Pre-existing seeded ORG A settlements, re-validated in beforeAll before use.
+const SETTLEMENT_DETAIL = 3703; // read-only list/detail/figures fixture
+const SETTLEMENT_FOR_PAY = 3704; // seeded requested settlement used for pay
+const SETTLEMENT_FOR_CANCEL = 3706; // seeded requested settlement used for cancel
 const PASSWORD = 'Test123456!';
 const ACCOUNTS = {
   finance: '01099991001',
@@ -46,6 +53,16 @@ interface Ent {
   collector: 'courtzon' | 'org' | null;
   amount: string | number;
   status?: string;
+}
+
+interface SeededFixture {
+  id: number;
+  organisationId: number;
+  status: string;
+  finalAmount: number;
+  direction: string;
+  entitlementIds: number[];
+  entitlements: Ent[];
 }
 
 interface GlRow {
@@ -180,6 +197,59 @@ async function keepLinkClean(pool: any, candidates: Ent[]): Promise<Ent[]> {
   return candidates.filter((c) => !alreadyLinked.has(c.id));
 }
 
+/**
+ * Validates a pre-existing seeded settlement and derives the expected figures
+ * from its persisted entitlements (not from test-side assumptions). Anything
+ * other than a requested ORG A settlement with exactly one earning + one
+ * commission link fails before a business write is attempted.
+ */
+async function loadSeededSettlement(pool: any, id: number, expectedOrg: number): Promise<SeededFixture> {
+  const [settlementRows] = await pool.query(
+    `SELECT id, organisation_id, settlement_status, final_amount, settlement_direction,
+            online_net_total, cod_fee_total
+     FROM settlements WHERE id = ?`,
+    [id],
+  );
+  expect(settlementRows, `seeded settlement ${id} exists`).toHaveLength(1);
+  const s: any = (settlementRows as any[])[0];
+  expect(Number(s.organisation_id), `seeded settlement ${id} organisation`).toBe(expectedOrg);
+  expect(s.settlement_status, `seeded settlement ${id} status`).toBe('requested');
+
+  const [entRows] = await pool.query(
+    `SELECT e.id, e.entitlement_type, e.collector, e.amount, e.status
+     FROM settlement_entitlements se
+     JOIN financial_entitlements e ON e.id = se.entitlement_id
+     WHERE se.settlement_id = ? ORDER BY e.id`,
+    [id],
+  );
+  const entitlements = entRows as Ent[];
+  expect(entitlements, `seeded settlement ${id} linked entitlements`).toHaveLength(2);
+  expect(entitlements.map((e) => e.entitlement_type).sort(), `seeded settlement ${id} composition`).toEqual([
+    'COURTZON_COMMISSION',
+    'ORGANIZATION_EARNING',
+  ]);
+
+  const expected = computeExpected(entitlements);
+  expect(Number(s.final_amount), `seeded settlement ${id} persisted final_amount`).toBeCloseTo(expected.finalAmount, 2);
+  expect(Number(s.online_net_total), `seeded settlement ${id} persisted online_net_total`).toBeCloseTo(expected.courtzonOwedToOrg, 2);
+  expect(Number(s.cod_fee_total), `seeded settlement ${id} persisted cod_fee_total`).toBeCloseTo(expected.orgOwedToCourtZon, 2);
+  const expectedDirection =
+    expected.direction === 'COURTZON_TO_ORGANIZATION' ? 'courtzon_to_org'
+      : expected.direction === 'ORGANIZATION_TO_COURTZON' ? 'org_to_courtzon'
+        : 'zero_balance';
+  expect(s.settlement_direction, `seeded settlement ${id} persisted direction`).toBe(expectedDirection);
+
+  return {
+    id: Number(s.id),
+    organisationId: Number(s.organisation_id),
+    status: s.settlement_status,
+    finalAmount: Number(s.final_amount),
+    direction: s.settlement_direction,
+    entitlementIds: entitlements.map((e) => Number(e.id)),
+    entitlements,
+  };
+}
+
 async function fetchGl(pool: any, settlementId: number): Promise<GlRow[]> {
   const [rows] = await pool.query(
     'SELECT transaction_id, event_type, side, amount, chart_account_id FROM ledger_entries WHERE source_type = ? AND source_id = ?',
@@ -288,11 +358,14 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
   let financeUserId: number;
   let otherUserId: number;
 
+  let settlementForDetail: number;
   let settlementForPay: number;
   let settlementForCancel: number;
   let controlSettlement: number;
+  let expectedDetail: ReturnType<typeof computeExpected>;
   let expectedPay: ReturnType<typeof computeExpected>;
   let expectedCancel: ReturnType<typeof computeExpected>;
+  let detailEntitlementIds: number[];
   let payEntitlementIds: number[];
   let cancelEntitlementIds: number[];
   let controlEntitlementIds: number[];
@@ -318,44 +391,43 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     financeUserId = await currentUserId(finance);
     otherUserId = await currentUserId(other);
 
-    // Choose deterministic pairs from currently AVAILABLE entitlements.
-    const pv = await finance.get(`/unified-settlements/preview?orgId=${ORG_A}`);
-    expect(pv.status()).toBe(200);
-    const preview = await pv.json();
-    const all: Ent[] = preview.entitlements || [];
-    const earning = await keepLinkClean(
-      pool,
-      all.filter((e) => e.entitlement_type === 'ORGANIZATION_EARNING' && e.collector === 'courtzon'),
-    );
-    const commission = await keepLinkClean(
-      pool,
-      all.filter((e) => e.entitlement_type === 'COURTZON_COMMISSION' && e.collector === 'org'),
-    );
-    expect(earning.length, 'need at least two link-clean AVAILABLE courtzon-collected earnings').toBeGreaterThanOrEqual(2);
-    expect(commission.length, 'need at least two link-clean AVAILABLE org-collected commissions').toBeGreaterThanOrEqual(2);
+    // Seeded ORG A settlements are reused, not created. Each one is validated
+    // from persisted rows before any state-changing call is made.
+    const detailFixture = await loadSeededSettlement(pool, SETTLEMENT_DETAIL, ORG_A);
+    const payFixture = await loadSeededSettlement(pool, SETTLEMENT_FOR_PAY, ORG_A);
+    const cancelFixture = await loadSeededSettlement(pool, SETTLEMENT_FOR_CANCEL, ORG_A);
 
-    const pair1: Ent[] = [earning[0], commission[0]];
-    const pair2: Ent[] = [earning[1], commission[1]];
-    payEntitlementIds = pair1.map((e) => e.id);
-    cancelEntitlementIds = pair2.map((e) => e.id);
-    expectedPay = computeExpected(pair1);
-    expectedCancel = computeExpected(pair2);
+    settlementForDetail = detailFixture.id;
+    settlementForPay = payFixture.id;
+    settlementForCancel = cancelFixture.id;
+    detailEntitlementIds = detailFixture.entitlementIds;
+    payEntitlementIds = payFixture.entitlementIds;
+    cancelEntitlementIds = cancelFixture.entitlementIds;
+    expectedDetail = computeExpected(detailFixture.entitlements);
+    expectedPay = computeExpected(payFixture.entitlements);
+    expectedCancel = computeExpected(cancelFixture.entitlements);
+
     // The paid path must produce the offset shape asserted in T4.
-    expect(expectedPay.direction, 'payment fixture must be CourtZon -> organisation').toBe('COURTZON_TO_ORGANIZATION');
+    expect(expectedPay.direction, 'seeded payment fixture must be CourtZon -> organisation').toBe('COURTZON_TO_ORGANIZATION');
 
-    const create = async (ids: number[]) => {
-      const r = await finance.post('/unified-settlements', {
-        data: { orgId: ORG_A, selectedEntitlementIds: ids, notes: 'D3 automated acceptance test' },
-      });
-      expect(r.status(), 'create settlement').toBe(201);
-      return (await r.json()).settlement.id as number;
-    };
+    // Guard against accidentally reusing a settlement already consumed by a
+    // previous run: these two must still be unposted and un-audited.
+    for (const id of [settlementForPay, settlementForCancel]) {
+      const [glRows] = await pool.query(
+        'SELECT id FROM ledger_entries WHERE source_type = ? AND source_id = ?',
+        ['settlement', id],
+      );
+      expect(glRows, `seeded settlement ${id} must have no prior GL postings`).toHaveLength(0);
+      const [auditRows] = await pool.query(
+        `SELECT id FROM audit_logs WHERE entity_type = ? AND entity_id = ?
+          AND action IN ('SETTLEMENT.PAY', 'SETTLEMENT.CANCEL')`,
+        ['settlement', id],
+      );
+      expect(auditRows, `seeded settlement ${id} must have no prior pay/cancel audit`).toHaveLength(0);
+    }
 
-    settlementForPay = await create(payEntitlementIds);
-    settlementForCancel = await create(cancelEntitlementIds);
-
-    // ORG B positive-control pair (used by T7 to prove authorised access works
-    // before any denial is claimed as isolation evidence).
+    // ORG B has no requested seeded settlement, so T7 creates exactly one via
+    // the normal API. Select only link-clean AVAILABLE entitlements for it.
     const pvB = await other.get(`/unified-settlements/preview?orgId=${ORG_B}`);
     expect(pvB.status()).toBe(200);
     const previewB = await pvB.json();
@@ -385,28 +457,32 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     expect(res.status()).toBe(200);
     const body = await res.json();
     const ids = (body.data || []).map((s: any) => Number(s.id));
-    expect(ids).toContain(settlementForPay);
-    expect(ids).toContain(settlementForCancel);
+    expect(ids, 'seeded detail settlement visible to finance').toContain(settlementForDetail);
+    expect(ids, 'seeded pay settlement visible to finance').toContain(settlementForPay);
+    expect(ids, 'seeded cancel settlement visible to finance').toContain(settlementForCancel);
 
     const otherRes = await other.get('/unified-settlements?limit=100');
     expect(otherRes.status()).toBe(200);
     const otherIds = ((await otherRes.json()).data || []).map((s: any) => Number(s.id));
-    expect(otherIds).not.toContain(settlementForPay);
+    expect(otherIds, 'ORG B must not see the seeded detail settlement').not.toContain(settlementForDetail);
+    expect(otherIds, 'ORG B must not see the seeded pay settlement').not.toContain(settlementForPay);
+    expect(otherIds, 'ORG B must not see the seeded cancel settlement').not.toContain(settlementForCancel);
   });
 
   test('T2 - detail figures and entitlement count match the canonical calculation', async () => {
-    const res = await finance.get(`/unified-settlements/${settlementForPay}`);
+    const res = await finance.get(`/unified-settlements/${settlementForDetail}`);
     expect(res.status()).toBe(200);
     const detail = await res.json();
     const f = detail.financials;
-    expect(detail.settlement.id).toBe(settlementForPay);
+    expect(detail.settlement.id).toBe(settlementForDetail);
     expect(detail.settlement.settlement_status).toBe('requested');
     expect(detail.entitlements).toHaveLength(2);
-    expect(detail.entitlements.map((e: any) => Number(e.id)).sort()).toEqual([...payEntitlementIds].sort());
-    expect(Number(f.courtzonOwedToOrg)).toBeCloseTo(expectedPay.courtzonOwedToOrg, 2);
-    expect(Number(f.orgOwedToCourtZon)).toBeCloseTo(expectedPay.orgOwedToCourtZon, 2);
-    expect(Number(f.finalAmount)).toBeCloseTo(expectedPay.finalAmount, 2);
-    expect(f.direction).toBe(expectedPay.direction);
+    expect(detail.entitlements.map((e: any) => Number(e.id)).sort()).toEqual([...detailEntitlementIds].sort());
+    expect(Number(detail.settlement.final_amount), 'persisted final amount').toBeCloseTo(expectedDetail.finalAmount, 2);
+    expect(Number(f.courtzonOwedToOrg)).toBeCloseTo(expectedDetail.courtzonOwedToOrg, 2);
+    expect(Number(f.orgOwedToCourtZon)).toBeCloseTo(expectedDetail.orgOwedToCourtZon, 2);
+    expect(Number(f.finalAmount)).toBeCloseTo(expectedDetail.finalAmount, 2);
+    expect(f.direction).toBe(expectedDetail.direction);
   });
 
   test('T3 - view-only auditor cannot pay or cancel (UI hidden + API 403)', async ({ browser }) => {
@@ -418,7 +494,12 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     const page = await bctx.newPage();
     await page.goto(`/admin/unified-settlements/${settlementForPay}`);
     await page.waitForLoadState('domcontentloaded');
-    await expect(page.locator('body')).toContainText(String(settlementForPay));
+    // Admin routes are gated by `platform.admin` (RouteGuards / AdminLayout),
+    // which the auditor role intentionally does not hold. The stronger denial
+    // is that the whole workspace is inaccessible — no figures, no pay/cancel
+    // controls — rather than a view-only settlement detail page.
+    await expect(page.locator('body')).toContainText(/Access denied|permission to view the admin workspace/i);
+    await expect(page.getByText(String(settlementForPay), { exact: false })).toHaveCount(0);
     await expect(page.getByText('Record Payment & Finalize', { exact: false })).toHaveCount(0);
     await expect(page.getByText('Cancel Settlement', { exact: false })).toHaveCount(0);
 
@@ -511,6 +592,8 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     // --- POSITIVE CONTROL: ORG B's finance manager manages ORG B's own
     // settlement first. Without this, a 403 on ORG A could be caused by
     // anything (missing permission, broken route) and would not prove isolation.
+    // No requested seeded ORG B settlement exists, so this is the single
+    // settlement created by the suite, via the normal application endpoint.
     const created = await other.post('/unified-settlements', {
       data: { orgId: ORG_B, selectedEntitlementIds: controlEntitlementIds, notes: 'D3 isolation positive control' },
     });
@@ -540,25 +623,30 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     expect(payOwn.status(), 'pay on a cancelled settlement is a state conflict, not a permission denial').toBe(409);
 
     // --- NEGATIVE: ORG A rows stay invisible and untouchable for ORG B.
-    const getA = await other.get(`/unified-settlements/${settlementForPay}`);
+    const getDetailA = await other.get(`/unified-settlements/${settlementForDetail}`);
+    const getPayA = await other.get(`/unified-settlements/${settlementForPay}`);
     const payA = await other.post(`/unified-settlements/${settlementForPay}/pay`, { data: {} });
     const cancelA = await other.post(`/unified-settlements/${settlementForCancel}/cancel`, { data: {} });
-    expect(getA.status()).toBe(403);
+    expect(getDetailA.status(), 'ORG B detail read on seeded ORG A row').toBe(403);
+    expect(getPayA.status(), 'ORG B detail read on pay target').toBe(403);
     expect(payA.status()).toBe(403);
     expect(cancelA.status()).toBe(403);
 
     const listA = await other.get('/unified-settlements?limit=100');
     expect(listA.status()).toBe(200);
     const visibleIds = ((await listA.json()).data || []).map((s: any) => Number(s.id));
+    expect(visibleIds).not.toContain(settlementForDetail);
     expect(visibleIds).not.toContain(settlementForPay);
     expect(visibleIds).not.toContain(settlementForCancel);
   });
 
   test('T8 - audit trail for create, pay, duplicate pay and cancel', async () => {
-    // One CREATE per settlement created by this suite (pay, cancel, ORG B control).
+    // The three seeded ORG A settlements already carry their original CREATE
+    // audit from the fixture run; the ORG B control creates one in T7.
     for (const [label, id, actor] of [
-      ['pay settlement', settlementForPay, financeUserId],
-      ['cancel settlement', settlementForCancel, financeUserId],
+      ['seeded detail settlement', settlementForDetail, financeUserId],
+      ['seeded pay settlement', settlementForPay, financeUserId],
+      ['seeded cancel settlement', settlementForCancel, financeUserId],
       ['ORG B control settlement', controlSettlement, otherUserId],
     ] as Array<[string, number, number]>) {
       await waitForAuditAction(pool, id, 'SETTLEMENT.CREATE', 1);

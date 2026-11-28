@@ -61,7 +61,13 @@ const cleanupDeletedRowsTotal = new client.Counter({
 
 class PublishedEventsRepository {
 
-  async insert(data: PublishedEventCreate, conn?: mysql.PoolConnection): Promise<void> {
+  /**
+   * Insert an outbox row exactly once. Returns false when the event_id already
+   * exists (DB unique constraint), so callers can skip delivery instead of
+   * re-publishing a duplicate realtime/queue event. Non-duplicate failures are
+   * logged here and rethrown to the caller.
+   */
+  async insertOnce(data: PublishedEventCreate, conn?: mysql.PoolConnection): Promise<boolean> {
     const pool = resolveExecutor(conn);
     try {
       await pool.execute(
@@ -83,13 +89,19 @@ class PublishedEventsRepository {
         ],
       );
       eventsPublishedTotal.inc({ event_name: data.eventName });
+      return true;
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') {
-        return;
+        return false;
       }
       log.error({ err, eventId: data.eventId, eventName: data.eventName }, 'Failed to insert published event');
       throw err;
     }
+  }
+
+  /** Backward-compatible idempotent insert (duplicates stay silent). */
+  async insert(data: PublishedEventCreate, conn?: mysql.PoolConnection): Promise<void> {
+    await this.insertOnce(data, conn);
   }
 
   async findByEventId(eventId: string, conn?: mysql.PoolConnection): Promise<PublishedEventRecord | null> {

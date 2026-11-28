@@ -1,6 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { abTestingRepository } from '../infrastructure/repositories/ab-testing.repository.js';
 
 const log = createModuleLogger('ab-testing');
 
@@ -13,15 +12,7 @@ export async function selectVariant(
   variant?: 'A' | 'B';
   testId?: number;
 }> {
-  const pool = getPool();
-  const [tests] = await pool.execute<RowDataPacket[]>(
-    `SELECT * FROM notification_ab_tests
-     WHERE event_name = ? AND category_slug = ? AND is_active = TRUE
-     AND (starts_at IS NULL OR starts_at <= NOW())
-     AND (ends_at IS NULL OR ends_at >= NOW())
-     LIMIT 1`,
-    [eventName, categorySlug],
-  );
+  const tests = await abTestingRepository.findActiveTest(eventName, categorySlug);
 
   if (!tests.length) return {};
 
@@ -43,12 +34,8 @@ export async function recordAbResult(
   templateVersion?: number,
 ): Promise<void> {
   try {
-    const pool = getPool();
-    await pool.execute(
-      `INSERT INTO notification_ab_results
-       (test_id, notification_id, user_id, variant, template_id, template_version)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [testId, notificationId, userId, variant, templateId, templateVersion || null],
+    await abTestingRepository.insertResult(
+      testId, notificationId, userId, variant, templateId, templateVersion || null,
     );
   } catch (err: any) {
     log.error({ err, testId }, 'Failed to record A/B result');
@@ -60,11 +47,7 @@ export async function recordAbAction(
   action: string,
 ): Promise<void> {
   try {
-    const pool = getPool();
-    await pool.execute(
-      `UPDATE notification_ab_results SET action = ? WHERE notification_id = ?`,
-      [action, notificationId],
-    );
+    await abTestingRepository.recordAction(notificationId, action);
   } catch (err: any) {
     log.error({ err, notificationId }, 'Failed to record A/B action');
   }
@@ -76,12 +59,7 @@ export async function getAbTestResults(
   variantA: { sent: number; opened: number; clicked: number };
   variantB: { sent: number; opened: number; clicked: number };
 }> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT variant, action, COUNT(*) as cnt FROM notification_ab_results
-     WHERE test_id = ? GROUP BY variant, action`,
-    [testId],
-  );
+  const rows = await abTestingRepository.getResultCounts(testId);
 
   const result = {
     variantA: { sent: 0, opened: 0, clicked: 0 },
@@ -109,32 +87,20 @@ export async function createAbTest(
   endsAt?: Date,
   createdBy?: number,
 ): Promise<number> {
-  const pool = getPool();
-  const [result] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO notification_ab_tests
-     (test_key, template_id_a, template_id_b, category_slug, event_name, traffic_split, starts_at, ends_at, is_active, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)`,
-    [testKey, templateIdA, templateIdB, categorySlug, eventName, trafficSplit, startsAt || null, endsAt || null, createdBy || null],
+  const id = await abTestingRepository.insertTest(
+    testKey, templateIdA, templateIdB, categorySlug, eventName, trafficSplit,
+    startsAt || null, endsAt || null, createdBy || null,
   );
-  log.info({ testKey, id: result.insertId }, 'A/B test created');
-  return result.insertId;
+  log.info({ testKey, id }, 'A/B test created');
+  return id;
 }
 
 export async function getAbTests(
   activeOnly: boolean = false,
 ): Promise<any[]> {
-  const pool = getPool();
-  let sql = 'SELECT * FROM notification_ab_tests';
-  if (activeOnly) sql += ' WHERE is_active = TRUE';
-  sql += ' ORDER BY created_at DESC';
-  const [rows] = await pool.execute(sql);
-  return rows as any[];
+  return await abTestingRepository.listTests(activeOnly);
 }
 
 export async function toggleAbTest(testId: number, active: boolean): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'UPDATE notification_ab_tests SET is_active = ? WHERE id = ?',
-    [active ? 1 : 0, testId],
-  );
+  await abTestingRepository.setActive(testId, active);
 }

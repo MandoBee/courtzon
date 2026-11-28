@@ -67,6 +67,7 @@ vi.mock('../../financial/application/accounting-event.listener.js', () => ({
 
 import { gatewaySettlementService } from '../application/gateway-settlement.service.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
+import { eventBusV2 } from '../../../shared/event-bus/index.js';
 
 let conn: any;
 
@@ -159,6 +160,7 @@ beforeEach(() => {
   state.reversalLineAffected = 1;
   state.reversalMarks.length = 0;
   vi.clearAllMocks();
+  (eventBusV2.emit as any).mockReset();
   postAccounting.mockResolvedValue(undefined);
   postReversal.mockResolvedValue(undefined);
   buildConn();
@@ -422,5 +424,62 @@ describe('P5-09 gateway settlement create — eligibility and fee guards', () =>
     expect(state.accountingCalls).toHaveLength(0);
     expect(state.committed).toBe(0);
     expect(state.rolledBack).toBe(1);
+    expect(state.released).toBe(1);
+  });
+});
+
+describe('Gateway settlement — transaction lifecycle after COMMIT', () => {
+  it('create: a post-commit event failure never rolls back and releases exactly once', async () => {
+    state.payments.set(101, payment(101));
+    (eventBusV2.emit as any).mockImplementationOnce(() => { throw new Error('emit failed'); });
+
+    await expect(gatewaySettlementService.create({ paymentTransactionIds: [101], settledBy: 9 }))
+      .rejects.toThrow('emit failed');
+
+    expect(state.committed).toBe(1);
+    expect(state.rolledBack).toBe(0);
+    expect(state.released).toBe(1);
+    expect(eventBusV2.emit).toHaveBeenCalledWith('payment:gateway-settled', expect.objectContaining({ settlementId: 77 }));
+  });
+
+  it('reverse: a post-commit event failure never rolls back and releases exactly once', async () => {
+    state.settlementStatus = 'completed';
+    state.reversalLines = [{ line_id: 11, payment_transaction_id: 101 }];
+    state.reversalLineAffected = 1;
+    (eventBusV2.emit as any).mockImplementationOnce(() => { throw new Error('emit failed'); });
+
+    await expect(gatewaySettlementService.reverse({ settlementId: 77, reversedBy: 9, reason: 'bank mismatch' }))
+      .rejects.toThrow('emit failed');
+
+    expect(state.committed).toBe(1);
+    expect(state.rolledBack).toBe(0);
+    expect(state.released).toBe(1);
+    expect(eventBusV2.emit).toHaveBeenCalledWith('payment:gateway-settlement-reversed', expect.objectContaining({ settlementId: 77 }));
+  });
+
+  it('create: commit failure rolls back once and releases once (no second release)', async () => {
+    state.payments.set(101, payment(101));
+    (conn.commit as any).mockRejectedValueOnce(new Error('commit failed'));
+
+    await expect(gatewaySettlementService.create({ paymentTransactionIds: [101], settledBy: 9 }))
+      .rejects.toThrow('commit failed');
+
+    expect(state.rolledBack).toBe(1);
+    expect(state.released).toBe(1);
+    expect(eventBusV2.emit).not.toHaveBeenCalled();
+  });
+
+  it('create: event is emitted only after commit, and the connection is released once in finally', async () => {
+    state.payments.set(101, payment(101));
+    const order: string[] = [];
+    (conn.commit as any).mockImplementationOnce(async () => { order.push('commit'); state.committed++; });
+    (conn.release as any).mockImplementationOnce(() => { order.push('release'); state.released++; });
+    (eventBusV2.emit as any).mockImplementationOnce(() => { order.push('emit'); });
+
+    await gatewaySettlementService.create({ paymentTransactionIds: [101], settledBy: 9 });
+
+    // All connection-scoped DB work ends at COMMIT. The realtime signal is
+    // post-commit, and the finally block returns the connection exactly once.
+    expect(order).toEqual(['commit', 'emit', 'release']);
   });
 });

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useSearchStore } from './SearchProvider';
+import { useGlobalSearch, useSearchStore } from './SearchProvider';
 import api from '../../services/api';
 import EntityPreview from './EntityPreview';
 import { useCan } from '../../hooks/useCan';
@@ -10,6 +10,8 @@ import { matchNavSearchCommands, LEGACY_NAV_COMMANDS } from '../../navigation/se
 
 export default function CommandPalette() {
   const navigate = useNavigate();
+  // Mount the global Ctrl/Cmd+K (and Escape) handler with the palette itself.
+  useGlobalSearch();
   const { isOpen, close, query, setQuery, addRecent, recentSearches, togglePin, clearRecent } = useSearchStore();
   const [results, setResults] = useState<any[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);

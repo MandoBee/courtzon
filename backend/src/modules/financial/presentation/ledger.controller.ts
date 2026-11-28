@@ -1,7 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { getPool } from '../../../database/mysql.js';
 import { ledgerService } from '../application/ledger.service.js';
 import { ledgerRepository } from '../infrastructure/repositories/ledger.repository.js';
+import { ledgerPresentationRepository } from '../infrastructure/repositories/ledger-presentation.repository.js';
 import { RevenueQuerySchema, LedgerQuerySchema } from './ledger.dto.js';
 
 export async function getRevenueHandler(request: FastifyRequest, reply: FastifyReply) {
@@ -26,10 +26,7 @@ export async function getEntryHandler(request: FastifyRequest, reply: FastifyRep
 }
 
 export async function getWalletSummaryHandler(_request: FastifyRequest, reply: FastifyReply) {
-  const pool = getPool();
-  const [rows] = await pool.execute<any[]>(
-    'SELECT COALESCE(SUM(balance), 0) AS total_balance, COUNT(*) AS total_wallets FROM user_wallets',
-  );
+  const rows = await ledgerPresentationRepository.getWalletSummary();
   const r = rows[0];
   return reply.send({
     data: {

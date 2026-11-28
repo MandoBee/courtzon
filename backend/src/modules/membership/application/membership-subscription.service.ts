@@ -1,4 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { getCommissionRate, clearSubscriptionCache } from '../../organisations/application/current-subscription.service.js';
@@ -267,15 +266,7 @@ export const membershipSubscriptionService = {
   },
 
   async findPendingPayment(subscriptionId: number, method: string, userId: number): Promise<Row | null> {
-    const pool = getPool();
-    const [rows] = await pool.execute<Row[]>(
-      `SELECT id, amount FROM payment_transactions
-       WHERE reference_type = 'membership_subscription' AND reference_id = ? AND payment_method = ?
-         AND user_id = ? AND payment_status = 'pending'
-       ORDER BY id DESC LIMIT 1`,
-      [subscriptionId, method, userId],
-    );
-    return rows[0] || null;
+    return membershipP1Repository.findPendingPayment(subscriptionId, method, userId);
   },
 
   emitPaymentSucceeded(subscriptionId: number, paymentId: number, method: string, amount: number, currency: string): void {
@@ -285,7 +276,12 @@ export const membershipSubscriptionService = {
       paymentId,
       amount,
       userId: undefined,
-      metadata: { paymentMethod: method, currency },
+      // `confirmCashPayment` / `completeCardPayment` finalise synchronously and
+      // then emit the accounting event. Mark it so the P1 lifecycle listener
+      // does not finalise a second time — two concurrent finalisers both read
+      // `pending` and race to INSERT the same MS-<org>-<subscription> invoice,
+      // which produced a 500 on confirm-cash (UAT C4).
+      metadata: { paymentMethod: method, currency, lifecycleFinalized: true },
     } as Record<string, unknown>, {
       aggregateType: 'payment_transaction', aggregateId: String(paymentId), aggregateVersion: 1,
     });

@@ -23,6 +23,10 @@ export function registerMembershipP1Lifecycle(): void {
   eventBusV2.on('payment:succeeded', async (data: any) => {
     try {
       if (data?.referenceType !== 'membership_subscription') return;
+      // The operator cash/card endpoints emit this event AFTER finalising the
+      // subscription synchronously. Skipping the duplicate finalisation avoids
+      // two callers racing to create the same invoice number (UAT C4 / 500).
+      if (data?.metadata?.lifecycleFinalized === true) return;
       const referenceId = Number(data.referenceId);
       const paymentMethod = String(data?.metadata?.paymentMethod || 'card');
       if (!referenceId) return;

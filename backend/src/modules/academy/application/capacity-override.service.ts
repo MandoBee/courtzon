@@ -89,6 +89,7 @@ class CapacityOverrideService {
     }
 
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const program = await programRepository.getCapacityForUpdate(programId, conn);
@@ -103,6 +104,7 @@ class CapacityOverrideService {
 
       await programRepository.setCapacityOverride(programId, { amount, until, by: actorId, reason: input.reason }, conn);
       await conn.commit();
+      committed = true;
 
       const afterProgram = await programRepository.getById(programId);
       const after = {
@@ -125,7 +127,9 @@ class CapacityOverrideService {
 
       return this.getStatus(programId, actorId);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();
@@ -145,6 +149,7 @@ class CapacityOverrideService {
     }
 
     const conn = await getPool().getConnection();
+    let committed = false;
     try {
       await conn.beginTransaction();
       const program = await programRepository.getCapacityForUpdate(programId, conn);
@@ -159,6 +164,7 @@ class CapacityOverrideService {
 
       await programRepository.clearCapacityOverride(programId, conn);
       await conn.commit();
+      committed = true;
 
       const afterProgram = await programRepository.getById(programId);
       const after = {
@@ -181,7 +187,9 @@ class CapacityOverrideService {
 
       return this.getStatus(programId, actorId);
     } catch (err) {
-      try { await conn.rollback(); } catch { /* already rolled back */ }
+      if (!committed) {
+        try { await conn.rollback(); } catch { /* preserve the original error */ }
+      }
       throw err;
     } finally {
       conn.release();

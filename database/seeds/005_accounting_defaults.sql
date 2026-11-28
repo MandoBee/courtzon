@@ -20,6 +20,73 @@ INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_
 (NULL, '5100', 'Bad Debt', 'expense', 'debit', 1, 1, 'Written-off failed/declined payments'),
 (NULL, '5300', 'Salary Expense', 'expense', 'debit', 1, 1, 'Employee salaries and wages');
 
+-- ── Refund lifecycle canonical hierarchy (F-01) ──
+-- Mirrors the refund-relevant L1-L3 path from 099_coa_hierarchy.sql and the L4
+-- controls from 118_l4_default_catalog.sql. INSERT IGNORE preserves existing
+-- global and organisation-specific rows; parent repairs only affect global rows
+-- whose parent_id is still NULL, so no existing hierarchy is rewritten.
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, is_system, is_active, description)
+VALUES
+  (NULL, 'ASSETS', 'Assets', 'asset', 'debit', 1, 1, 'Level 1 — Fixed: All asset accounts'),
+  (NULL, 'LIABILITIES', 'Liabilities', 'liability', 'credit', 1, 1, 'Level 1 — Fixed: All liability accounts'),
+  (NULL, 'EXPENSES', 'Expenses', 'expense', 'debit', 1, 1, 'Level 1 — Fixed: All expense accounts');
+
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'ASSETS-CURRENT', 'Current Assets', 'asset', 'debit', id, 1, 1, 'Level 2 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS';
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'LIABILITIES-CURRENT', 'Current Liabilities', 'liability', 'credit', id, 1, 1, 'Level 2 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES';
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'EXPENSES-OPERATING', 'Operating Expenses', 'expense', 'debit', id, 1, 1, 'Level 2 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES';
+
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'ASSETS-CASH', 'Cash & Bank', 'asset', 'debit', id, 1, 1, 'Level 3 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS-CURRENT';
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'LIABILITIES-PAYABLES', 'Organization Payables', 'liability', 'credit', id, 1, 1, 'Level 3 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-CURRENT';
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, 'EXPENSES-GENERAL', 'Operating Expenses', 'expense', 'debit', id, 1, 1, 'Level 3 — Fixed'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-OPERATING';
+
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, '2600', 'Refund Liability', 'liability', 'credit', id, 0, 1, 'Customer refunds approved but not yet settled'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES';
+INSERT IGNORE INTO chart_of_accounts (organisation_id, code, name, type, normal_side, parent_id, is_system, is_active, description)
+SELECT NULL, '5220', 'Refund / Chargeback Costs', 'expense', 'debit', id, 0, 1, 'Costs arising from refunds and chargebacks'
+  FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL';
+
+-- Repair only null-parent rows so a partially hydrated hierarchy still reaches L4.
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS') AS p)
+WHERE organisation_id IS NULL AND code = 'ASSETS-CURRENT' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES') AS p)
+WHERE organisation_id IS NULL AND code = 'LIABILITIES-CURRENT' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES') AS p)
+WHERE organisation_id IS NULL AND code = 'EXPENSES-OPERATING' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS-CURRENT') AS p)
+WHERE organisation_id IS NULL AND code = 'ASSETS-CASH' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-CURRENT') AS p)
+WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-OPERATING') AS p)
+WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS-CASH') AS p)
+WHERE organisation_id IS NULL AND code = '1120' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES') AS p)
+WHERE organisation_id IS NULL AND code = '2600' AND parent_id IS NULL;
+UPDATE chart_of_accounts
+SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL') AS p)
+WHERE organisation_id IS NULL AND code = '5220' AND parent_id IS NULL;
+
 -- ── Default Accounting Event Mappings (Simple Mode: org_id = NULL) ──
 
 -- 1. wallet_topup

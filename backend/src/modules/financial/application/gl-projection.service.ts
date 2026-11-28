@@ -1,10 +1,8 @@
-import type mysql from 'mysql2/promise';
-import type { RowDataPacket } from 'mysql2';
-import { getPool } from '../../../database/mysql.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { glProjectionRepository } from '../infrastructure/repositories/gl-projection.repository.js';
+import type { FinancialExecutor } from '../infrastructure/repositories/financial-transaction.repository.js';
 
 const log = createModuleLogger('gl-projection');
-type RowData = RowDataPacket[];
 
 /**
  * `general_ledger.reference_type` is `VARCHAR(50)` (indexed by `idx_reference`,
@@ -64,12 +62,6 @@ export interface ProjectableEntry {
 }
 
 export class GlProjectionService {
-  private pool: mysql.Pool;
-
-  constructor() {
-    this.pool = getPool();
-  }
-
   /**
    * Resolve the posting period for a business date, organisation-scoped.
    *
@@ -86,22 +78,14 @@ export class GlProjectionService {
    */
   async resolvePostingPeriod(entryDate: string, organisationId: number | null): Promise<{ id: number; status: string }> {
     if (organisationId != null) {
-      const [orgPeriods] = await this.pool.execute<RowData>(
-        `SELECT id, status FROM accounting_periods WHERE ? BETWEEN start_date AND end_date AND organisation_id = ? LIMIT 1`,
-        [entryDate, organisationId],
-      );
+      const orgPeriods = await glProjectionRepository.findOrganisationPeriod(entryDate, organisationId);
       if (orgPeriods.length) {
         return { id: (orgPeriods as any[])[0].id, status: (orgPeriods as any[])[0].status };
       }
     }
     // Platform period (open preferred; a closed platform period is returned so
     // the caller can reject posting with a meaningful error).
-    const [platformPeriods] = await this.pool.execute<RowData>(
-      `SELECT id, status FROM accounting_periods
-       WHERE ? BETWEEN start_date AND end_date AND organisation_id IS NULL
-       ORDER BY (status = 'open') DESC, id ASC LIMIT 1`,
-      [entryDate],
-    );
+    const platformPeriods = await glProjectionRepository.findPlatformPeriod(entryDate);
     if (platformPeriods.length) {
       return { id: (platformPeriods as any[])[0].id, status: (platformPeriods as any[])[0].status };
     }
@@ -116,21 +100,17 @@ export class GlProjectionService {
     return period.id;
   }
 
-  validateOpenPeriod(periodId: number): Promise<void> {
-    return this.pool.execute<RowData>(
-      `SELECT 1 FROM accounting_periods WHERE id = ? AND status = 'open' LIMIT 1`,
-      [periodId],
-    ).then(([rows]) => {
-      if (!(rows as any[]).length) {
-        throw new Error(`Accounting period ${periodId} is not open`);
-      }
-    });
+  async validateOpenPeriod(periodId: number): Promise<void> {
+    const rows = await glProjectionRepository.findOpenPeriod(periodId);
+    if (!rows.length) {
+      throw new Error(`Accounting period ${periodId} is not open`);
+    }
   }
 
   async projectEntries(
     entries: ProjectableEntry[],
     periodId: number,
-    conn: mysql.PoolConnection,
+    conn?: FinancialExecutor,
   ): Promise<void> {
     for (const entry of entries) {
       const debit = entry.side === 'debit' ? entry.amount : 0;
@@ -138,22 +118,18 @@ export class GlProjectionService {
       const entryDate = entry.recordedAt.slice(0, 10);
       const refType = buildReferenceType(entry.sourceType, entry.eventType);
 
-      await conn.execute(
-        `INSERT INTO general_ledger (ledger_entry_id, organisation_id, period_id, account_id, entry_date, debit, credit, balance, reference_type, reference_id, description, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1)`,
-        [
-          entry.ledgerEntryId,
-          entry.organisationId ?? null,
-          periodId,
-          entry.chartAccountId ?? 0,
-          entryDate,
-          debit,
-          credit,
-          refType,
-          entry.sourceId,
-          entry.description || '',
-        ],
-      );
+      await glProjectionRepository.insertLine({
+        ledgerEntryId: entry.ledgerEntryId,
+        organisationId: entry.organisationId ?? null,
+        periodId,
+        chartAccountId: entry.chartAccountId ?? null,
+        entryDate,
+        debit,
+        credit,
+        referenceType: refType,
+        sourceId: entry.sourceId,
+        description: entry.description || '',
+      }, conn);
     }
     log.info({ entries: entries.length, periodId }, 'GL projection completed');
   }

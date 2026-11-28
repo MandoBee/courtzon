@@ -1,10 +1,8 @@
 import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { leagueTeamRepository } from '../infrastructure/repositories/league-team.repository.js';
 import type { LeagueDivisionAttributes } from '../domain/league.types.js';
 import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
-import { getPool } from '../../../database/mysql.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export class DivisionService {
   async create(data: Partial<LeagueDivisionAttributes>): Promise<LeagueDivisionAttributes> {
@@ -32,17 +30,12 @@ export class DivisionService {
 
     if (top.length === 0) throw new ConflictError('No ranked teams to promote', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
 
-    const pool = getPool();
-    const [higherDivisions] = await pool.query<RowData>(
-      'SELECT * FROM league_divisions WHERE league_id = (SELECT league_id FROM league_divisions WHERE id = ?) AND tier < ? ORDER BY tier DESC LIMIT 1',
-      [divisionId, d.tier],
-    );
-
-    if (!higherDivisions.length) throw new ConflictError('No higher tier division to promote to', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
-    const targetDivisionId = (higherDivisions[0] as any).id;
+    const higherDivision = await divisionRepository.findHigherTierByLeagueAndTier(divisionId, d.tier!);
+    if (!higherDivision) throw new ConflictError('No higher tier division to promote to', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
+    const targetDivisionId = higherDivision.id!;
 
     for (const team of top) {
-      await pool.query('UPDATE league_teams SET division_id = ? WHERE id = ?', [targetDivisionId, team.team_id]);
+      await leagueTeamRepository.moveToDivision(team.team_id, targetDivisionId);
     }
   }
 
@@ -58,17 +51,12 @@ export class DivisionService {
 
     if (bottom.length === 0) throw new ConflictError('No ranked teams to relegate', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
 
-    const pool = getPool();
-    const [lowerDivisions] = await pool.query<RowData>(
-      'SELECT * FROM league_divisions WHERE league_id = (SELECT league_id FROM league_divisions WHERE id = ?) AND tier > ? ORDER BY tier ASC LIMIT 1',
-      [divisionId, d.tier],
-    );
-
-    if (!lowerDivisions.length) throw new ConflictError('No lower tier division to relegate to', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
-    const targetDivisionId = (lowerDivisions[0] as any).id;
+    const lowerDivision = await divisionRepository.findLowerTierByLeagueAndTier(divisionId, d.tier!);
+    if (!lowerDivision) throw new ConflictError('No lower tier division to relegate to', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
+    const targetDivisionId = lowerDivision.id!;
 
     for (const team of bottom) {
-      await pool.query('UPDATE league_teams SET division_id = ? WHERE id = ?', [targetDivisionId, team.team_id]);
+      await leagueTeamRepository.moveToDivision(team.team_id, targetDivisionId);
     }
   }
 }

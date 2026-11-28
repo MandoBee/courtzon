@@ -30,9 +30,9 @@
  *    rows, NO allocation tables. R5-C owns series accounting/cash,
  *    R5-D owns refunds.
  */
-import { getPool } from '../../../database/mysql.js';
 import { paymentRepository } from '../../payment/infrastructure/repositories/payment.repository.js';
 import { bookingRepository } from '../infrastructure/repositories/booking.repository.js';
+import { bookingDataRepository } from '../infrastructure/repositories/booking-data.repository.js';
 import { bookingSeriesRepository } from '../infrastructure/repositories/booking-series.repository.js';
 import { PricingEngine } from '../domain/pricing-engine.js';
 import { NotFoundError, ForbiddenError, ConflictError } from '../../../shared/errors/app-error.js';
@@ -364,11 +364,7 @@ export async function initiateSeriesCardPayment(
   }
 
   // ── Player details for the gateway (resolved server-side) ──
-  const pool = getPool();
-  const [userRows] = await pool.execute<any[]>(
-    'SELECT full_name, email, full_phone FROM users WHERE id = ? LIMIT 1',
-    [ctx.playerUserId],
-  );
+  const userRows = await bookingDataRepository.findSeriesPaymentUser(ctx.playerUserId);
   const user: any = (userRows as any[])[0] || {};
 
   // ── ONE gateway transaction for the whole series GROSS amount ──
@@ -514,7 +510,7 @@ export async function confirmSeriesCash(seriesId: number, operatorId: number): P
     .filter((o: any) => isOccurrenceConfirmable(o).eligible)
     .map((o: any) => Number(o.id));
   if (eligibleIds.length) {
-    await getPool().execute(`UPDATE bookings SET payment_method = 'cash' WHERE id IN (${eligibleIds.join(',')})`, []);
+    await bookingDataRepository.markOccurrencePaymentMethodsCash(eligibleIds);
   }
 
   // 2. Confirm every ELIGIBLE occurrence through the canonical ConfirmBooking

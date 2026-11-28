@@ -12,6 +12,7 @@ import { notificationRepository } from './repositories/notification.repository.j
 import type { DeliveryChannel } from './providers/provider.interface.js';
 import { isInQuietHours, shouldBypassQuietHours } from '../application/quiet-hours.service.js';
 import { recordAuditEvent } from '../application/audit.service.js';
+import { reportAuditPersistenceFailure } from '../../audit-log/infrastructure/audit-failure.observability.js';
 import { selectVariant, recordAbResult } from '../application/ab-testing.service.js';
 import { isFeatureEnabled } from '../application/feature-flags.service.js';
 import type {
@@ -25,7 +26,18 @@ const log = createModuleLogger('notification-worker');
 type RowData = RowDataPacket[];
 
 async function logAudit(notificationId: number, userId: number, event: any, opts?: any) {
-  try { await recordAuditEvent(notificationId, userId, event, opts); } catch {}
+  try {
+    await recordAuditEvent(notificationId, userId, event, opts);
+  } catch (err) {
+    // Defensive boundary: recordAuditEvent is already best-effort, but a
+    // mocked/injected failure must never be swallowed silently (CZ-023B).
+    reportAuditPersistenceFailure(err, {
+      source: 'notification_worker_audit',
+      action: typeof event === 'string' ? event : undefined,
+      entityType: 'notification',
+      entityId: notificationId,
+    });
+  }
 }
 
 export async function handleProcessNotification(

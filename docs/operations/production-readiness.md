@@ -87,6 +87,8 @@ GET /health/version     — build metadata
 | `courtzon_command_duration_seconds` | Histogram | ✅ | command_type, result |
 | `courtzon_command_total` | Counter | ✅ | command_type, result |
 | `courtzon_eventbus_emit_total` | Counter | ✅ | event_name |
+| `courtzon_eventbus_emit_failed_total` | Counter | ✅ | event_name |
+| `courtzon_eventbus_emit_duplicate_total` | Counter | ✅ | event_name |
 | `courtzon_eventbus_enqueue_total` | Counter | ✅ | queue |
 | `courtzon_eventbus_enqueue_failed_total` | Counter | ✅ | queue |
 | `courtzon_socket_events_published_total` | Counter | ✅ | event_type |

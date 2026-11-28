@@ -6,7 +6,7 @@ export interface PaymentRequest {
   // series. It deliberately carries no per-occurrence meaning at the gateway: the
   // gateway sees exactly one amount (the authoritative series total), never one
   // call per occurrence. `referenceId` is the booking_series.id (see Part 4).
-  referenceType: 'booking' | 'booking_series' | 'order' | 'subscription' | 'wallet_topup' | 'academy' | 'tournament';
+  referenceType: 'booking' | 'booking_series' | 'booking_prepare' | 'order' | 'subscription' | 'wallet_topup' | 'academy' | 'tournament';
   customerEmail?: string;
   customerPhone?: string;
   customerName?: string;

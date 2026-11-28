@@ -1,9 +1,8 @@
-import { getPool } from '../../../../database/mysql.js';
 import type mysql from 'mysql2/promise';
-import { Invitation, type InvitationData } from '../../domain/invitation.entity.js';
+import { Invitation } from '../../domain/invitation.entity.js';
 import { matchEventPublisher } from '../events/match-event-publisher.js';
+import { invitationRepository } from '../../infrastructure/repositories/invitation.repository.js';
 
-type RowData = mysql.RowDataPacket[];
 type Executor = mysql.Pool | mysql.PoolConnection;
 
 export class InvitationService {
@@ -13,16 +12,10 @@ export class InvitationService {
     expiresAt: Date | null,
     conn?: mysql.PoolConnection
   ): Promise<Invitation> {
-    const db = conn ?? getPool();
-
-    const [result] = await db.execute<mysql.ResultSetHeader>(
-      `INSERT INTO invitations (match_id, user_id, status, sent_at, expires_at)
-       VALUES (?, ?, 'sent', NOW(), ?)`,
-      [matchId, userId, expiresAt]
-    );
+    const invitationId = await invitationRepository.insert(matchId, userId, expiresAt, conn);
 
     const invitation = new Invitation({
-      id: result.insertId,
+      id: invitationId,
       matchId,
       userId,
       status: 'sent',
@@ -35,18 +28,14 @@ export class InvitationService {
     await matchEventPublisher.publish({
       type: 'invitation:sent',
       payload: { matchId, userId, timestamp: new Date().toISOString() },
-      }, { executor: db });
+      }, { executor: conn });
 
     return invitation;
   }
 
   async decline(invitationId: number): Promise<void> {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT match_id, user_id, status FROM invitations WHERE id = ?', [invitationId]
-    );
-    if (!rows.length) throw new Error('Invitation not found');
-    const inv = rows[0] as any;
+    const inv = await invitationRepository.findById(invitationId);
+    if (!inv) throw new Error('Invitation not found');
     if (inv.status !== 'sent' && inv.status !== 'read') {
       throw new Error('Invitation cannot be declined in its current state');
     }
@@ -58,10 +47,7 @@ export class InvitationService {
     });
     invitation.decline();
 
-    await pool.execute(
-      "UPDATE invitations SET status = 'declined', responded_at = NOW() WHERE id = ?",
-      [invitationId]
-    );
+    await invitationRepository.markDeclined(invitationId);
 
     await matchEventPublisher.publish({
       type: 'invitation:declined',
@@ -70,21 +56,14 @@ export class InvitationService {
   }
 
   async expireByMatchId(matchId: number, conn?: mysql.PoolConnection): Promise<void> {
-    const db = conn ?? getPool();
-    const [result] = await db.execute<mysql.ResultSetHeader>(
-      "UPDATE invitations SET status = 'expired', responded_at = NOW() WHERE match_id = ? AND status IN ('sent', 'read')",
-      [matchId]
-    );
-    if (result.affectedRows > 0) {
-      const [rows] = await db.execute<RowData>(
-        'SELECT user_id FROM invitations WHERE match_id = ? AND status = \'expired\'',
-        [matchId]
-      );
-      for (const row of rows as any[]) {
+    const affected = await invitationRepository.expireByMatchId(matchId, conn);
+    if (affected > 0) {
+      const userIds = await invitationRepository.findExpiredUserIds(matchId, conn);
+      for (const userId of userIds) {
         await matchEventPublisher.publish({
           type: 'invitation:expired',
-          payload: { matchId, userId: row.user_id, timestamp: new Date().toISOString() },
-          }, { executor: db });
+          payload: { matchId, userId, timestamp: new Date().toISOString() },
+          }, { executor: conn });
       }
     }
   }
@@ -98,16 +77,12 @@ export class InvitationService {
    * double-expire.
    */
   async expireByMatch(matchId: number, userId: number, executor?: Executor): Promise<void> {
-    const db = executor ?? getPool();
-    const [result] = await db.execute<mysql.ResultSetHeader>(
-      "UPDATE invitations SET status = 'expired', responded_at = NOW() WHERE match_id = ? AND user_id = ? AND status IN ('sent', 'read')",
-      [matchId, userId]
-    );
-    if (result.affectedRows > 0) {
+    const affected = await invitationRepository.expireByMatch(matchId, userId, executor);
+    if (affected > 0) {
       await matchEventPublisher.publish({
         type: 'invitation:expired',
         payload: { matchId, userId, timestamp: new Date().toISOString() },
-        }, { executor: db });
+        }, { executor });
     }
   }
 }

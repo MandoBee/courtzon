@@ -112,9 +112,11 @@ describe('app.ts / health.service.ts / mysql.ts — defense in depth', () => {
   });
 
   it('readiness does not report ready in diagnostic mode', () => {
-    const source = read('app.ts');
+    const source = read('infrastructure/health/routes.ts');
     expect(source).toContain('isDiagnosticHealthStatus(result)');
-    expect(source).toContain('...(diagnostic ? { mode: result.mode, ready: false } : {})');
+    expect(source).toContain("const ok = result.status !== 'down' && !diagnostic;");
+    expect(source).toContain('...(diagnostic ? { mode: result.mode } : {})');
+    expect(source).toContain('...(ok ? {} : { ready: false })');
   });
 
   it('health.service.ts branches before using the pool', () => {

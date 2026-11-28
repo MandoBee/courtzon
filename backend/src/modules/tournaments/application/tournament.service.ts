@@ -21,9 +21,11 @@ import {
 import { AppError, NotFoundError, ConflictError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
-import { getPool } from '../../../database/mysql.js';
 import type { PoolConnection } from 'mysql2/promise';
-import { withTransaction, runProvidedTransaction } from '../../../database/database.transaction.js';
+import { withTransaction } from '../../../database/database.transaction.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
+import { tournamentDescriptionDataRepository } from '../infrastructure/repositories/tournament-description-data.repository.js';
+import { tournamentRefereeRepository } from '../infrastructure/repositories/tournament-referee.repository.js';
 import { tournamentEligibilityService } from './tournament-eligibility.service.js';
 import { mapRegistrationDuplicateError } from './registration-duplicate.js';
 import { enforcePlayerEventLimit } from './registration-limit.js';
@@ -687,25 +689,17 @@ export class TournamentService {
     prizes: TournamentPrize[],
     sponsors: TournamentSponsor[],
   ) {
-    const pool = getPool();
-    const one = async (sql: string, params: any[] = []): Promise<any | null> => {
-      const [rows] = await pool.query<any[]>(sql, params);
-      return (rows as any[])[0] ?? null;
-    };
-    const sport = t.sport_id ? await one('SELECT name FROM sports WHERE id = ?', [t.sport_id]) : null;
-    const bracket = t.bracket_type_id ? await one('SELECT name FROM tournament_bracket_types WHERE id = ?', [t.bracket_type_id]) : null;
-    const fmt = t.match_format_id ? await one('SELECT name, format_type FROM sport_formats WHERE id = ?', [t.match_format_id]) : null;
-    const branch = t.branch_id ? await one('SELECT name FROM branches WHERE id = ?', [t.branch_id]) : null;
+    const sport = t.sport_id ? await tournamentDescriptionDataRepository.findSport(t.sport_id) : null;
+    const bracket = t.bracket_type_id ? await tournamentDescriptionDataRepository.findBracketType(t.bracket_type_id) : null;
+    const fmt = t.match_format_id ? await tournamentDescriptionDataRepository.findMatchFormat(t.match_format_id) : null;
+    const branch = t.branch_id ? await tournamentDescriptionDataRepository.findBranch(t.branch_id) : null;
 
     const ageLabel = t.age_category_ids?.length
       ? resolveAgeCategories(t.age_category_ids as number[]).map((c) => c.label_en).join(', ') || null
       : null;
 
     const levelLabel = t.level_ids?.length
-      ? String((await pool.query<any[]>(
-          `SELECT GROUP_CONCAT(name SEPARATOR ', ') AS v FROM player_levels WHERE id IN (${(t.level_ids as number[]).map(() => '?').join(',')})`,
-          t.level_ids as number[],
-        ) as any)[0][0]?.v ?? '')
+      ? await tournamentDescriptionDataRepository.findPlayerLevelLabel(t.level_ids as number[])
       : null;
 
     return {
@@ -2371,10 +2365,9 @@ export class TournamentService {
         throw new ConflictError('Tournament is at full capacity', ErrorCodes.TOURNAMENT_CAPACITY_FULL);
       }
       const waitingOrder = await participantDrawRepository.getNextWaitingOrderByTournament(tournamentId);
-      const conn = await getPool().getConnection();
       let id: number = 0;
       try {
-        await runProvidedTransaction(conn, async () => {
+        await tournamentTransactionRepository.runInProvidedTransaction(async (conn) => {
           id = await tournamentRepository.createRegistration({
             tournament_id: tournamentId,
             competition_id: competition?.id ?? null,
@@ -2412,8 +2405,6 @@ export class TournamentService {
         // uk_player_competition here; surface the SAME user-safe 409 instead of a
         // raw ER_DUP_ENTRY. Everything else rethrows untouched.
         mapRegistrationDuplicateError(err, competition ? 'Already registered in this competition' : 'Already registered in this tournament');
-      } finally {
-        conn.release();
       }
       eventBusV2.emit('registration.received', { tournamentId, userId, registrationId: id, status: 'waiting', paymentRequired: false } as Record<string, unknown>, {
         aggregateType: 'tournament', aggregateId: String(tournamentId), aggregateVersion: 1,
@@ -2453,16 +2444,14 @@ export class TournamentService {
 
     const status = paymentRequired ? 'registered' : 'registered';
     const seed = existing.length + 1;
-    const conn = await getPool().getConnection();
     let id: number = 0;
     try {
       // Group 6/7-B — registration + participant + eligibility snapshot are
       // atomic in ONE transaction: rollback leaves no registration, no
       // participant and no snapshot. Payments run AFTER the commit below.
-      await runProvidedTransaction(conn, async () => {
-        // Phase 3 — serialize per tournament and enforce the per-player event
-        // limit BEFORE writing (count + insert share this transaction + lock).
-        await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
+      await tournamentTransactionRepository.runInProvidedTransactionWithTournamentLock(tournamentId, async (conn) => {
+        // Phase 3 — the repository has already serialized this tournament, so
+        // the per-player event limit is enforced inside the same locked tx.
         await enforcePlayerEventLimit(t, tournamentId, conn, [userId]);
         id = await tournamentRepository.createRegistration({
           tournament_id: tournamentId,
@@ -2502,8 +2491,6 @@ export class TournamentService {
       // Phase 2 — concurrent duplicate passed the pre-check → uk_player_competition.
       // Map to the same user-safe 409; unrelated DB errors rethrow untouched.
       mapRegistrationDuplicateError(err, competition ? 'Already registered in this competition' : 'Already registered in this tournament');
-    } finally {
-      conn.release();
     }
 
     // ── Group 3 — registration-payment routing through the SHARED Payment
@@ -2883,22 +2870,14 @@ export class TournamentService {
     const meta = this.parseProgressionMeta(source);
     if (meta == null || meta.is_bracket !== true) {
       // Round-robin / group stage / legacy slot — standings ingestion only.
-      const conn = await getPool().getConnection();
-      try {
-        await conn.beginTransaction();
+      await tournamentTransactionRepository.runInTransaction(async (conn) => {
         await tournamentRepository.updateMatch(source.id!, {
           winner_id: winnerId,
           status: 'completed',
           progression_state: 'completed',
         }, conn);
         await tournamentRepository.recalculateStandings(source.tournament_id, source.group_id ?? undefined, conn);
-        await conn.commit();
-      } catch (err) {
-        await conn.rollback();
-        throw err;
-      } finally {
-        conn.release();
-      }
+      });
       eventBusV2.emit('tournament:match-progressed', {
         tournamentId: source.tournament_id, matchId: input.matchId, resultId: input.resultId,
         winnerId, fromSlotId: source.id, advancedTo: null, stageId: source.stage_id ?? null,
@@ -2993,14 +2972,14 @@ export class TournamentService {
     const unresolvedSiblingRequired = needsCompletionCheck
       ? await tournamentRepository.countUnresolvedRequiredMatches(source.tournament_id, source.id)
       : 0;
-    const conn = await getPool().getConnection();
-    let target: TournamentMatch | null = null;
-    let thirdPlaceTarget: TournamentMatch | null = null;
+    let target!: TournamentMatch | null;
+    let thirdPlaceTarget!: TournamentMatch | null;
     let loserSeated = false;
     let stageCompleted = false;
     let tournamentCompleted = false;
-    try {
-      await conn.beginTransaction();
+    await tournamentTransactionRepository.runInTransaction(async (conn) => {
+      target = null;
+      thirdPlaceTarget = null;
       await tournamentRepository.updateMatch(source.id!, {
         winner_id: winnerId,
         // G11.14 — winner_id and winner_participant_id stay consistent going
@@ -3136,14 +3115,7 @@ export class TournamentService {
           }
         }
       }
-
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    });
 
     let sharedMatchId: number | null = null;
     if (target) {
@@ -4496,10 +4468,7 @@ export class TournamentService {
   /** Emit referee:assigned with the referee's user_id (non-fatal). */
   private async emitRefereeAssigned(match: any, refereeId: number, matchType: 'league' | 'tournament'): Promise<void> {
     try {
-      const [rows] = await getPool().execute<any[]>(
-        'SELECT user_id FROM referees WHERE id = ? AND deleted_at IS NULL LIMIT 1', [refereeId],
-      );
-      const userId = rows[0]?.user_id;
+      const userId = await tournamentRefereeRepository.findActiveUserId(refereeId);
       if (!userId) return;
       eventBusV2.emit('referee:assigned', {
         matchId: Number(match.id),

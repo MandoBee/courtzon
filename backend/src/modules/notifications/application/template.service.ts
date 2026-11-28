@@ -1,8 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
 import type mysql from 'mysql2/promise';
-import type { RowDataPacket } from 'mysql2';
-
-type RowData = RowDataPacket[];
+import { templateManagementRepository } from '../infrastructure/repositories/template-management.repository.js';
 
 export interface NotificationTemplate {
   id: number;
@@ -39,13 +36,7 @@ export async function getTemplate(eventName: string, locale: string = DEFAULT_LO
   const cached = templateCache.get(cacheKey);
   if (cached) return cached;
 
-  const db: mysql.Pool | mysql.PoolConnection = conn ?? getPool();
-  const [rows] = await db.execute<RowData>(
-    `SELECT * FROM notification_templates
-     WHERE event_name = ? AND locale = ? AND is_active = TRUE
-     LIMIT 1`,
-    [eventName, locale],
-  );
+  const rows = await templateManagementRepository.findByEventAndLocale(eventName, locale, conn);
 
   if (rows.length) {
     const tpl = mapRow(rows[0]);
@@ -458,8 +449,6 @@ function mapRow(row: any): NotificationTemplate {
 }
 
 export async function seedTemplates(): Promise<void> {
-  const pool = getPool();
-
   const templates: Array<{
     eventName: string; locale: string; categorySlug: string; type: string; priority: string;
     titleTemplate: string; bodyTemplate: string; actionKey: string; routePattern: string;
@@ -1563,16 +1552,9 @@ export async function seedTemplates(): Promise<void> {
   ];
 
   for (const tpl of templates) {
-    const [existing] = await pool.execute<RowData>(
-      'SELECT id FROM notification_templates WHERE event_name = ? AND locale = ?', [tpl.eventName, tpl.locale],
-    );
+    const existing = await templateManagementRepository.findSeedTemplateId(tpl.eventName, tpl.locale);
     if (!existing.length) {
-      await pool.execute(
-        `INSERT INTO notification_templates
-         (event_name, locale, category_slug, type, priority, title_template, body_template, action_key, route_pattern, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)`,
-        [tpl.eventName, tpl.locale, tpl.categorySlug, tpl.type, tpl.priority, tpl.titleTemplate, tpl.bodyTemplate, tpl.actionKey, tpl.routePattern],
-      );
+      await templateManagementRepository.insertSeedTemplate(tpl);
     }
   }
 
@@ -1582,12 +1564,6 @@ export async function seedTemplates(): Promise<void> {
   // never overwritten by seeding.
   for (const tpl of templates) {
     if (!tpl.eventName.startsWith('tournament:')) continue;
-    await pool.execute(
-      `UPDATE notification_templates
-       SET title_template = ?, body_template = ?, category_slug = ?, type = ?, priority = ?,
-           action_key = ?, route_pattern = ?, is_active = TRUE, updated_at = NOW()
-       WHERE event_name = ? AND locale = ?`,
-      [tpl.titleTemplate, tpl.bodyTemplate, tpl.categorySlug, tpl.type, tpl.priority, tpl.actionKey, tpl.routePattern, tpl.eventName, tpl.locale],
-    );
+    await templateManagementRepository.refreshTournamentTemplate(tpl);
   }
 }

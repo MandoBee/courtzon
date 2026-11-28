@@ -1,6 +1,5 @@
-import type mysql from 'mysql2/promise';
-import { getPool } from '../../../database/mysql.js';
 import { AppError } from '../../../shared/errors/app-error.js';
+import { tournamentEligibilityRepository, type EligibilityExecutor } from '../infrastructure/repositories/tournament-eligibility.repository.js';
 import { normalizeEligibility } from '../domain/tournament-eligibility.js';
 import { resolveAgeCategories } from '../domain/tournament-age-catalog.js';
 import type {
@@ -9,8 +8,7 @@ import type {
   TournamentGenderCategory,
 } from '../domain/tournament-aggregate.js';
 
-type Executor = mysql.Pool | mysql.PoolConnection;
-type RowData = mysql.RowDataPacket[];
+type Executor = EligibilityExecutor;
 
 /**
  * Group 7-B — server-authoritative Tournament Eligibility Service.
@@ -242,7 +240,6 @@ export class TournamentEligibilityService {
     userIds: readonly number[],
     opts: { conn?: Executor } = {},
   ): Promise<EligibilityEvaluation> {
-    const db = opts.conn ?? getPool();
     const eligibility = normalizeEligibility(t);
     const tournamentYear = this.tournamentYear(t);
     const members: MemberEligibilityResult[] = [];
@@ -270,10 +267,7 @@ export class TournamentEligibilityService {
     }
 
     // Batch-load authoritative player data (users.gender + birth_date, profile level).
-    const [userRows] = await db.query<RowData>(
-      'SELECT id, gender, birth_date FROM users WHERE id IN (?) AND deleted_at IS NULL',
-      [uniqueIds],
-    );
+    const userRows = await tournamentEligibilityRepository.findUsers(uniqueIds, opts.conn);
     const usersById = new Map<number, PlayerRow>();
     for (const row of userRows as Record<string, unknown>[]) {
       usersById.set(Number(row.id), {
@@ -286,10 +280,7 @@ export class TournamentEligibilityService {
       });
     }
 
-    const [profileRows] = await db.query<RowData>(
-      'SELECT user_id, main_level_id FROM player_profiles WHERE user_id IN (?)',
-      [uniqueIds],
-    );
+    const profileRows = await tournamentEligibilityRepository.findPlayerProfiles(uniqueIds, opts.conn);
     const profileLevelById = new Map<number, number | null>();
     for (const row of profileRows as Record<string, unknown>[]) {
       profileLevelById.set(Number(row.user_id), row.main_level_id != null ? Number(row.main_level_id) : null);

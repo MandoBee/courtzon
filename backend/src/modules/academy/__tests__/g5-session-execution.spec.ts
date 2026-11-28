@@ -101,6 +101,17 @@ describe('G5 session state machine', () => {
     expect(audit.recordAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'ACADEMY_SESSION.START', actorId: 9, entityId: 10 }));
   });
 
+  it('does not roll back a committed session when post-commit notification fails', async () => {
+    vi.spyOn(academySessionService as any, 'notifySessionStarted')
+      .mockRejectedValueOnce(new Error('notify failed'));
+
+    await expect(academySessionService.start(10, 9)).rejects.toThrow('notify failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
   it('#2 scheduled -> cancelled (cancel)', async () => {
     await academySessionService.cancel(10, 9, 'weather');
     expect(sessionRepo.updateStatusConditional).toHaveBeenCalledWith(10, ['scheduled', 'in_progress'], 'cancelled', conn);

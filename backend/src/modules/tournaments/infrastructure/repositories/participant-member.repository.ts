@@ -223,6 +223,19 @@ export class ParticipantMemberRepository {
     return rows.length ? (rows[0] as TournamentReplacementRequest) : null;
   }
 
+  /** P7-03 Wave B — exact FOR UPDATE lookup used by replacement approval/rejection. */
+  async lockReplacementRequest(
+    tournamentId: number,
+    requestId: number,
+    conn: import('mysql2/promise').PoolConnection,
+  ): Promise<TournamentReplacementRequest | null> {
+    const [rows] = await conn.query<RowData>(
+      'SELECT * FROM tournament_replacement_requests WHERE id = ? AND tournament_id = ? FOR UPDATE',
+      [requestId, tournamentId],
+    );
+    return rows.length ? (rows[0] as TournamentReplacementRequest) : null;
+  }
+
   async findPendingReplacementRequest(participantId: number, conn?: import('mysql2/promise').PoolConnection): Promise<TournamentReplacementRequest | null> {
     const db: import('mysql2/promise').Pool | import('mysql2/promise').PoolConnection = conn ?? getPool();
     const [rows] = await db.query<RowData>(

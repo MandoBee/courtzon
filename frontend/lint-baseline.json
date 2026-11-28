@@ -4,10 +4,10 @@
   "command": "eslint .",
   "eslintVersion": "10.3.0",
   "configSha256": "b7a37f3e8b95e5a2e6fb28f4e3032327f7f64ca3e049d3460e5ee17b22be2804",
-  "fileCount": 706,
-  "findingCount": 3377,
-  "errorCount": 3295,
-  "warningCount": 82,
+  "fileCount": 755,
+  "findingCount": 3461,
+  "errorCount": 3378,
+  "warningCount": 83,
   "files": [
     "eslint-rules/require-mutation-toast.mjs",
     "eslint.config.js",
@@ -25,7 +25,9 @@
     "scripts/strip-admin-explicit-any.mjs",
     "scripts/theme-class-cleanup.mjs",
     "src/App.tsx",
+    "src/app/layouts/AdminLayout.access.test.tsx",
     "src/app/layouts/AdminLayout.tsx",
+    "src/app/layouts/NavbarAdminLink.test.tsx",
     "src/app/layouts/OrgLayout.tsx",
     "src/app/routes/RouteGuards.tsx",
     "src/branding/sync-favicon.ts",
@@ -58,6 +60,7 @@
     "src/components/branches/BranchAccessControl.tsx",
     "src/components/branding/SiteBrand.tsx",
     "src/components/branding/SiteLogo.tsx",
+    "src/components/dashboard/ActionCenter.test.tsx",
     "src/components/dashboard/ActionCenter.tsx",
     "src/components/form/PhoneNumberInput.tsx",
     "src/components/i18n/LanguageSwitcher.tsx",
@@ -71,11 +74,13 @@
     "src/components/legal/LegalConsent.tsx",
     "src/components/map/MapLocationPicker.tsx",
     "src/components/marketplace/AdminProductEditModal.tsx",
+    "src/components/marketplace/FreeSellingModal.permissionGate.test.ts",
     "src/components/marketplace/FreeSellingModal.tsx",
     "src/components/marketplace/ImageGallery.tsx",
     "src/components/marketplace/MarketplaceFilters.tsx",
     "src/components/marketplace/OrgProductFormModal.tsx",
     "src/components/marketplace/PlayerProductFormModal.tsx",
+    "src/components/marketplace/ProductCardImage.test.tsx",
     "src/components/marketplace/ProductCardImage.tsx",
     "src/components/marketplace/ProductVisibilityToggle.test.tsx",
     "src/components/marketplace/ProductVisibilityToggle.tsx",
@@ -95,6 +100,7 @@
     "src/components/payment/PaymentStatusPoller.tsx",
     "src/components/payment/PaymobPixelCard.tsx",
     "src/components/payment/WalletPaymentOption.tsx",
+    "src/components/payment/paymentPollerWiring.test.ts",
     "src/components/pwa/IOSInstallSheet.tsx",
     "src/components/pwa/OfflineBanner.tsx",
     "src/components/pwa/PWAUpdatePrompt.tsx",
@@ -105,6 +111,7 @@
     "src/components/search/CommandPalette.tsx",
     "src/components/search/EntityPreview.tsx",
     "src/components/search/GlobalSearchBar.tsx",
+    "src/components/search/SearchProvider.hotkey.test.tsx",
     "src/components/search/SearchProvider.tsx",
     "src/components/search/adminSearch.ts",
     "src/components/settings/SettingsPage.tsx",
@@ -112,6 +119,7 @@
     "src/components/subscription/PlanPickerSection.tsx",
     "src/components/subscription/SubscriptionCard.tsx",
     "src/components/subscription/SubscriptionPlanCard.tsx",
+    "src/components/subscription/SubscriptionRequestModal.paymentPolling.test.tsx",
     "src/components/subscription/SubscriptionRequestModal.tsx",
     "src/components/subscription/UpgradeRequestModal.tsx",
     "src/components/tournaments/CompetitionManager.g11-21-1.test.tsx",
@@ -156,12 +164,15 @@
     "src/components/tournaments/wizard/CreateWizardStepper.tsx",
     "src/components/tournaments/wizard/GskConfiguration.tsx",
     "src/components/tournaments/wizard/TournamentFormatSelector.tsx",
+    "src/components/ui/AdminDataErrorState.test.tsx",
+    "src/components/ui/AdminDataErrorState.tsx",
     "src/components/ui/Badge.tsx",
     "src/components/ui/Button.tsx",
     "src/components/ui/Card.tsx",
     "src/components/ui/CountBadge.tsx",
     "src/components/ui/CountryFlag.tsx",
     "src/components/ui/EntityImage.tsx",
+    "src/components/ui/ExportButton.test.tsx",
     "src/components/ui/ExportButton.tsx",
     "src/components/ui/ExportCsvButton.test.tsx",
     "src/components/ui/ExportCsvButton.tsx",
@@ -236,12 +247,15 @@
     "src/pages/NotFoundPage.tsx",
     "src/pages/academies/AcademyDetailPage.tsx",
     "src/pages/academies/AcademyListPage.tsx",
+    "src/pages/admin/AdminDashboard.access.test.tsx",
     "src/pages/admin/AdminDashboard.tsx",
+    "src/pages/admin/AuditLogPage.test.tsx",
     "src/pages/admin/AuditLogPage.tsx",
     "src/pages/admin/Matches/AdminMatchesPage.tsx",
     "src/pages/admin/MembershipPage.tsx",
     "src/pages/admin/ReceptionDashboard.tsx",
     "src/pages/admin/SystemAdminPage.tsx",
+    "src/pages/admin/WebhooksPage.test.tsx",
     "src/pages/admin/WebhooksPage.tsx",
     "src/pages/admin/WithdrawalQueuePage.tsx",
     "src/pages/admin/academies/AcademyAdminPage.tsx",
@@ -256,6 +270,7 @@
     "src/pages/admin/accounting/AccountingPeriodsPage.tsx",
     "src/pages/admin/accounting/ChartOfAccountsPage.tsx",
     "src/pages/admin/accounting/EventMappingsPage.tsx",
+    "src/pages/admin/accounting/GeneralLedgerPage.exportPermission.test.tsx",
     "src/pages/admin/accounting/GeneralLedgerPage.test.tsx",
     "src/pages/admin/accounting/GeneralLedgerPage.tsx",
     "src/pages/admin/accounting/InvoicesPage.tsx",
@@ -274,9 +289,12 @@
     "src/pages/admin/banks/BankBranchesPage.tsx",
     "src/pages/admin/banks/BanksPage.tsx",
     "src/pages/admin/bi/BIDashboardPage.tsx",
+    "src/pages/admin/bi/ExportPanel.guard.test.tsx",
+    "src/pages/admin/bi/ExportPanel.test.tsx",
     "src/pages/admin/bi/ExportPanel.tsx",
     "src/pages/admin/bi/ObservabilityPage.tsx",
     "src/pages/admin/bookings/BookingsPage.tsx",
+    "src/pages/admin/bookings/BookingsTable.forbidden.test.tsx",
     "src/pages/admin/branch-access/BranchAccessPage.tsx",
     "src/pages/admin/branches/BranchListPage.tsx",
     "src/pages/admin/brands/BrandsPage.tsx",
@@ -313,8 +331,10 @@
     "src/pages/admin/finance/FinanceDashboardPage.tsx",
     "src/pages/admin/finance/FinancialOpsDashboard.tsx",
     "src/pages/admin/finance/LedgerViewerPage.tsx",
+    "src/pages/admin/finance/ReportCenterPage.exportPermissions.test.tsx",
     "src/pages/admin/finance/ReportCenterPage.tsx",
     "src/pages/admin/finance/f15-export-completeness.test.ts",
+    "src/pages/admin/finance/local-export-permissions.test.tsx",
     "src/pages/admin/finance/p0-fixes.test.ts",
     "src/pages/admin/finance/permissionHookOrder.test.tsx",
     "src/pages/admin/gateway-settlements/GatewaySettlementPage.settled.test.tsx",
@@ -328,10 +348,16 @@
     "src/pages/admin/hr/LeaveManagementPage.tsx",
     "src/pages/admin/hr/PayrollPage.tsx",
     "src/pages/admin/integration/APIDashboardPage.tsx",
+    "src/pages/admin/inventory/InventoryAuthorizationUi.test.tsx",
+    "src/pages/admin/inventory/InventoryOrgContext.test.tsx",
+    "src/pages/admin/inventory/InventoryOrgContext.tsx",
+    "src/pages/admin/inventory/InventoryOrgScope.test.tsx",
     "src/pages/admin/inventory/InventoryPage.tsx",
+    "src/pages/admin/inventory/InventoryTransferCancellation.test.tsx",
     "src/pages/admin/inventory/PurchaseOrdersPage.tsx",
     "src/pages/admin/inventory/SuppliersPage.tsx",
     "src/pages/admin/inventory/WarehousesPage.tsx",
+    "src/pages/admin/inventory/__tests__/AdminInventoryRedirect.spec.tsx",
     "src/pages/admin/languages/LanguagesPage.tsx",
     "src/pages/admin/league/DivisionManagePage.tsx",
     "src/pages/admin/league/LeagueDashboardPage.tsx",
@@ -339,7 +365,9 @@
     "src/pages/admin/league/LeagueListPage.tsx",
     "src/pages/admin/league/SeasonListPage.tsx",
     "src/pages/admin/marketplace/AdminApprovalsPage.tsx",
+    "src/pages/admin/marketplace/AdminShippingRatesPage.endpoint.test.tsx",
     "src/pages/admin/marketplace/AdminShippingRatesPage.tsx",
+    "src/pages/admin/marketplace/OrdersPage.forbidden.test.tsx",
     "src/pages/admin/marketplace/OrdersPage.tsx",
     "src/pages/admin/marketplace/ProductDetailPage.tsx",
     "src/pages/admin/marketplace/ProductsPage.tsx",
@@ -369,6 +397,8 @@
     "src/pages/admin/queues/QueueManagementPage.tsx",
     "src/pages/admin/recurring/RecurringBookingsPage.r5b.test.tsx",
     "src/pages/admin/recurring/RecurringBookingsPage.tsx",
+    "src/pages/admin/refunds/RefundDetailPage.tsx",
+    "src/pages/admin/refunds/RefundListPage.tsx",
     "src/pages/admin/reports/ReportsPage.test.tsx",
     "src/pages/admin/reports/ReportsPage.tsx",
     "src/pages/admin/resources/ResourceListPage.tsx",
@@ -378,6 +408,7 @@
     "src/pages/admin/security/RoleAuditPage.tsx",
     "src/pages/admin/security/SecurityDashboard.tsx",
     "src/pages/admin/security/SessionsPage.tsx",
+    "src/pages/admin/security/SystemHealthPage.test.tsx",
     "src/pages/admin/security/SystemHealthPage.tsx",
     "src/pages/admin/security/UploadSecurityPage.tsx",
     "src/pages/admin/settlements/BookingSettlementPage.test.tsx",
@@ -564,9 +595,16 @@
     "src/pages/org/OrgTournamentDetailPage.tsx",
     "src/pages/org/OrgTournamentsPage.tsx",
     "src/pages/org/OrgVerificationPage.tsx",
+    "src/pages/org/__tests__/orgStaffRoles.test.ts",
+    "src/pages/org/inventory/OrgInventoryPage.tsx",
+    "src/pages/org/inventory/OrgInventoryPurchaseOrdersPage.tsx",
+    "src/pages/org/inventory/OrgInventoryScope.tsx",
+    "src/pages/org/inventory/OrgInventorySuppliersPage.tsx",
+    "src/pages/org/inventory/OrgInventoryWarehousesPage.tsx",
     "src/pages/org/memberships/OrgMembershipPlansPage.tsx",
     "src/pages/org/memberships/OrgMembershipSettingsPage.tsx",
     "src/pages/org/memberships/OrgMembershipSubscriptionsPage.tsx",
+    "src/pages/org/orgStaffRoles.ts",
     "src/pages/org/p1-2-fixes.test.ts",
     "src/pages/org/p1-3-fixes.test.ts",
     "src/pages/org/p1-4-fixes.test.ts",
@@ -575,6 +613,7 @@
     "src/pages/organisations/OrgStorefrontPage.tsx",
     "src/pages/payment/PaymentReturnPage.tsx",
     "src/pages/player/AchievementsPage.tsx",
+    "src/pages/player/DashboardPage.test.tsx",
     "src/pages/player/DashboardPage.tsx",
     "src/pages/player/DeviceManagementPage.tsx",
     "src/pages/player/FavoritesPage.tsx",
@@ -593,6 +632,7 @@
     "src/pages/player/WalletPage.tsx",
     "src/pages/player/WithdrawalPage.test.tsx",
     "src/pages/player/WithdrawalPage.tsx",
+    "src/pages/player/academy/AcademyBrowsePage.test.tsx",
     "src/pages/player/academy/AcademyBrowsePage.tsx",
     "src/pages/player/academy/AcademyProgramDetailPage.tsx",
     "src/pages/player/academy/MyAcademyAttendancePage.tsx",
@@ -601,6 +641,7 @@
     "src/pages/player/legacy-academy-nav.test.ts",
     "src/pages/players/PlayerPublicProfilePage.tsx",
     "src/pages/players/PlayerSearchPage.tsx",
+    "src/pages/profile/ProfilePage.touch-targets.test.tsx",
     "src/pages/profile/ProfilePage.tsx",
     "src/pages/referee/RefereeAssignmentsPage.tsx",
     "src/pages/referee/RefereeAvailabilityPage.tsx",
@@ -619,7 +660,10 @@
     "src/pages/tournaments/__tests__/TournamentListPage.spec.tsx",
     "src/permissions/Can.test.tsx",
     "src/permissions/Can.tsx",
+    "src/permissions/adminRoutePermissions.test.ts",
     "src/permissions/adminRoutePermissions.ts",
+    "src/permissions/export-permissions.registry.test.ts",
+    "src/permissions/financialReportsAccess.test.ts",
     "src/permissions/index.ts",
     "src/permissions/platformAccess.ts",
     "src/permissions/registry.ts",
@@ -627,6 +671,8 @@
     "src/permissions/types.ts",
     "src/realtime/RealtimeCacheUpdater.tsx",
     "src/realtime/SocketContext.tsx",
+    "src/realtime/matchInvalidationCoalescer.hook.test.tsx",
+    "src/realtime/matchInvalidationCoalescer.test.ts",
     "src/realtime/socket-client.ts",
     "src/realtime/useRealtimeCacheUpdates.g11-10.test.tsx",
     "src/realtime/useRealtimeCacheUpdates.hub.test.tsx",
@@ -661,10 +707,13 @@
     "src/store/feature-flags.store.ts",
     "src/store/notification-sound.store.test.ts",
     "src/store/notification-sound.store.ts",
+    "src/store/notification.store.coalescer.test.ts",
     "src/store/notification.store.read.test.ts",
     "src/store/notification.store.sound.test.ts",
     "src/store/notification.store.ts",
     "src/store/theme.store.ts",
+    "src/store/unreadCountCoalescer.test.ts",
+    "src/store/unreadCountCoalescer.ts",
     "src/store/workspace.store.ts",
     "src/test/setup.ts",
     "src/theme/chart-colors.ts",
@@ -946,6 +995,9 @@
       "no-useless-assignment:error": 1,
       "react-refresh/only-export-components:error": 2
     },
+    "src/components/ui/AdminDataErrorState.tsx": {
+      "react-refresh/only-export-components:error": 1
+    },
     "src/components/ui/EntityImage.tsx": {
       "react-hooks/set-state-in-effect:error": 1
     },
@@ -980,9 +1032,6 @@
     "src/components/workspace/WorkspaceHero.tsx": {
       "react-hooks/use-memo:error": 2
     },
-    "src/hooks/useCan.ts": {
-      "react-hooks/exhaustive-deps:warning": 1
-    },
     "src/hooks/usePaymentConfirm.ts": {
       "@typescript-eslint/no-explicit-any:error": 2
     },
@@ -1006,6 +1055,12 @@
     "src/pages/academies/AcademyListPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 1
     },
+    "src/pages/admin/AdminDashboard.access.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
+    "src/pages/admin/AuditLogPage.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
     "src/pages/admin/AuditLogPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 3
     },
@@ -1017,6 +1072,9 @@
     },
     "src/pages/admin/SystemAdminPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 16
+    },
+    "src/pages/admin/WebhooksPage.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
     },
     "src/pages/admin/WebhooksPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 3
@@ -1056,6 +1114,9 @@
     "src/pages/admin/accounting/EventMappingsPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 12,
       "react-hooks/set-state-in-effect:error": 1
+    },
+    "src/pages/admin/accounting/GeneralLedgerPage.exportPermission.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
     },
     "src/pages/admin/accounting/GeneralLedgerPage.test.tsx": {
       "@typescript-eslint/no-explicit-any:error": 3
@@ -1119,12 +1180,18 @@
       "@typescript-eslint/no-explicit-any:error": 7,
       "react-hooks/set-state-in-effect:error": 1
     },
+    "src/pages/admin/bi/ExportPanel.guard.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 2
+    },
     "src/pages/admin/bi/ExportPanel.tsx": {
       "@typescript-eslint/no-explicit-any:error": 1
     },
     "src/pages/admin/bi/ObservabilityPage.tsx": {
       "react-hooks/exhaustive-deps:warning": 1,
       "react-hooks/set-state-in-effect:error": 1
+    },
+    "src/pages/admin/bookings/BookingsTable.forbidden.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 4
     },
     "src/pages/admin/branch-access/BranchAccessPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 14
@@ -1201,8 +1268,14 @@
     "src/pages/admin/finance/LedgerViewerPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 7
     },
+    "src/pages/admin/finance/ReportCenterPage.exportPermissions.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
     "src/pages/admin/finance/ReportCenterPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 12
+    },
+    "src/pages/admin/finance/local-export-permissions.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
     },
     "src/pages/admin/gateway-settlements/GatewaySettlementPage.settled.test.tsx": {
       "@typescript-eslint/no-explicit-any:error": 5
@@ -1238,8 +1311,24 @@
     "src/pages/admin/integration/APIDashboardPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 2
     },
+    "src/pages/admin/inventory/InventoryAuthorizationUi.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 2
+    },
+    "src/pages/admin/inventory/InventoryOrgContext.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
+    "src/pages/admin/inventory/InventoryOrgContext.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 3,
+      "react-hooks/exhaustive-deps:warning": 2,
+      "react-hooks/set-state-in-effect:error": 3,
+      "react-refresh/only-export-components:error": 3
+    },
     "src/pages/admin/inventory/InventoryPage.tsx": {
-      "@typescript-eslint/no-explicit-any:error": 27
+      "@typescript-eslint/no-explicit-any:error": 34,
+      "react-hooks/set-state-in-effect:error": 1
+    },
+    "src/pages/admin/inventory/InventoryTransferCancellation.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 3
     },
     "src/pages/admin/inventory/PurchaseOrdersPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 21
@@ -1249,6 +1338,9 @@
     },
     "src/pages/admin/inventory/WarehousesPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 11
+    },
+    "src/pages/admin/inventory/__tests__/AdminInventoryRedirect.spec.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 8
     },
     "src/pages/admin/languages/LanguagesPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 9
@@ -1270,6 +1362,9 @@
     },
     "src/pages/admin/marketplace/AdminShippingRatesPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 11
+    },
+    "src/pages/admin/marketplace/OrdersPage.forbidden.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
     },
     "src/pages/admin/marketplace/OrdersPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 5,
@@ -1368,8 +1463,14 @@
       "@typescript-eslint/no-explicit-any:error": 26,
       "react-hooks/set-state-in-effect:error": 1
     },
+    "src/pages/admin/refunds/RefundDetailPage.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
+    "src/pages/admin/refunds/RefundListPage.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 1
+    },
     "src/pages/admin/reports/ReportsPage.test.tsx": {
-      "@typescript-eslint/no-explicit-any:error": 12
+      "@typescript-eslint/no-explicit-any:error": 17
     },
     "src/pages/admin/reports/ReportsPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 15,
@@ -1881,6 +1982,9 @@
     "src/pages/player/AchievementsPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 2
     },
+    "src/pages/player/DashboardPage.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 5
+    },
     "src/pages/player/DashboardPage.tsx": {
       "@typescript-eslint/no-explicit-any:error": 5
     },
@@ -1934,6 +2038,9 @@
       "react-hooks/set-state-in-effect:error": 1
     },
     "src/pages/players/PlayerSearchPage.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 2
+    },
+    "src/pages/profile/ProfilePage.touch-targets.test.tsx": {
       "@typescript-eslint/no-explicit-any:error": 2
     },
     "src/pages/profile/ProfilePage.tsx": {
@@ -1997,6 +2104,12 @@
       "react-hooks/set-state-in-effect:error": 1,
       "react-refresh/only-export-components:error": 1
     },
+    "src/realtime/matchInvalidationCoalescer.hook.test.tsx": {
+      "@typescript-eslint/no-explicit-any:error": 5
+    },
+    "src/realtime/matchInvalidationCoalescer.test.ts": {
+      "@typescript-eslint/no-explicit-any:error": 5
+    },
     "src/realtime/socket-client.ts": {
       "@typescript-eslint/no-explicit-any:error": 1,
       "@typescript-eslint/no-unused-vars:error": 1
@@ -2008,7 +2121,7 @@
       "@typescript-eslint/no-explicit-any:error": 12
     },
     "src/realtime/useRealtimeCacheUpdates.test.ts": {
-      "@typescript-eslint/no-explicit-any:error": 40
+      "@typescript-eslint/no-explicit-any:error": 43
     },
     "src/realtime/useRealtimeCacheUpdates.ts": {
       "@typescript-eslint/no-explicit-any:error": 81
@@ -2018,7 +2131,7 @@
       "react-hooks/exhaustive-deps:warning": 2
     },
     "src/realtime/useSocketEvents.test.tsx": {
-      "@typescript-eslint/no-explicit-any:error": 5
+      "@typescript-eslint/no-explicit-any:error": 9
     },
     "src/services/academy.ts": {
       "@typescript-eslint/no-explicit-any:error": 24
@@ -2064,14 +2177,17 @@
       "@typescript-eslint/no-explicit-any:error": 7
     },
     "src/store/auth.store.ts": {
-      "@typescript-eslint/no-explicit-any:error": 1,
+      "@typescript-eslint/no-explicit-any:error": 3,
       "no-empty:error": 1
     },
+    "src/store/notification.store.coalescer.test.ts": {
+      "@typescript-eslint/no-explicit-any:error": 3
+    },
     "src/store/notification.store.read.test.ts": {
-      "@typescript-eslint/no-explicit-any:error": 10
+      "@typescript-eslint/no-explicit-any:error": 11
     },
     "src/store/notification.store.sound.test.ts": {
-      "@typescript-eslint/no-explicit-any:error": 4
+      "@typescript-eslint/no-explicit-any:error": 5
     },
     "src/store/notification.store.ts": {
       "@typescript-eslint/no-explicit-any:error": 7,

@@ -6,7 +6,7 @@ vi.mock('../../database/mysql.js', () => ({
 }));
 
 vi.mock('../../infrastructure/event-store/published-events.repository.js', () => ({
-  publishedEventsRepository: { insert: vi.fn().mockResolvedValue(undefined) },
+  publishedEventsRepository: { insertOnce: vi.fn().mockResolvedValue(true) },
 }));
 
 vi.mock('../../infrastructure/queue/queue.service.js', () => ({
@@ -91,8 +91,8 @@ describe('Group 6 — transaction-safe publishing (runProvidedTransaction)', () 
       }),
     ).rejects.toThrow('boom');
 
-    expect(publishedEventsRepository.insert).toHaveBeenCalled();
-    const [, boundaryConn] = (publishedEventsRepository.insert as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(publishedEventsRepository.insertOnce).toHaveBeenCalled();
+    const [, boundaryConn] = (publishedEventsRepository.insertOnce as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(boundaryConn).toBe(conn);
   });
 

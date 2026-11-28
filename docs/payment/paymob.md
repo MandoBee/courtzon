@@ -108,5 +108,5 @@ over **ordered field values** concatenated with **no separators and no keys**, t
 ## Payment URL
 
 ```
-https://accept.paymob.com/unifiedcheckout/?publicKey={PUBLIC_KEY}&clientSecret={CLIENT_SECRET}
+https://eg.checkout.paymob.com/unifiedcheckout/?publicKey={PUBLIC_KEY}&clientSecret={CLIENT_SECRET}
 ```

@@ -333,3 +333,18 @@ export const marketplaceComplaintRepository = {
     };
   },
 };
+
+/**
+ * Presentation viewer check used by the complaint detail endpoint: does the
+ * requesting user hold an active CourtZon administrator role? Previously
+ * inlined in the controller via a dynamic `getPool()` import.
+ */
+export async function isSuperAdmin(userId: number): Promise<boolean> {
+  const pool = getPool();
+  const [rows] = await pool.execute<RowData>(
+    `SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+     WHERE ur.user_id = ? AND r.slug IN ('super_admin','super-admin','admin') AND ur.is_active = TRUE LIMIT 1`,
+    [userId],
+  );
+  return (rows as any[]).length > 0;
+}

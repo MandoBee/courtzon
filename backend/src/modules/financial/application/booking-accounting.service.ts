@@ -1,9 +1,7 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { bookingAccountingRepository } from '../infrastructure/repositories/booking-accounting.repository.js';
 
 const log = createModuleLogger('booking-accounting');
-type RowData = RowDataPacket[];
 
 export interface BookingEconomics {
   bookingId: number;
@@ -35,13 +33,7 @@ export interface BookingEconomics {
  * We do NOT recalculate commission/coach/tax here — we consume the snapshot.
  */
 export async function resolveBookingEconomics(bookingId: number): Promise<BookingEconomics | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT id, organisation_id, series_id, total_amount, tax_amount, commission_amount,
-            club_amount, coach_amount, payment_method
-     FROM bookings WHERE id = ? LIMIT 1`,
-    [bookingId],
-  );
+  const rows = await bookingAccountingRepository.findBookingEconomics(bookingId);
   if (!rows.length) return null;
 
   const b = rows[0] as any;
@@ -82,11 +74,7 @@ export async function resolveBookingEconomics(bookingId: number): Promise<Bookin
  * Returns the coach payable amount (authoritative from coach_sessions).
  */
 export async function resolveCoachPayable(bookingId: number): Promise<{ coachAmount: number; orgAmount: number } | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT coach_earnings, org_earnings FROM coach_sessions WHERE booking_id = ? AND status IN ('completed','confirmed','in_progress') LIMIT 1`,
-    [bookingId],
-  );
+  const rows = await bookingAccountingRepository.findCoachEarnings(bookingId);
   if (!rows.length) return null;
   const s = rows[0] as any;
   return { coachAmount: Number(s.coach_earnings || 0), orgAmount: Number(s.org_earnings || 0) };
@@ -138,15 +126,7 @@ export async function computeRefundEconomics(bookingId: number, refundedAmount: 
   const rnd = (n: number) => Math.round(n * 100) / 100;
 
   // Determine how much of coach/org economics has already been settled AND recovered.
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT COALESCE(coach_settled_amount, 0) AS coach_settled,
-            COALESCE(org_settled_amount, 0) AS org_settled,
-            COALESCE(coach_recovered_amount, 0) AS coach_recovered,
-            COALESCE(org_recovered_amount, 0) AS org_recovered
-     FROM bookings WHERE id = ?`,
-    [bookingId],
-  );
+  const rows = await bookingAccountingRepository.findRefundRecoverySnapshot(bookingId);
   const row = (rows as any[])[0] ?? {};
   const coachSettledTotal = Number(row.coach_settled ?? 0);
   const orgSettledTotal = Number(row.org_settled ?? 0);

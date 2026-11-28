@@ -1,5 +1,3 @@
-import { getPool } from '../../../database/mysql.js';
-import { runProvidedTransaction } from '../../../database/database.transaction.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { ConflictError, NotFoundError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
@@ -13,6 +11,7 @@ import type { GskConfiguration } from '../domain/gsk-config.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
 import { participantDrawRepository } from '../infrastructure/repositories/participant-draw.repository.js';
 import { participantMemberRepository } from '../infrastructure/repositories/participant-member.repository.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { matchService } from '../../match/application/services/match.service.js';
 import { tournamentService } from './tournament.service.js';
 import { competitionService } from './competition.service.js';
@@ -204,42 +203,36 @@ export class KnockoutTransitionService {
     const matchCount = slots.length;
 
     const formatCtx = await tournamentService.resolveMatchFormatContext(t);
-    const conn = await getPool().getConnection();
     let knockoutStageId = 0;
     let knockoutStageOrder = 0;
-    try {
-      await runProvidedTransaction(conn, async () => {
-        await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-        const stageRows = await tournamentRepository.findStages(tournamentId);
-        const existing = stageRows.find((s) => Number(s.competition_id) === Number(scopedCompetitionId) && s.progression_format === 'knockout');
-        if (existing) {
-          knockoutStageId = Number(existing.id);
-          knockoutStageOrder = existing.stage_order;
-        } else {
-          knockoutStageOrder = Number(groupStage.stage_order) + 1;
-          knockoutStageId = await tournamentRepository.createStage({
-            tournament_id: tournamentId,
-            competition_id: scopedCompetitionId,
-            stage_order: knockoutStageOrder,
-            name: 'Knockout',
-            progression_format: 'knockout',
-            match_format_id: groupStage.match_format_id,
-            rule_set_id: groupStage.rule_set_id,
-            advance_count: 1,
-            status: 'pending',
-            config: config as unknown as Record<string, unknown>,
-          }, conn);
-        }
-        // Idempotency: never generate a second knockout stage.
-        const existingMatches = await tournamentRepository.countStageMatches(knockoutStageId, conn);
-        if (existingMatches > 0) {
-          throw new ConflictError('Knockout matches already exist for this stage — transition is already applied', ErrorCodes.TOURNAMENT_MATCHES_ALREADY_GENERATED);
-        }
-        await this.persistKnockoutMatches(t, tournamentId, scopedCompetitionId, knockoutStageId, slots, byParticipant, formatCtx, conn, totalRounds);
-      });
-    } finally {
-      conn.release();
-    }
+    await tournamentTransactionRepository.runInProvidedTransactionWithTournamentLock(tournamentId, async (conn) => {
+      const stageRows = await tournamentRepository.findStages(tournamentId);
+      const existing = stageRows.find((s) => Number(s.competition_id) === Number(scopedCompetitionId) && s.progression_format === 'knockout');
+      if (existing) {
+        knockoutStageId = Number(existing.id);
+        knockoutStageOrder = existing.stage_order;
+      } else {
+        knockoutStageOrder = Number(groupStage.stage_order) + 1;
+        knockoutStageId = await tournamentRepository.createStage({
+          tournament_id: tournamentId,
+          competition_id: scopedCompetitionId,
+          stage_order: knockoutStageOrder,
+          name: 'Knockout',
+          progression_format: 'knockout',
+          match_format_id: groupStage.match_format_id,
+          rule_set_id: groupStage.rule_set_id,
+          advance_count: 1,
+          status: 'pending',
+          config: config as unknown as Record<string, unknown>,
+        }, conn);
+      }
+      // Idempotency: never generate a second knockout stage.
+      const existingMatches = await tournamentRepository.countStageMatches(knockoutStageId, conn);
+      if (existingMatches > 0) {
+        throw new ConflictError('Knockout matches already exist for this stage — transition is already applied', ErrorCodes.TOURNAMENT_MATCHES_ALREADY_GENERATED);
+      }
+      await this.persistKnockoutMatches(t, tournamentId, scopedCompetitionId, knockoutStageId, slots, byParticipant, formatCtx, conn, totalRounds);
+    });
 
     // Mirror the existing knockout generation: resolve draw-time byes/padding so
     // those placeholder slots leave 'pending' (they cannot later block completion).

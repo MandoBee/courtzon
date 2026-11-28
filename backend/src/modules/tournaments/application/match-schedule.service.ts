@@ -1,12 +1,11 @@
 import { participantDrawRepository } from '../infrastructure/repositories/participant-draw.repository.js';
 import { participantMemberRepository } from '../infrastructure/repositories/participant-member.repository.js';
 import { tournamentRepository } from '../infrastructure/repositories/tournament.repository.js';
+import { tournamentTransactionRepository } from '../infrastructure/repositories/tournament-transaction.repository.js';
 import { tournamentService } from './tournament.service.js';
 import { matchService } from '../../match/application/services/match.service.js';
 import { courtReservationService } from '../../booking/application/court-reservation.service.js';
 import { courtReservationRepository } from '../../booking/infrastructure/repositories/court-reservation.repository.js';
-import { getPool } from '../../../database/mysql.js';
-import { runProvidedTransaction } from '../../../database/database.transaction.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
 import { tournamentRealtimeScope } from './tournament-realtime-scope.js';
 import { recordAudit } from '../../audit-log/index.js';
@@ -23,7 +22,6 @@ import type {
 import type { MatchFormatSnapshot } from '../../match/domain/match.types.js';
 import { generateKnockoutBracket, generateRoundRobinMatches, normaliseBracketTargets, ENGINE_EXECUTABLE_FORMATS } from '../domain/tournament-aggregate.js';
 
-type RowData = import('mysql2').RowDataPacket[];
 type PoolConnection = import('mysql2/promise').PoolConnection;
 
 /**
@@ -98,13 +96,10 @@ export class MatchScheduleService {
     // matches should have rolled back). `match:created` events emitted by
     // createForTournament inside the manual transaction are flushed only after the
     // shared commit (ALS), so a rollback never delivers a phantom Match.
-    const conn = await getPool().getConnection();
-    try {
-      await runProvidedTransaction(conn, async () => {
-        // Serialize generation for this tournament (one row lock for the whole set).
-        await conn.query('SELECT id FROM tournaments WHERE id = ? FOR UPDATE', [tournamentId]);
-
-        for (const draw of draws) {
+    // One row lock for the whole tournament; the repository serializes before
+    // the callback and the shared transaction commits all competitions together.
+    await tournamentTransactionRepository.runInProvidedTransactionWithTournamentLock(tournamentId, async (conn) => {
+      for (const draw of draws) {
           const competitionId = draw.competition_id != null ? Number(draw.competition_id) : null;
           const entries = await participantDrawRepository.findDrawEntries(draw.id!);
           const ordered = entries
@@ -177,11 +172,8 @@ export class MatchScheduleService {
               if (presentId != null) byes += 1;
             }
           }
-        }
-      });
-    } finally {
-      conn.release();
-    }
+      }
+    });
 
     // Group 5B — propagate draw-time byes (existing engine semantics, not invented).
     // Post-commit + tournament-wide (idempotent): only runs once the whole

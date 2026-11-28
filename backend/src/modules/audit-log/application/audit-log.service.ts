@@ -1,16 +1,20 @@
 import { auditLogRepository } from '../infrastructure/audit-log.repository.js';
 import type { AuditLogCreate } from '../infrastructure/audit-log.repository.js';
-import { createModuleLogger } from '../../../shared/utils/logger.js';
-
-const log = createModuleLogger('audit-log');
+import { executeAuditWrite } from '../infrastructure/audit-failure.observability.js';
 
 class AuditLogService {
   async record(entry: AuditLogCreate): Promise<void> {
-    try {
-      await auditLogRepository.create(entry);
-    } catch (err) {
-      log.error({ err, action: entry.action, entityType: entry.entityType }, 'Failed to write audit log');
-    }
+    // Best-effort by design (CZ-023B): business mutations continue when the
+    // audit row cannot be persisted. The failure is structured + counted.
+    await executeAuditWrite(
+      () => auditLogRepository.create(entry),
+      {
+        source: 'audit_log',
+        action: entry.action,
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+      },
+    );
   }
 
   async findRecent(limit?: number, offset?: number) {

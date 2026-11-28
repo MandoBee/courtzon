@@ -1,8 +1,9 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { marketplaceService as svc } from '../application/marketplace.service.js';
+import { marketplaceService as svc, ShippingRateCrossTenantError } from '../application/marketplace.service.js';
 import { marketplaceRepository as repo } from '../infrastructure/repositories/marketplace.repository.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
+import { auditShippingRateDenialOnce } from './shipping-rate-denial-audit.js';
 import {
   CreateProductSchema, UpdateProductSchema, ProductQuerySchema, SetProductVisibilitySchema,
   AddToCartSchema, UpdateCartItemSchema, CreateOrderSchema, UpdateOrderStatusSchema,
@@ -791,54 +792,76 @@ export async function getCitiesHandler(request: FastifyRequest, reply: FastifyRe
 }
 
 // ── Shipping Rates ──
-async function getSellerOrgId(userId: number): Promise<number> {
-  const orgs = await repo.findOrgByOwnerId(userId);
-  if (!orgs.length) throw new NotFoundError('Organisation');
-  return orgs[0].id;
+// CZ-048 — the authenticated actor is the authority for the seller scope.
+// `orgId` from the query/body is only a *requested* scope and is validated by
+// the service against the actor's own organisations; it is never used as the
+// seller identity or written into the audit record directly.
+async function withShippingRateDenialAudit<T>(
+  request: FastifyRequest,
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof ShippingRateCrossTenantError) {
+      auditShippingRateDenialOnce(request, 'CROSS_TENANT');
+    }
+    throw error;
+  }
 }
 
 export async function getSellerShippingRatesHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
   const q = request.query as any;
-  if (q?.orgId) {
-    const rates = await svc.getSellerShippingRates(Number(q.orgId));
-    return reply.send({ data: rates });
-  }
-  const orgs = await repo.findOrgByOwnerId(userId);
-  if (!orgs.length) throw new NotFoundError('Organisation');
-  const rates = await svc.getSellerShippingRates(orgs[0].id);
+  const rates = await withShippingRateDenialAudit(
+    request,
+    () => svc.getSellerShippingRates(userId, q?.orgId),
+  );
+  return reply.send({ data: rates });
+}
+
+// Phase 1F-9 — dedicated administrative read. Actor comes only from the
+// authenticated request; `admin=true` and other client flags are ignored.
+export async function adminGetShippingRatesHandler(request: FastifyRequest, reply: FastifyReply) {
+  const userId = (request as any).userId;
+  const q = request.query as any;
+  const rates = await svc.getAdminShippingRates(userId, q?.orgId);
   return reply.send({ data: rates });
 }
 
 export async function createSellerShippingRateHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
   const body = CreateShippingRateSchema.parse(request.body);
-  const sellerId = body.orgId ?? (await getSellerOrgId(userId));
-  const id = await svc.createSellerShippingRate(sellerId, body);
+  const result = await withShippingRateDenialAudit(
+    request,
+    () => svc.createSellerShippingRate(userId, body),
+  );
   recordAudit({
-    actorId: (request as any).userId ?? null,
+    actorId: userId ?? null,
     action: 'SHIPPING_RATE.CREATE',
     entityType: 'shipping_rate',
-    entityId: id,
-    afterState: { sellerId, price: body.price },
+    entityId: result.id,
+    afterState: { sellerId: result.sellerId, price: body.price },
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'],
   });
-  return reply.status(201).send({ id });
+  return reply.status(201).send({ id: result.id });
 }
 
 export async function updateSellerShippingRateHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
   const { id } = request.params as any;
   const body = UpdateShippingRateSchema.parse(request.body);
-  const sellerId = body.orgId ?? (await getSellerOrgId(userId));
-  await svc.updateSellerShippingRate(Number(id), sellerId, body);
+  const result = await withShippingRateDenialAudit(
+    request,
+    () => svc.updateSellerShippingRate(Number(id), userId, body),
+  );
   recordAudit({
-    actorId: (request as any).userId ?? null,
+    actorId: userId ?? null,
     action: 'SHIPPING_RATE.UPDATE',
     entityType: 'shipping_rate',
     entityId: Number(id),
-    afterState: { sellerId, price: body.price },
+    afterState: { sellerId: result.sellerId, price: body.price },
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'],
   });
@@ -848,15 +871,16 @@ export async function updateSellerShippingRateHandler(request: FastifyRequest, r
 export async function deleteSellerShippingRateHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
   const { id } = request.params as any;
-  const body = request.body as any;
-  const sellerId = body?.orgId ?? (await getSellerOrgId(userId));
-  await svc.deleteSellerShippingRate(Number(id), sellerId);
+  const result = await withShippingRateDenialAudit(
+    request,
+    () => svc.deleteSellerShippingRate(Number(id), userId),
+  );
   recordAudit({
-    actorId: (request as any).userId ?? null,
+    actorId: userId ?? null,
     action: 'SHIPPING_RATE.DELETE',
     entityType: 'shipping_rate',
     entityId: Number(id),
-    afterState: { sellerId },
+    afterState: { sellerId: result.sellerId },
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'],
   });

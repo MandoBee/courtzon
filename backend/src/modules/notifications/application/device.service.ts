@@ -1,6 +1,5 @@
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
+import { deviceRepository } from '../infrastructure/repositories/device.repository.js';
 
 const log = createModuleLogger('devices');
 
@@ -50,34 +49,13 @@ export async function registerDevice(
     ipAddress?: string;
   } = {},
 ): Promise<number> {
-  const pool = getPool();
   try {
-    const [existing] = await pool.execute<RowDataPacket[]>(
-      'SELECT id FROM user_devices WHERE user_id = ? AND device_fingerprint = ?',
-      [userId, deviceFingerprint],
-    );
+    const existing = await deviceRepository.findByFingerprint(userId, deviceFingerprint);
     if (existing.length) {
-      await pool.execute(
-        'UPDATE user_devices SET last_seen_at = NOW(), ip_address = ?, user_agent = ?, device_name = COALESCE(?, device_name), device_type = COALESCE(?, device_type), os = COALESCE(?, os), browser = COALESCE(?, browser) WHERE id = ?',
-        [
-          options.ipAddress || null, options.userAgent || null,
-          options.deviceName || null, options.deviceType || null,
-          options.os || null, options.browser || null,
-          existing[0].id,
-        ],
-      );
-      return existing[0].id;
+      await deviceRepository.refreshExisting((existing[0] as any).id, options);
+      return (existing[0] as any).id;
     }
-    const [result] = await pool.execute<ResultSetHeader>(
-      `INSERT INTO user_devices (user_id, device_fingerprint, device_name, device_type, os, browser, ip_address, user_agent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        userId, deviceFingerprint, options.deviceName || null,
-        options.deviceType || null, options.os || null, options.browser || null,
-        options.ipAddress || null, options.userAgent || null,
-      ],
-    );
-    return result.insertId;
+    return await deviceRepository.insert(userId, deviceFingerprint, options);
   } catch (err: any) {
     log.error({ err, userId, deviceFingerprint }, 'Failed to register device');
     throw err;
@@ -88,12 +66,7 @@ export async function getUserDevices(
   userId: number,
   activeOnly: boolean = true,
 ): Promise<DeviceRecord[]> {
-  const pool = getPool();
-  let sql = 'SELECT * FROM user_devices WHERE user_id = ?';
-  if (activeOnly) sql += ' AND is_active = TRUE';
-  sql += ' ORDER BY last_seen_at DESC';
-
-  const [rows] = await pool.execute<RowDataPacket[]>(sql, [userId]);
+  const rows = await deviceRepository.listForUser(userId, activeOnly);
   return (rows as any[]).map(mapRow);
 }
 
@@ -101,42 +74,24 @@ export async function deactivateDevice(
   userId: number,
   deviceFingerprint: string,
 ): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'UPDATE user_devices SET is_active = FALSE WHERE user_id = ? AND device_fingerprint = ?',
-    [userId, deviceFingerprint],
-  );
+  await deviceRepository.deactivate(userId, deviceFingerprint);
 }
 
 export async function touchDevice(
   userId: number,
   deviceFingerprint: string,
 ): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'UPDATE user_devices SET last_seen_at = NOW() WHERE user_id = ? AND device_fingerprint = ?',
-    [userId, deviceFingerprint],
-  );
+  await deviceRepository.touch(userId, deviceFingerprint);
 }
 
 export async function getPushTokens(userId: number): Promise<{ token: string; platform: string }[]> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    "SELECT token, platform FROM push_tokens WHERE user_id = ? AND is_active = TRUE",
-    [userId],
-  );
+  const rows = await deviceRepository.getActivePushTokens(userId);
   return rows as any[];
 }
 
 /** List the authenticated user's tokens for the mobile API (never another user's). */
 export async function listPushTokens(userId: number): Promise<any[]> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    `SELECT id, token, platform, device_name, is_active, created_at, updated_at
-       FROM push_tokens WHERE user_id = ? ORDER BY created_at DESC`,
-    [userId],
-  );
-  return rows as any[];
+  return await deviceRepository.listPushTokens(userId);
 }
 
 /** Find one token owned by the user (used for ownership checks before removal). */
@@ -144,11 +99,7 @@ export async function findPushToken(
   userId: number,
   token: string,
 ): Promise<{ id: number; platform: string; device_name: string | null } | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowDataPacket[]>(
-    'SELECT id, platform, device_name FROM push_tokens WHERE user_id = ? AND token = ? LIMIT 1',
-    [userId, token],
-  );
+  const rows = await deviceRepository.findPushToken(userId, token);
   return rows.length ? (rows[0] as any) : null;
 }
 
@@ -158,30 +109,15 @@ export async function savePushToken(
   platform: 'ios' | 'android' | 'web',
   options?: { deviceName?: string; appVersion?: string; osVersion?: string; deviceModel?: string },
 ): Promise<number> {
-  const pool = getPool();
-  const [existing] = await pool.execute<RowDataPacket[]>(
-    'SELECT id FROM push_tokens WHERE user_id = ? AND token = ?',
-    [userId, token],
-  );
+  const existing = await deviceRepository.findPushTokenIdForSave(userId, token);
   if (existing.length) {
-    await pool.execute(
-      'UPDATE push_tokens SET last_used_at = NOW(), is_active = TRUE, platform = ?, device_name = COALESCE(?, device_name), app_version = COALESCE(?, app_version), os_version = COALESCE(?, os_version), device_model = COALESCE(?, device_model) WHERE id = ?',
-      [platform, options?.deviceName || null, options?.appVersion || null, options?.osVersion || null, options?.deviceModel || null, existing[0].id],
-    );
-    return existing[0].id;
+    const tokenId = (existing[0] as any).id;
+    await deviceRepository.refreshPushToken(tokenId, platform, options);
+    return tokenId;
   }
-  const [result] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO push_tokens (user_id, token, platform, device_name, app_version, os_version, device_model, last_used_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
-    [userId, token, platform, options?.deviceName || null, options?.appVersion || null, options?.osVersion || null, options?.deviceModel || null],
-  );
-  return result.insertId;
+  return await deviceRepository.insertPushToken(userId, token, platform, options);
 }
 
 export async function removePushToken(userId: number, token: string): Promise<void> {
-  const pool = getPool();
-  await pool.execute(
-    'UPDATE push_tokens SET is_active = FALSE WHERE user_id = ? AND token = ?',
-    [userId, token],
-  );
+  await deviceRepository.deactivatePushToken(userId, token);
 }

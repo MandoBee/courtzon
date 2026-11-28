@@ -432,12 +432,12 @@ export class FinancialEntitlementService {
     return financialEntitlementRepository.sumByOrganisation(orgId, status);
   }
 
-  async getEntitlementsBySource(sourceType: string, sourceId: number) {
-    return financialEntitlementRepository.findBySource(sourceType as any, sourceId);
+  async getEntitlementsBySource(sourceType: string, sourceId: number, conn?: mysql.PoolConnection) {
+    return financialEntitlementRepository.findBySource(sourceType as any, sourceId, conn);
   }
 
-  async getEntitlementsBySourceIds(sourceType: string, sourceIds: number[]) {
-    return financialEntitlementRepository.findBySourceIds(sourceType as any, sourceIds);
+  async getEntitlementsBySourceIds(sourceType: string, sourceIds: number[], conn?: mysql.PoolConnection) {
+    return financialEntitlementRepository.findBySourceIds(sourceType as any, sourceIds, conn);
   }
 
   // ── Settlement linkage ──
@@ -446,8 +446,8 @@ export class FinancialEntitlementService {
     return financialEntitlementRepository.findBySettlement(settlementId);
   }
 
-  async getAvailableForOrganisation(orgId: number) {
-    return financialEntitlementRepository.findAvailableForOrganisation(orgId);
+  async getAvailableForOrganisation(orgId: number, conn?: mysql.PoolConnection) {
+    return financialEntitlementRepository.findAvailableForOrganisation(orgId, conn);
   }
 
   /**

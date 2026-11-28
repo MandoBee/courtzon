@@ -11,15 +11,15 @@ import { paymentAllocationRepository } from '../../booking/infrastructure/reposi
 import { paymentAllocationService } from '../../booking/application/payment-allocation.service.js';
 import { tournamentRepository } from '../../tournaments/infrastructure/repositories/tournament.repository.js';
 import { tournamentPrizeAwardRepository } from '../../tournaments/infrastructure/repositories/tournament-prize-award.repository.js';
-import { getPool } from '../../../database/mysql.js';
-import type { RowDataPacket } from 'mysql2';
 import type { SourceType, LedgerLineInput, EntrySide, LedgerEntry } from '../domain/ledger-aggregate.js';
 import { createLedgerLines, validateLedgerBalance } from '../domain/ledger-aggregate.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { getLocalBusinessDate } from '../../../shared/utils/business-date.js';
+import { accountingLookupRepository } from '../infrastructure/repositories/accounting-lookup.repository.js';
+import { withFinancialTransaction, committed, rolledBack } from '../infrastructure/repositories/financial-transaction.repository.js';
+import type { FinancialExecutor } from '../infrastructure/repositories/financial-transaction.repository.js';
 
 const log = createModuleLogger('accounting-listener');
-type RowData = RowDataPacket[];
 
 // In-process per-entity mutexes. Booking accounting is legitimately triggered
 // from two concurrent event paths per payment (payment:succeeded AND the
@@ -85,17 +85,10 @@ export interface OrderEconomics {
  * tax = liability; shipping = separate payable to the beneficiary.
  */
 async function resolveOrderEconomics(orderId: number): Promise<OrderEconomics | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT o.id, o.subtotal, o.discount_amount, o.shipping_cost, o.total, o.tax_amount, o.commission_amount, o.courtzon_fee, o.payment_method, o.cash_holder
-     FROM orders o WHERE o.id = ? LIMIT 1`,
-    [orderId],
-  );
+  const rows = await accountingLookupRepository.findOrderEconomics(orderId);
   if (!rows.length) return null;
   const o = rows[0] as any;
-  const [items] = await pool.execute<RowData>(
-    `SELECT DISTINCT seller_id FROM order_items WHERE order_id = ? LIMIT 1`, [orderId],
-  );
+  const items = await accountingLookupRepository.findOrderSellerId(orderId);
   const merchantId = (items as any[])[0]?.seller_id ?? null;
   const grossMerchandise = Number(o.subtotal || 0);
   // orders.subtotal is the GROSS merchandise (pre-discount); discount_amount is
@@ -140,17 +133,10 @@ async function resolveOrderEconomics(orderId: number): Promise<OrderEconomics | 
  * order, so accounting must fan out to every sibling order in the group.
  */
 async function resolveCheckoutOrderIds(orderId: number): Promise<number[]> {
-  const pool = getPool();
-  const [rows] = await pool.execute<RowData>(
-    `SELECT checkout_group_id FROM orders WHERE id = ? LIMIT 1`,
-    [orderId],
-  );
+  const rows = await accountingLookupRepository.findCheckoutGroupId(orderId);
   const groupId = (rows as any[])[0]?.checkout_group_id;
   if (!groupId) return [orderId];
-  const [group] = await pool.execute<RowData>(
-    `SELECT id FROM orders WHERE checkout_group_id = ? ORDER BY id`,
-    [groupId],
-  );
+  const group = await accountingLookupRepository.findCheckoutOrderIds(groupId);
   const ids = (group as any[]).map((r: any) => Number(r.id));
   return ids.length ? ids : [orderId];
 }
@@ -366,14 +352,14 @@ async function postMarketplacePaymentAccounting(orderId: number, paymentMethod: 
  * are treated as a settlement with no gateway fee (gross == net == amount).
  */
 async function postGatewaySettlementAccounting(sourceId: number, amount: number, currency: string): Promise<void>;
-async function postGatewaySettlementAccounting(sourceId: number, gross: number, net: number, fee: number, currency: string, outerConn?: import('mysql2/promise').PoolConnection): Promise<void>;
+async function postGatewaySettlementAccounting(sourceId: number, gross: number, net: number, fee: number, currency: string, outerConn?: FinancialExecutor): Promise<void>;
 async function postGatewaySettlementAccounting(
   sourceId: number,
   gross: number,
   netOrAmount: number | string,
   feeOrCurrency?: number | string,
   currency?: string,
-  outerConn?: import('mysql2/promise').PoolConnection,
+  outerConn?: FinancialExecutor,
 ): Promise<void> {
   if (!sourceId || gross <= 0) return;
 
@@ -425,7 +411,7 @@ async function postGatewaySettlementReversalAccounting(
   net: number,
   fee: number,
   currency: string,
-  outerConn?: import('mysql2/promise').PoolConnection,
+  outerConn?: FinancialExecutor,
 ): Promise<void> {
   if (!sourceId || gross <= 0) return;
 
@@ -667,8 +653,6 @@ async function postMembershipPaymentAccounting(
   currency: string,
   data?: any,
 ): Promise<void> {
-  const pool = getPool();
-
   // G11.22 P2 — per-INSTALLMENT posting. An installment payment is sourced by
   // the installment id so each installment of one subscription gets its own
   // (source_type='membership', source_id=installmentId) ledger footprint and
@@ -692,18 +676,11 @@ async function postMembershipPaymentAccounting(
     commission = Math.round(Number(installment.commission_amount) * 100) / 100;
     orgNet = Math.round((total - commission) * 100) / 100;
     currencyCode = String(installment.currency || 'EGP');
-    const [subRows] = await pool.execute<RowData>(
-      `SELECT organisation_id FROM membership_subscriptions WHERE id = ? LIMIT 1`,
-      [subscriptionId],
-    );
+    const subRows = await accountingLookupRepository.findMembershipOrganisationId(subscriptionId);
     orgId = (subRows as any[])[0]?.organisation_id != null ? Number((subRows as any[])[0].organisation_id) : null;
   } else {
-    const [rows] = await pool.execute<RowData>(
-      `SELECT id, organisation_id, total_amount, commission_amount, org_net_amount, currency
-       FROM membership_subscriptions WHERE id = ? LIMIT 1`,
-      [subscriptionId],
-    );
-    const sub = (rows as any[])[0];
+    const rows = await accountingLookupRepository.findMembershipSubscription(subscriptionId);
+    const sub = rows[0] as any;
     if (!sub) {
       log.error({ subscriptionId }, 'Membership subscription missing for accounting — skipping posting');
       return;
@@ -757,11 +734,8 @@ async function postMembershipPaymentAccounting(
 async function lookupInstallmentByPayment(paymentId: number): Promise<any | null> {
   if (!(paymentId > 0)) return null;
   try {
-    const [rows] = await getPool().execute<RowData>(
-      `SELECT id, amount, commission_amount, currency FROM membership_installments WHERE payment_transaction_id = ? LIMIT 1`,
-      [paymentId],
-    );
-    return (rows as any[])[0] || null;
+    const rows = await accountingLookupRepository.findMembershipInstallmentByPayment(paymentId);
+    return rows[0] || null;
   } catch {
     return null;
   }
@@ -802,10 +776,7 @@ async function postMembershipRefundAccounting(
   const orgNet = Math.round((total - commission) * 100) / 100;
   const cur = String(installment.currency || currency || 'EGP');
 
-  const [subRows] = await getPool().execute<RowData>(
-    `SELECT organisation_id FROM membership_subscriptions WHERE id = ? LIMIT 1`,
-    [subscriptionId],
-  );
+  const subRows = await accountingLookupRepository.findMembershipOrganisationId(subscriptionId);
   const orgId = (subRows as any[])[0]?.organisation_id != null ? Number((subRows as any[])[0].organisation_id) : null;
 
   if (paymentMethod === 'cash') {
@@ -864,18 +835,12 @@ async function postMembershipRefundAccounting(
 }
 
 async function resolveOrgId(referenceType: string, referenceId: number): Promise<number | null> {
-  const pool = getPool();
   if (referenceType === 'booking') {
-    const [rows] = await pool.execute<RowData>(
-      'SELECT organisation_id FROM bookings WHERE id = ?', [referenceId],
-    );
+    const rows = await accountingLookupRepository.findBookingOrganisationId(referenceId);
     return (rows as any[])[0]?.organisation_id ?? null;
   }
   if (referenceType === 'order') {
-    const [rows] = await pool.execute<RowData>(
-      'SELECT DISTINCT oi.seller_id AS organisation_id FROM order_items oi WHERE oi.order_id = ? LIMIT 1',
-      [referenceId],
-    );
+    const rows = await accountingLookupRepository.findOrderOrganisationId(referenceId);
     return (rows as any[])[0]?.organisation_id ?? null;
   }
   return null;
@@ -889,7 +854,7 @@ async function postAccountingEvent(
   conceptAmounts: Record<string, number>,
   currency: string,
   description: string,
-  outerConn?: import('mysql2/promise').PoolConnection,
+  outerConn?: FinancialExecutor,
   conceptOrganisations?: Record<string, number | null>,
   timezone?: string | null,
 ): Promise<boolean> {
@@ -904,6 +869,13 @@ async function postAccountingEvent(
   await accountingEngineService.validateAccounts(accountIds, organisationId);
 
   const resolved = accountingEngineService.buildLedgerLines(eventType, mapping, conceptAmounts, conceptOrganisations);
+  // Zero-value legs (e.g. a cash membership with 0% commission and no tax)
+  // produce no ledger lines. That is a valid no-op, not an accounting failure —
+  // skip cleanly instead of throwing from createLedgerLines().
+  if (resolved.length === 0) {
+    log.info({ eventType, sourceType, sourceId }, 'Accounting posting skipped — no non-zero ledger lines');
+    return false;
+  }
   accountingEngineService.validateBalance(resolved);
 
   // transaction_id is varchar(64) — keep it within the limit for long event
@@ -960,28 +932,31 @@ async function postAccountingEvent(
     return true;
   }
 
-  const pool = getPool();
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-
-    const leIds = await ledgerRepository.createEntries(entries, conn);
-
-    const projectable = entries.map((e, i) => ({
-      sourceType: e.sourceType,
-      sourceId: e.sourceId,
-      eventType: e.eventType ?? null,
-      organisationId: e.organisationId ?? null,
-      chartAccountId: e.chartAccountId ?? null,
-      side: e.side,
-      amount: e.amount,
-      description: e.description,
-      recordedAt: e.recordedAt,
-      ledgerEntryId: leIds[i],
-    }));
-    await glProjectionService.projectEntries(projectable, periodId, conn);
-
-    await conn.commit();
+  return withFinancialTransaction(async (conn) => {
+    try {
+      const leIds = await ledgerRepository.createEntries(entries, conn);
+      const projectable = entries.map((e, i) => ({
+        sourceType: e.sourceType,
+        sourceId: e.sourceId,
+        eventType: e.eventType ?? null,
+        organisationId: e.organisationId ?? null,
+        chartAccountId: e.chartAccountId ?? null,
+        side: e.side,
+        amount: e.amount,
+        description: e.description,
+        recordedAt: e.recordedAt,
+        ledgerEntryId: leIds[i],
+      }));
+      await glProjectionService.projectEntries(projectable, periodId, conn);
+      return committed(true);
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        log.info({ err: err.message }, 'Duplicate — idempotent rollback from DB constraint');
+        return rolledBack(false);
+      }
+      throw err;
+    }
+  }, () => {
     log.info({ eventType, sourceType, sourceId, organisationId, lines: lines.length, periodId }, 'Accounting posting created');
     // Post-COMMIT realtime signal: finance surfaces may now refetch. Only the
     // self-committing path emits here — callers that pass an outer connection
@@ -993,17 +968,7 @@ async function postAccountingEvent(
       sourceId,
       organisationId,
     });
-    return true;
-  } catch (err: any) {
-    await conn.rollback();
-    if (err?.code === 'ER_DUP_ENTRY') {
-      log.info({ err: err.message }, 'Duplicate — idempotent rollback from DB constraint');
-      return false;
-    }
-    throw err;
-  } finally {
-    conn.release();
-  }
+  });
 }
 
 async function postBookingPaymentAccounting(bookingId: number, paymentMethod: string, currency: string): Promise<void> {
@@ -1760,8 +1725,6 @@ async function postBookingRefundAccountingInner(bookingId: number, refundAmount:
   );
   await postBookingOrganisationBookReversal(refund, bookingId, currency);
 
-  const pool = getPool();
-
   // Coach: unsettled portion → payable reversal; settled portion → recovery.
   if (refund.coachUnsettled > 0) {
     await postAccountingEvent(
@@ -1783,11 +1746,7 @@ async function postBookingRefundAccountingInner(bookingId: number, refundAmount:
     // posting via the durable hasPosting/uk_dedup guard — it must not consume
     // recovery capacity without a ledger entry.
     if (coachPosted) {
-      await pool.execute(
-        `UPDATE bookings SET coach_recovered_amount = coach_recovered_amount + ?
-         WHERE id = ? AND coach_recovered_amount + ? <= coach_settled_amount`,
-        [refund.coachSettled, bookingId, refund.coachSettled],
-      );
+      await accountingLookupRepository.increaseCoachRecovered(bookingId, refund.coachSettled);
     }
   }
 
@@ -1800,11 +1759,7 @@ async function postBookingRefundAccountingInner(bookingId: number, refundAmount:
       `Booking #${bookingId} org post-settlement recovery`,
     );
     if (orgPosted) {
-      await pool.execute(
-        `UPDATE bookings SET org_recovered_amount = org_recovered_amount + ?
-         WHERE id = ? AND org_recovered_amount + ? <= org_settled_amount`,
-        [refund.orgSettled, bookingId, refund.orgSettled],
-      );
+      await accountingLookupRepository.increaseOrgRecovered(bookingId, refund.orgSettled);
     }
   }
 }
@@ -2162,16 +2117,8 @@ async function postTournamentCashRefundAccountingSerialized(amount: number, curr
 // ─────────────────────────────────────────────────────────────────────────────
 async function tournamentPaymentWasGatewaySettled(paymentId: number): Promise<boolean> {
   if (!(paymentId > 0)) return false;
-  const [rows] = await getPool().execute<RowData>(
-    `SELECT 1
-     FROM gateway_settlement_transactions gst
-     JOIN gateway_settlements gs ON gs.id = gst.gateway_settlement_id
-     WHERE gst.payment_transaction_id = ?
-       AND gs.settlement_status = 'completed'
-     LIMIT 1`,
-    [paymentId],
-  );
-  return (rows as any[]).length > 0;
+  const rows = await accountingLookupRepository.findCompletedGatewaySettlement(paymentId);
+  return rows.length > 0;
 }
 
 async function postTournamentCardRefundAccounting(amount: number, currency: string, data: any): Promise<void> {
@@ -2983,6 +2930,10 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Settlement paid accounting failed');
+      // B35-3: a swallowed failure made the durable replay worker mark this
+      // event processed after only part of the settlement journals posted.
+      // hasPosting()/uk_dedup make a full retry safe, so propagate the error.
+      throw err;
     }
   });
 

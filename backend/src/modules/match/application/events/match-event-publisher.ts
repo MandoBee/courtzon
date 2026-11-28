@@ -1,7 +1,7 @@
 import type mysql from 'mysql2/promise';
-import { getPool } from '../../../../database/mysql.js';
 import { eventBusV2 } from '../../../../shared/event-bus/index.js';
 import { createModuleLogger } from '../../../../shared/utils/logger.js';
+import { matchEventAudienceRepository } from '../../infrastructure/repositories/match-event-audience.repository.js';
 import type { MatchDomainEvent, MatchRealtimeAudience } from './match.events.js';
 
 const log = createModuleLogger('match-event-publisher');
@@ -40,36 +40,8 @@ export class MatchEventPublisher {
   }
 
   private async resolveAudience(matchId: number, options: MatchPublishOptions): Promise<MatchRealtimeAudience> {
-    const db = options.executor ?? getPool();
-
-    const [matchRows] = await db.execute<mysql.RowDataPacket[]>(
-      `SELECT m.id AS match_id,
-              m.booking_id,
-              m.tournament_id,
-              pmd.creator_id AS public_creator_id,
-              pmd.visibility,
-              b.user_id AS booking_user_id,
-              b.organisation_id AS booking_organisation_id,
-              b.branch_id AS booking_branch_id,
-              t.creator_id AS tournament_creator_id,
-              t.organisation_id AS tournament_organisation_id,
-              t.branch_id AS tournament_branch_id
-       FROM matches m
-       LEFT JOIN public_match_details pmd ON pmd.match_id = m.id
-       LEFT JOIN bookings b ON b.id = m.booking_id
-       LEFT JOIN tournaments t ON t.id = COALESCE(
-         m.tournament_id,
-         (SELECT tm.tournament_id FROM tournament_matches tm WHERE tm.match_id = m.id ORDER BY tm.id LIMIT 1)
-       )
-       WHERE m.id = ?`,
-      [matchId],
-    );
+    const { matchRows, participantRows } = await matchEventAudienceRepository.load(matchId, options.executor);
     const row = matchRows[0] as Record<string, unknown> | undefined;
-
-    const [participantRows] = await db.execute<mysql.RowDataPacket[]>(
-      'SELECT user_id FROM match_participants WHERE match_id = ?',
-      [matchId],
-    );
 
     const context: MatchRealtimeAudience = {
       organisationId: row ? (row.tournament_organisation_id ?? row.booking_organisation_id ?? null) as number | null : null,

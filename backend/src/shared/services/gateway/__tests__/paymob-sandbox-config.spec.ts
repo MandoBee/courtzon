@@ -59,8 +59,12 @@ describe('Paymob sandbox/live configuration hardening', () => {
     process.env.PAYMENT_GATEWAY_PROVIDER = 'paymob';
     process.env.PAYMOB_API_KEY = 'key';
     delete process.env.PAYMOB_SECRET;
+    delete process.env.PAYMOB_PUBLIC_KEY;
+    delete process.env.PAYMOB_MERCHANT_ID;
     delete process.env.PAYMOB_HMAC_SECRET;
-    expect(() => createPaymentGateway()).toThrow(/PAYMOB_API_KEY, PAYMOB_SECRET, and PAYMOB_HMAC_SECRET/);
+    expect(() => createPaymentGateway()).toThrow(
+      /PAYMOB_API_KEY, PAYMOB_SECRET, PAYMOB_PUBLIC_KEY, PAYMOB_MERCHANT_ID, and PAYMOB_HMAC_SECRET/,
+    );
   });
 
   it('createPaymentGateway sets sandbox from env but does not switch hosts; uses mock when provider mock', () => {

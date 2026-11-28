@@ -1,10 +1,10 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getPool } from '../../../database/mysql.js';
 import { uploadService } from '../../upload/application/upload.service.js';
 import { sendEmail } from '../../../shared/services/mailer.service.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { cmsRepository } from '../infrastructure/repositories/cms.repository.js';
+import { contactFormDataRepository } from '../infrastructure/repositories/contact-form-data.repository.js';
 import {
   CONTACT_MAX_FILE_BYTES,
   CONTACT_MAX_FILES,
@@ -25,23 +25,16 @@ export interface ContactUploadedFile {
 }
 
 async function resolveSupportEmail(): Promise<string | null> {
-  const pool = getPool();
-  const [appRows] = await pool.execute(
-    'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1',
-    ['support_email'],
-  ) as any[];
-  if (appRows.length) {
-    const raw = appRows[0].value;
+  const appRow = await contactFormDataRepository.findAppSettingRow('support_email');
+  if (appRow) {
+    const raw = appRow.value;
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (typeof parsed === 'string' && parsed.includes('@')) return parsed.trim();
   }
 
-  const [sysRows] = await pool.execute(
-    'SELECT value FROM system_settings WHERE setting_key = ? LIMIT 1',
-    ['platform.support_email'],
-  ) as any[];
-  if (sysRows.length) {
-    const raw = sysRows[0].value;
+  const sysRow = await contactFormDataRepository.findSystemSettingRow('platform.support_email');
+  if (sysRow) {
+    const raw = sysRow.value;
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (typeof parsed === 'string' && parsed.includes('@')) return parsed.trim();
   }
@@ -53,12 +46,8 @@ async function resolveDisplaySubject(subject: string, subjectOther: string | nul
   if (subject === 'other') return subjectOther?.trim() || 'Other';
   if (subject.startsWith('sport:')) {
     const slug = subject.slice(6);
-    const pool = getPool();
-    const [rows] = await pool.execute(
-      'SELECT name FROM sports WHERE slug = ? LIMIT 1',
-      [slug],
-    ) as any[];
-    return rows[0]?.name || slug.replace(/-/g, ' ');
+    const sport = await contactFormDataRepository.findSportBySlug(slug);
+    return sport?.name || slug.replace(/-/g, ' ');
   }
   const general = GENERAL_SUBJECTS.find((g) => g.value === subject);
   return general?.label || subject;
@@ -141,15 +130,11 @@ export const contactSubmissionService = {
       }
     }
 
-    const pool = getPool();
-    const [countryRows] = await pool.execute(
-      'SELECT id, name FROM countries WHERE id = ? AND is_active = 1 LIMIT 1',
-      [parsed.countryId],
-    ) as any[];
-    if (!countryRows.length) {
+    const country = await contactFormDataRepository.findActiveCountryById(parsed.countryId);
+    if (!country) {
       throw Object.assign(new Error('Invalid country'), { statusCode: 400 });
     }
-    const countryName = countryRows[0].name as string;
+    const countryName = country.name as string;
 
     const displaySubject = await resolveDisplaySubject(parsed.subject, parsed.subjectOther ?? null);
 

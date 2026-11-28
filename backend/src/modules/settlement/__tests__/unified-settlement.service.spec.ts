@@ -54,7 +54,7 @@ describe('Unified Settlement Service — orchestration', () => {
     // Mock getPool().execute so the internal entitlement-detail fetch returns empty (no live DB).
     const pool = getPool();
     vi.spyOn(pool, 'execute').mockResolvedValue([[], []] as any);
-    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn() };
+    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(), execute: vi.fn(async () => [[]]) };
   });
 
   it('create defaults to all eligible entitlements and reserves them (ON_HOLD)', async () => {
@@ -189,7 +189,7 @@ describe('P3-7 — settlement:paid emit payload contract', () => {
     vi.spyOn(eventBusV2, 'emit').mockResolvedValue(undefined as any);
     const pool = getPool();
     vi.spyOn(pool, 'execute').mockResolvedValue([[], []] as any);
-    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn() };
+    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(), execute: vi.fn(async () => [[]]) };
   });
 
   async function stubPaymentSettlement(overrides: any) {
@@ -281,7 +281,7 @@ describe('Unified Settlement Service — empty composition guards', () => {
     vi.spyOn(eventBusV2, 'emit').mockResolvedValue(undefined as any);
     const pool = getPool();
     vi.spyOn(pool, 'execute').mockResolvedValue([[], []] as any);
-    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn() };
+    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(), execute: vi.fn(async () => [[]]) };
   });
 
   it('recordPayment refuses a settlement with no linked entitlements and changes nothing', async () => {
@@ -357,5 +357,78 @@ describe('Unified Settlement Service — empty composition guards', () => {
 
     expect(finalize).toHaveBeenCalledWith([1, 2], 12, 9, conn);
     expect(conn.commit).toHaveBeenCalled();
+  });
+});
+
+describe('Unified Settlement — transaction lifecycle after COMMIT', () => {
+  let conn: any;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(eventBusV2, 'emit').mockResolvedValue(undefined as any);
+    vi.spyOn(getPool(), 'execute').mockResolvedValue([[], []] as any);
+    conn = { beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(), execute: vi.fn(async () => [[]]) };
+    vi.spyOn(getPool(), 'getConnection').mockResolvedValue(conn);
+  });
+
+  it('create: a post-commit detail read failure never rolls back and releases once', async () => {
+    vi.spyOn(financialEntitlementService, 'getAvailableForOrganisation').mockResolvedValue([
+      mkEnt({ id: 1, entitlementType: 'ORGANIZATION_EARNING', amount: 900, collector: 'courtzon' }),
+    ]);
+    vi.spyOn(financialEntitlementService, 'reserveForSettlement').mockResolvedValue(undefined);
+    vi.spyOn(unifiedSettlementRepository, 'create').mockResolvedValue(101);
+    vi.spyOn(unifiedSettlementRepository, 'linkEntitlements').mockResolvedValue(undefined);
+    vi.spyOn(unifiedSettlementRepository, 'findBySettlementId').mockRejectedValue(new Error('detail read failed'));
+
+    await expect(unifiedSettlementService.create({ orgId: 1, requestedBy: 9, requestedByRole: 'admin' }))
+      .rejects.toThrow('detail read failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('recordPayment: a post-commit detail read failure never rolls back and releases once', async () => {
+    vi.spyOn(unifiedSettlementRepository, 'findBySettlementId')
+      .mockResolvedValueOnce({ id: 5, organisation_id: 1, settlement_status: 'requested', aggregate_version: 1, final_amount: 600, settlement_direction: 'courtzon_to_org' } as any)
+      .mockRejectedValueOnce(new Error('detail read failed'));
+    vi.spyOn(unifiedSettlementRepository, 'findEntitlementIds').mockResolvedValue([1, 2]);
+    vi.spyOn(financialEntitlementService, 'finalizeSettled').mockResolvedValue(undefined);
+    vi.spyOn(unifiedSettlementRepository, 'persistTransition').mockResolvedValue(undefined);
+
+    await expect(unifiedSettlementService.recordPayment(5, { paidBy: 9 }))
+      .rejects.toThrow('detail read failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('recordPayment idempotent path: detail failure does not cause a second rollback or release', async () => {
+    vi.spyOn(unifiedSettlementRepository, 'findBySettlementId')
+      .mockResolvedValueOnce({ id: 5, organisation_id: 1, settlement_status: 'completed', aggregate_version: 1, final_amount: 600, settlement_direction: 'courtzon_to_org' } as any)
+      .mockRejectedValueOnce(new Error('detail read failed'));
+
+    await expect(unifiedSettlementService.recordPayment(5, { paidBy: 9 }))
+      .rejects.toThrow('detail read failed');
+
+    expect(conn.commit).not.toHaveBeenCalled();
+    expect(conn.rollback).toHaveBeenCalledTimes(1);
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancel: a post-commit detail read failure never rolls back and releases once', async () => {
+    vi.spyOn(unifiedSettlementRepository, 'findBySettlementId')
+      .mockResolvedValueOnce({ id: 7, organisation_id: 1, settlement_status: 'requested', aggregate_version: 1 } as any)
+      .mockRejectedValueOnce(new Error('detail read failed'));
+    vi.spyOn(unifiedSettlementRepository, 'findEntitlementIds').mockResolvedValue([1, 2]);
+    vi.spyOn(financialEntitlementService, 'releaseFromSettlement').mockResolvedValue(undefined);
+    vi.spyOn(unifiedSettlementRepository, 'persistTransition').mockResolvedValue(undefined);
+
+    await expect(unifiedSettlementService.cancel(7, 9)).rejects.toThrow('detail read failed');
+
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.rollback).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
   });
 });

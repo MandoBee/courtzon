@@ -15,8 +15,8 @@ let registered = false;
  * (organisation_id = the owning organisation); CourtZon's own book is never
  * touched. Original payment/settlement entries are never reversed.
  *
- *   Approval: Dr 5220 Refund Expense / Cr 2101 Accounts Payable
- *   Payout:   Dr 2101 Accounts Payable / Cr 1120 Cash / Bank
+ *   Approval: Dr 5220 Refund Expense / Cr 2600 Refund Liability
+ *   Payout:   Dr 2600 Refund Liability / Cr 1120 Cash / Bank
  */
 export function registerRefundAccountingListeners(): void {
   if (registered) return;
@@ -54,7 +54,7 @@ export function registerRefundAccountingListeners(): void {
     try {
       await postAccountingEvent(
         // The posting identity is the PAYOUT, not the case: partial payouts on
-        // the same case must each post their own 2101/1120 entry exactly once.
+        // the same case must each post their own 2600/1120 entry exactly once.
         'refund_case_payout',
         'refund',
         payoutId,

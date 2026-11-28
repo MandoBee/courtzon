@@ -1,6 +1,6 @@
 import type mysql from 'mysql2/promise';
-import { getPool } from '../../../database/mysql.js';
 import { walletRepository } from '../infrastructure/repositories/wallet.repository.js';
+import { walletApplicationRepository } from '../infrastructure/repositories/wallet-application.repository.js';
 import { transactionService } from '../../financial/application/transaction.service.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
 import { withTransaction } from '../../../database/database.transaction.js';
@@ -14,18 +14,9 @@ export class WalletService {
   async getMyWallet(userId: number) {
     let wallet = await walletRepository.findByUserId(userId);
     if (!wallet) {
-      const pool = getPool();
-      const [userRows] = await pool.execute<mysql.RowDataPacket[]>(
-        `SELECT c.default_currency FROM users u
-         JOIN countries c ON c.id = u.country_id
-         WHERE u.id = ?`,
-        [userId]
-      );
+      const userRows = await walletApplicationRepository.findUserCurrency(userId);
       const currency = (userRows[0] as any)?.default_currency || 'EGP';
-      await pool.execute(
-        'INSERT INTO user_wallets (user_id, balance, currency_code, version) VALUES (?, 0, ?, 1)',
-        [userId, currency]
-      );
+      await walletApplicationRepository.createWallet(userId, currency);
       wallet = await walletRepository.findByUserId(userId);
     }
     return {
@@ -49,11 +40,7 @@ export class WalletService {
     // always returns "pending", so the wallet is credited by the
     // wallet-payment.listener on the `payment:succeeded` event (webhook/confirm/sync).
     const { paymentService } = await import('../../payment/application/payment.service.js');
-    const pool = getPool();
-    const [userRows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT full_name, email, full_phone FROM users WHERE id = ?',
-      [userId],
-    );
+    const userRows = await walletApplicationRepository.findDepositCustomer(userId);
     const user = userRows[0] as any;
 
     const gwResult = await (paymentService.createGatewayIntention as any)(userId, {
@@ -108,12 +95,9 @@ export class WalletService {
       const updated = await walletRepository.updateBalance(wallet.id, balance, state.version, c);
       if (!updated) throw new ConflictError('Concurrent wallet update');
 
-      const [wdResult] = await c.execute(
-        `INSERT INTO withdrawal_requests (user_id, wallet_id, amount, branch_financial_details_id, status, created_at)
-         VALUES (?, ?, ?, ?, 'pending', NOW())`,
-        [userId, wallet.id, amount, branchFinancialDetailsId || null]
-      );
-      withdrawalId = (wdResult as any).insertId;
+      withdrawalId = await walletApplicationRepository.insertPendingWithdrawal({
+        userId, walletId: wallet.id, amount, branchFinancialDetailsId,
+      }, c);
 
       await transactionService.createWalletWithdraw({
         userId, walletId: wallet.id, amount,
@@ -174,12 +158,9 @@ export class WalletService {
       execute: async (cmd, conn) => {
         const withdrawResult = await withdrawWalletHandler.execute(cmd, conn);
 
-        const [wdResult] = await conn.execute(
-          `INSERT INTO withdrawal_requests (user_id, wallet_id, amount, branch_financial_details_id, status, created_at)
-           VALUES (?, ?, ?, ?, 'pending', NOW())`,
-          [userId, wallet.id, amount, branchFinancialDetailsId || null]
-        );
-        withdrawalId = (wdResult as any).insertId;
+        withdrawalId = await walletApplicationRepository.insertPendingWithdrawal({
+          userId, walletId: wallet.id, amount, branchFinancialDetailsId,
+        }, conn);
 
         await transactionService.createWalletWithdraw({
           userId, walletId: wallet.id, amount,

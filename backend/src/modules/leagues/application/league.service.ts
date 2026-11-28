@@ -1,12 +1,11 @@
 import { leagueRepository } from '../infrastructure/repositories/league.repository.js';
+import { divisionRepository } from '../infrastructure/repositories/division.repository.js';
+import { leagueTeamRepository } from '../infrastructure/repositories/league-team.repository.js';
 import { validateLeagueTransition, validateTeamTransition } from '../domain/lifecycle.js';
 import type { LeagueAttributes, LeagueTeamAttributes, LeagueDashboard } from '../domain/league.types.js';
 import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.js';
 import { ErrorCodes } from '../../../shared/errors/error-codes.js';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
-import { getPool } from '../../../database/mysql.js';
-
-type RowData = import('mysql2').RowDataPacket[];
 
 export class LeagueService {
   async create(data: Partial<LeagueAttributes>): Promise<LeagueAttributes> {
@@ -68,89 +67,58 @@ export class LeagueService {
       throw new ConflictError('Registration is not open for this league', ErrorCodes.ACADEMY_CAPACITY_EXCEEDED);
     }
 
-    const pool = getPool();
-    const [divisions] = await pool.query<RowData>(
-      'SELECT * FROM league_divisions WHERE league_id = ? ORDER BY tier ASC LIMIT 1',
-      [leagueId],
-    );
+    const division = await divisionRepository.findFirstByLeague(leagueId);
+    if (!division) throw new NotFoundError('No divisions found for this league', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
+    const divisionId = division.id!;
+    const capacity = division.capacity || l.max_teams;
 
-    if (!divisions.length) throw new NotFoundError('No divisions found for this league', ErrorCodes.ACADEMY_GROUP_NOT_FOUND);
-    const divisionId = (divisions[0] as any).id;
-    const capacity = (divisions[0] as any).capacity || l.max_teams;
+    const existing = await leagueTeamRepository.findByDivisionAndName(divisionId, teamName);
+    if (existing) throw new ConflictError('Team name already registered in this division', ErrorCodes.ACADEMY_ENROLLMENT_EXISTS);
 
-    const [existing] = await pool.query<RowData>(
-      'SELECT * FROM league_teams WHERE division_id = ? AND team_name = ?',
-      [divisionId, teamName],
-    );
-    if (existing.length) throw new ConflictError('Team name already registered in this division', ErrorCodes.ACADEMY_ENROLLMENT_EXISTS);
-
-    const [confirmedRows] = await pool.query<RowData>(
-      "SELECT COUNT(*) AS c FROM league_teams WHERE division_id = ? AND status = 'confirmed'",
-      [divisionId],
-    );
-    const confirmedCount = (confirmedRows[0] as any)?.c ?? 0;
+    const confirmedCount = await leagueTeamRepository.countConfirmedByDivision(divisionId);
     const isFull = capacity > 0 && confirmedCount >= capacity;
 
     const status = isFull ? 'waiting' : 'pending';
     let waitingOrder: number | undefined;
     if (isFull) {
-      const [waitRows] = await pool.query<RowData>(
-        "SELECT COALESCE(MAX(waiting_order), 0) + 1 AS next_order FROM league_teams WHERE division_id = ? AND status = 'waiting'",
-        [divisionId],
-      );
-      waitingOrder = (waitRows[0] as any)?.next_order ?? 1;
+      waitingOrder = await leagueTeamRepository.findNextWaitingOrder(divisionId);
     }
 
-    const [seedRows] = await pool.query<RowData>(
-      'SELECT COUNT(*) AS c FROM league_teams WHERE division_id = ?',
-      [divisionId],
-    );
-    const seed = ((seedRows[0] as any)?.c ?? 0) + 1;
+    const seed = (await leagueTeamRepository.countByDivision(divisionId)) + 1;
 
-    const [result] = await pool.query<any>(
-      `INSERT INTO league_teams (division_id, team_name, captain_id, player_ids, status, waiting_order, seed)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [divisionId, teamName, captainId ?? null, playerIds ? JSON.stringify(playerIds) : null, status, waitingOrder ?? null, seed],
-    );
-    const teamId = (result as any).insertId;
+    const teamId = await leagueTeamRepository.insert({
+      division_id: divisionId,
+      team_name: teamName,
+      captain_id: captainId ?? null,
+      player_ids: playerIds,
+      status,
+      waiting_order: waitingOrder,
+      seed,
+    });
 
-    const [teamRow] = await pool.query<RowData>('SELECT * FROM league_teams WHERE id = ?', [teamId]);
-    return (teamRow[0] as LeagueTeamAttributes);
+    return await leagueTeamRepository.findById(teamId);
   }
 
   async cancelRegistration(teamId: number): Promise<void> {
-    const pool = getPool();
-    const [rows] = await pool.query<RowData>('SELECT * FROM league_teams WHERE id = ?', [teamId]);
-    if (!rows.length) throw new NotFoundError('Team registration', ErrorCodes.ACADEMY_ENROLLMENT_NOT_FOUND);
-    const team = rows[0] as LeagueTeamAttributes;
+    const team = await leagueTeamRepository.findById(teamId);
+    if (!team) throw new NotFoundError('Team registration', ErrorCodes.ACADEMY_ENROLLMENT_NOT_FOUND);
     validateTeamTransition(team.status, 'cancelled');
-    await pool.query("UPDATE league_teams SET status = 'cancelled' WHERE id = ?", [teamId]);
+    await leagueTeamRepository.markCancelled(teamId);
   }
 
   async confirmRegistration(teamId: number): Promise<void> {
-    const pool = getPool();
-    const [rows] = await pool.query<RowData>('SELECT * FROM league_teams WHERE id = ?', [teamId]);
-    if (!rows.length) throw new NotFoundError('Team registration', ErrorCodes.ACADEMY_ENROLLMENT_NOT_FOUND);
-    const team = rows[0] as LeagueTeamAttributes;
+    const team = await leagueTeamRepository.findById(teamId);
+    if (!team) throw new NotFoundError('Team registration', ErrorCodes.ACADEMY_ENROLLMENT_NOT_FOUND);
     validateTeamTransition(team.status, 'confirmed');
-    await pool.query("UPDATE league_teams SET status = 'confirmed' WHERE id = ?", [teamId]);
+    await leagueTeamRepository.markConfirmed(teamId);
 
     const divisionId = team.division_id;
-    const [waitingRows] = await pool.query<RowData>(
-      "SELECT * FROM league_teams WHERE division_id = ? AND status = 'waiting' ORDER BY waiting_order ASC LIMIT 1",
-      [divisionId],
-    );
-    if (waitingRows.length) {
-      const [divRows] = await pool.query<RowData>('SELECT capacity FROM league_divisions WHERE id = ?', [divisionId]);
-      const capacity = (divRows[0] as any)?.capacity ?? 0;
-      const [confirmedRows] = await pool.query<RowData>(
-        "SELECT COUNT(*) AS c FROM league_teams WHERE division_id = ? AND status = 'confirmed'",
-        [divisionId],
-      );
-      const confirmedCount = (confirmedRows[0] as any)?.c ?? 0;
+    const waiting = await leagueTeamRepository.findFirstWaitingByDivision(divisionId);
+    if (waiting) {
+      const capacity = (await divisionRepository.findCapacityById(divisionId)) ?? 0;
+      const confirmedCount = await leagueTeamRepository.countConfirmedByDivision(divisionId);
       if (capacity === 0 || confirmedCount < capacity) {
-        const waiting = waitingRows[0] as any;
-        await pool.query("UPDATE league_teams SET status = 'confirmed' WHERE id = ?", [waiting.id]);
+        await leagueTeamRepository.markConfirmed(waiting.id!);
       }
     }
   }
