@@ -75,6 +75,7 @@ import { paymentWorkflows } from "./modules/payment/infrastructure/payment-workf
 import { closePool } from "./database/mysql.js";
 import { closeRedisClient } from "./infrastructure/redis/redis.client.js";
 import { validateDatabaseSchema } from "./infrastructure/startup/startup-validator.js";
+import { isStartupDbSyncSkipped } from "./config/startup-db-sync.js";
 
 let worker: any;
 let notificationWorker: any;
@@ -182,7 +183,7 @@ export async function startNormalServer(): Promise<void> {
     // Optional: skip every startup database sync. Default (unset/0) preserves
     // the standard behaviour, including production. Setting it to 1 is for
     // verification/consolidation runs that must not write to the database.
-    const skipStartupDbSync = process.env.COURTZON_SKIP_STARTUP_DB_SYNC === '1';
+    const skipStartupDbSync = isStartupDbSyncSkipped();
 
     if (skipStartupDbSync) {
       app.log.info('Startup DB sync skipped (COURTZON_SKIP_STARTUP_DB_SYNC=1).');

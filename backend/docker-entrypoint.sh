@@ -16,6 +16,13 @@ if [ "${COURTZON_NO_DB_MODE:-0}" = "1" ]; then
   exec su-exec appuser:appgroup node /app/dist/server.js
 fi
 
+# ── Load the shared startup DB-sync policy ──────────────────────────
+# Single source of truth for COURTZON_SKIP_STARTUP_DB_SYNC. The application
+# bootstrap uses the equivalent TypeScript helper in
+# src/config/startup-db-sync.ts; both are contract-locked by tests.
+# shellcheck source=./startup-db-sync.sh
+. /app/scripts/startup-db-sync.sh
+
 # ── Load the shared migration environment guard ──────────────────────
 # Single source of truth for the LOCAL_DOCKER_ONLY vs PRODUCTION_SAFE
 # classification used by the automatic migration loop below (and by the
@@ -101,8 +108,15 @@ until nc -z "$REDIS_HOST" "$REDIS_PORT" 2>/dev/null; do
 done
 echo "Redis is ready."
 
-echo "Checking database state..."
-_PASS="${DB_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
+# CZ-STARTUP_DB_SYNC_BEGIN
+# One authoritative gate for EVERY startup database write in this entrypoint:
+# baseline/seed import, migration-history stamping, canonical migrations and
+# role-permission sync. The diagnostic no-DB branch above is even earlier.
+if startup_db_sync_skipped; then
+  echo "COURTZON_SKIP_STARTUP_DB_SYNC=1 - skipping all startup database synchronization."
+else
+  echo "Checking database state..."
+  _PASS="${DB_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
 _MYSQL="/usr/bin/mariadb -h $DB_HOST -P $DB_PORT -u $DB_USER -p$_PASS $DB_TLS_CLI_ARGS"
 _TABLE_COUNT=$($_MYSQL -N -e \
   "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DB_NAME'" 2>/dev/null)
@@ -251,9 +265,6 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
 else
   echo "Database has $_TABLE_COUNT tables — skipping baseline re-import."
 
-  if [ "${COURTZON_SKIP_STARTUP_DB_SYNC:-0}" = "1" ]; then
-    echo "COURTZON_SKIP_STARTUP_DB_SYNC=1 - skipping migrations and role-permission sync."
-  else
     # Canonical migration execution path. The Node runner holds the MySQL advisory
     # lock and delegates file execution to scripts/migrate.sh (mysql CLI).
     echo "Applying pending migrations via canonical runner..."
@@ -289,8 +300,9 @@ else
     else
       echo "Role permission sync skipped (opt-in only: set COURTZON_ROLE_PERMISSION_SYNC_ON_STARTUP=1 for an approved full sync)."
     fi
-  fi
-fi
+  fi # end empty/populated database branch
+fi # end single startup DB-sync gate
+# CZ-STARTUP_DB_SYNC_END
 
 echo "Starting backend as appuser..."
 exec su-exec appuser:appgroup "$@"
