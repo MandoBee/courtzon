@@ -22,4 +22,8 @@ export async function membershipRoutes(app: FastifyInstance): Promise<void> {
   app.post('/admin/membership/:id/cancel', { preHandler: [requirePermission(['membership.manage'])] }, ctrl.cancelMembershipHandler);
   app.post('/admin/membership/:id/renew', { preHandler: [requirePermission(['membership.manage'])] }, ctrl.renewMembershipHandler);
   app.get('/admin/membership/:id/history', { preHandler: [requirePermission(['membership.view'])] }, ctrl.getMembershipHistoryHandler);
+
+  // ── Loyalty campaigns ──
+  app.get('/admin/membership/campaigns', { preHandler: [requirePermission(['membership.campaigns'])] }, ctrl.listCampaignsHandler);
+  app.post('/admin/membership/campaigns', { preHandler: [requirePermission(['membership.campaigns'])] }, ctrl.createCampaignHandler);
 }

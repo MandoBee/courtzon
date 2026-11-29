@@ -93,3 +93,23 @@ export const ListUserMembershipsQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional().default(1),
   limit: z.coerce.number().int().positive().max(100).optional().default(20),
 });
+
+/**
+ * Admin loyalty campaign input. Field names mirror the existing CampaignForm in
+ * CampaignsPage.tsx and the Campaign domain shape consumed by
+ * membershipService.createCampaign() / membershipRepository.createCampaign().
+ */
+const CampaignDateSchema = z.string().regex(
+  /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/,
+  'Invalid date format',
+);
+
+export const CreateCampaignSchema = z.object({
+  name: z.string().min(1).max(255),
+  description: z.string().optional(),
+  pointsMultiplier: z.coerce.number().positive(),
+  startDate: CampaignDateSchema,
+  endDate: CampaignDateSchema,
+  isActive: z.boolean().optional().default(true),
+  applicableActivities: z.array(z.string()).optional(),
+});

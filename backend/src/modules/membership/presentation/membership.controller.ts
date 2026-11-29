@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { membershipPlanService } from '../application/membership-plan.service.js';
 import { userMembershipService } from '../application/user-membership.service.js';
+import { membershipService } from '../application/membership.service.js';
 import {
   CreateMembershipPlanSchema,
   UpdateMembershipPlanSchema,
@@ -8,6 +9,7 @@ import {
   AssignMembershipSchema,
   RenewMembershipSchema,
   ListUserMembershipsQuerySchema,
+  CreateCampaignSchema,
 } from './membership.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
@@ -189,4 +191,33 @@ export async function getMembershipHistoryHandler(request: FastifyRequest, reply
   const { id } = request.params as any;
   const history = await userMembershipService.getHistory(Number(id));
   return reply.send(history);
+}
+
+export async function listCampaignsHandler(_request: FastifyRequest, reply: FastifyReply) {
+  const campaigns = await membershipService.getCampaigns();
+  return reply.send({ data: campaigns });
+}
+
+export async function createCampaignHandler(request: FastifyRequest, reply: FastifyReply) {
+  const userId = getUserId(request);
+  const body = CreateCampaignSchema.parse(request.body);
+  const id = await membershipService.createCampaign({
+    name: body.name,
+    description: body.description,
+    pointsMultiplier: body.pointsMultiplier,
+    startDate: body.startDate,
+    endDate: body.endDate,
+    isActive: body.isActive,
+    applicableActivities: body.applicableActivities,
+  });
+  recordAudit({
+    actorId: userId,
+    action: 'LOYALTY_CAMPAIGN.CREATE',
+    entityType: 'loyalty_campaign',
+    entityId: id,
+    afterState: { name: body.name, pointsMultiplier: body.pointsMultiplier, startDate: body.startDate, endDate: body.endDate },
+    ipAddress: request.ip,
+    userAgent: getUserAgent(request),
+  });
+  return reply.status(201).send({ data: { id } });
 }

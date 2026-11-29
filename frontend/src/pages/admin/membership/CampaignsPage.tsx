@@ -4,14 +4,22 @@ import { membershipApi } from '../../../services/membership';
 import { useToast } from '../../../components/ui/Toast';
 import { SkeletonRow } from '../../../components/ui/Skeleton';
 import { formatISODate } from '../../../utils/formatDate';
+import { Can } from '../../../permissions/Can';
+import { useCan } from '../../../hooks/useCan';
 
 export default function CampaignsPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
+  const { can } = useCan();
+  const canManageCampaigns = can('membership.campaigns');
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<any>({ name: '', pointsMultiplier: 2, startDate: '', endDate: '' });
 
-  const { data: campaigns, isLoading } = useQuery({ queryKey: ['admin', 'campaigns'], queryFn: membershipApi.adminGetCampaigns });
+  const { data: campaigns, isLoading, isError, refetch } = useQuery({
+    queryKey: ['admin', 'campaigns'],
+    queryFn: membershipApi.adminGetCampaigns,
+    enabled: canManageCampaigns,
+  });
 
   const create = useMutation({
     mutationFn: membershipApi.adminCreateCampaign,
@@ -20,6 +28,7 @@ export default function CampaignsPage() {
   });
 
   return (
+    <Can permission="membership.campaigns">
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-[var(--color-text)]">Loyalty Campaigns</h1>
@@ -39,7 +48,12 @@ export default function CampaignsPage() {
       )}
 
       <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
-        {isLoading ? <SkeletonRow count={3} /> : (!campaigns || campaigns.length === 0) ? (
+        {isLoading ? <SkeletonRow count={3} /> : isError ? (
+          <div role="alert" className="p-6 text-sm text-center">
+            <p className="text-[var(--color-error)]">Failed to load campaigns.</p>
+            <button onClick={() => refetch()} className="mt-2 font-medium text-[var(--color-primary)] hover:underline">Retry</button>
+          </div>
+        ) : (!campaigns || campaigns.length === 0) ? (
           <p className="p-6 text-sm text-[var(--color-text-muted)] text-center">No campaigns yet.</p>
         ) : (
           <table className="w-full text-sm">
@@ -59,5 +73,6 @@ export default function CampaignsPage() {
         )}
       </div>
     </div>
+    </Can>
   );
 }
