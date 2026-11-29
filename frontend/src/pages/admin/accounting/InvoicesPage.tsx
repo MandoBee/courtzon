@@ -71,8 +71,8 @@ export default function InvoicesPage() {
   });
 
   const { data: users } = useQuery({
-    queryKey: ['users', 'list-minimal'],
-    queryFn: () => api.get('/users', { params: { limit: 200 } }).then((r: any) => r.data.data || r.data),
+    queryKey: ['admin', 'users', 'list-minimal'],
+    queryFn: () => api.get('/admin/users', { params: { limit: 200 } }).then((r: any) => r.data.data || r.data),
   });
 
   const { data: taxRates } = useQuery({
