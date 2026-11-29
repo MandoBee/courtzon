@@ -6,6 +6,7 @@ import { Can } from '../../../permissions/Can';
 import { useToast } from '../../../components/ui/Toast';
 import { useTranslation } from '../../../i18n';
 import { getErrorMessage } from '../../../utils/errors';
+import { fetchAllPaginated } from '../../../utils/paginatedList';
 import { Pagination } from '../../../components/ui/Pagination';
 import { SkeletonRow } from '../../../components/ui/Skeleton';
 
@@ -58,10 +59,10 @@ export default function AcademySchedulesPage() {
   const [resolvingAlt, setResolvingAlt] = useState<string>('');
 
   const groupsQuery = useQuery({
-    queryKey: ['admin', 'academy', 'groups', { limit: 500 }],
-    queryFn: () => academyApi.getGroups({ page: 1, limit: 500 }),
+    queryKey: ['admin', 'academy', 'groups', 'filter-options'],
+    queryFn: () => fetchAllPaginated(academyApi.getGroups),
   });
-  const groups = groupsQuery.data?.data ?? [];
+  const groups = groupsQuery.data ?? [];
 
   const { data: branches } = useQuery({
     queryKey: ['admin', 'branches', form.organisation_id],

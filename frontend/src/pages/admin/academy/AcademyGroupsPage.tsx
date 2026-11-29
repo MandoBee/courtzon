@@ -5,6 +5,7 @@ import { Can } from '../../../permissions/Can';
 import { useToast } from '../../../components/ui/Toast';
 import { useTranslation } from '../../../i18n';
 import { getErrorMessage } from '../../../utils/errors';
+import { fetchAllPaginated } from '../../../utils/paginatedList';
 import { Pagination } from '../../../components/ui/Pagination';
 import { SkeletonRow } from '../../../components/ui/Skeleton';
 
@@ -29,8 +30,8 @@ export default function AcademyGroupsPage() {
   });
 
   const { data: programs } = useQuery({
-    queryKey: ['admin', 'academy', 'programs', { limit: 200 }],
-    queryFn: () => academyApi.getPrograms({ limit: 200 }),
+    queryKey: ['admin', 'academy', 'programs', 'filter-options'],
+    queryFn: () => fetchAllPaginated(academyApi.getPrograms),
   });
 
   const createMutation = useMutation({
@@ -100,7 +101,7 @@ export default function AcademyGroupsPage() {
               <select value={form.program_id} onChange={e => setForm((f: any) => ({ ...f, program_id: e.target.value }))}
                 className="w-full px-2 py-1.5 rounded-[var(--radius-md)] border text-sm bg-white">
                 <option value="">{t('common.select')}</option>
-                {programs?.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {programs?.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </div>
             <div>
@@ -129,7 +130,7 @@ export default function AcademyGroupsPage() {
         <select value={programFilter} onChange={e => { setProgramFilter(e.target.value); setPage(1); }}
           className="px-2 py-1.5 rounded-[var(--radius-md)] border text-sm bg-[var(--color-surface)]">
           <option value="">{t('admin.academy.all_programs')}</option>
-          {programs?.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {programs?.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
 

@@ -47,7 +47,7 @@ export default function AcademyProgramsPage() {
   });
 
   const { data: orgs } = useQuery({
-    queryKey: ['admin', 'organisations', { limit: 500 }],
+    queryKey: ['admin', 'organisations', 'filter-options'],
     queryFn: () => api.get('/organisations').then((r) => r.data?.data ?? []),
   });
   const { data: branches } = useQuery({

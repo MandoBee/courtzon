@@ -5,6 +5,7 @@ import { Can } from '../../../permissions/Can';
 import { useToast } from '../../../components/ui/Toast';
 import { useTranslation } from '../../../i18n';
 import { getErrorMessage } from '../../../utils/errors';
+import { fetchAllPaginated } from '../../../utils/paginatedList';
 import { Pagination } from '../../../components/ui/Pagination';
 import { SkeletonRow } from '../../../components/ui/Skeleton';
 
@@ -33,8 +34,8 @@ export default function AcademyAttendancePage() {
   });
 
   const { data: sessions } = useQuery({
-    queryKey: ['admin', 'academy', 'sessions', { limit: 200 }],
-    queryFn: () => academyApi.getSessions({ limit: 200 }),
+    queryKey: ['admin', 'academy', 'sessions', 'filter-options'],
+    queryFn: () => fetchAllPaginated(academyApi.getSessions),
   });
 
   const recordMutation = useMutation({
@@ -72,7 +73,7 @@ export default function AcademyAttendancePage() {
               <select value={recordForm.group_session_id} onChange={e => setRecordForm((f: any) => ({ ...f, group_session_id: e.target.value }))}
                 className="w-full px-2 py-1.5 rounded-[var(--radius-md)] border text-sm bg-white">
                 <option value="">{t('common.select')}</option>
-                {sessions?.data?.map((s: any) => (
+                {sessions?.map((s: any) => (
                   <option key={s.id} value={s.id}>
                     {s.group_name || `#${s.group_id}`} - {s.session_date}
                   </option>
@@ -113,7 +114,7 @@ export default function AcademyAttendancePage() {
         <select value={sessionFilter} onChange={e => { setSessionFilter(e.target.value); setPage(1); }}
           className="px-2 py-1.5 rounded-[var(--radius-md)] border text-sm bg-[var(--color-surface)]">
           <option value="">{t('admin.academy.all_sessions')}</option>
-          {sessions?.data?.map((s: any) => (
+          {sessions?.map((s: any) => (
             <option key={s.id} value={s.id}>
               {s.group_name || `#${s.group_id}`} - {s.session_date}
             </option>
