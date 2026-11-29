@@ -54,5 +54,6 @@ export const membershipApi = {
   adminCreatePlan: (data: AdminMembershipPlanInput) => api.post('/admin/membership/plans', data).then(r => r.data.data),
   adminGetCampaigns: () => api.get('/admin/membership/campaigns').then(r => r.data.data),
   adminCreateCampaign: (data: any) => api.post('/admin/membership/campaigns', data).then(r => r.data.data),
+  adminGetRewards: () => api.get('/admin/membership/rewards').then(r => r.data.data),
   adminCreateReward: (data: any) => api.post('/admin/membership/rewards', data).then(r => r.data.data),
 };

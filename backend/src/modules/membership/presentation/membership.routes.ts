@@ -26,4 +26,8 @@ export async function membershipRoutes(app: FastifyInstance): Promise<void> {
   // ── Loyalty campaigns ──
   app.get('/admin/membership/campaigns', { preHandler: [requirePermission(['membership.campaigns'])] }, ctrl.listCampaignsHandler);
   app.post('/admin/membership/campaigns', { preHandler: [requirePermission(['membership.campaigns'])] }, ctrl.createCampaignHandler);
+
+  // ── Reward catalog ──
+  app.get('/admin/membership/rewards', { preHandler: [requirePermission(['membership.rewards'])] }, ctrl.listRewardsHandler);
+  app.post('/admin/membership/rewards', { preHandler: [requirePermission(['membership.rewards'])] }, ctrl.createRewardHandler);
 }

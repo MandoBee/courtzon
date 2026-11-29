@@ -3,14 +3,22 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { membershipApi } from '../../../services/membership';
 import { useToast } from '../../../components/ui/Toast';
 import { SkeletonRow } from '../../../components/ui/Skeleton';
+import { Can } from '../../../permissions/Can';
+import { useCan } from '../../../hooks/useCan';
 
 export default function RewardsAdminPage() {
   const qc = useQueryClient();
   const { showToast } = useToast();
+  const { can } = useCan();
+  const canManageRewards = can('membership.rewards');
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<any>({ name: '', pointsCost: 100, rewardType: 'wallet_credit', rewardValue: 50, quantity: 10 });
 
-  const { data: rewards, isLoading } = useQuery({ queryKey: ['admin', 'rewards'], queryFn: membershipApi.getRewards });
+  const { data: rewards, isLoading, isError, refetch } = useQuery({
+    queryKey: ['admin', 'rewards'],
+    queryFn: membershipApi.adminGetRewards,
+    enabled: canManageRewards,
+  });
 
   const create = useMutation({
     mutationFn: membershipApi.adminCreateReward,
@@ -19,6 +27,7 @@ export default function RewardsAdminPage() {
   });
 
   return (
+    <Can permission="membership.rewards">
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-[var(--color-text)]">Rewards Catalog</h1>
@@ -42,7 +51,12 @@ export default function RewardsAdminPage() {
       )}
 
       <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
-        {isLoading ? <SkeletonRow count={3} /> : (!rewards || rewards.length === 0) ? (
+        {isLoading ? <SkeletonRow count={3} /> : isError ? (
+          <div role="alert" className="p-6 text-sm text-center">
+            <p className="text-[var(--color-error)]">Failed to load rewards.</p>
+            <button onClick={() => refetch()} className="mt-2 font-medium text-[var(--color-primary)] hover:underline">Retry</button>
+          </div>
+        ) : (!rewards || rewards.length === 0) ? (
           <p className="p-6 text-sm text-[var(--color-text-muted)] text-center">No rewards created yet.</p>
         ) : (
           <table className="w-full text-sm">
@@ -63,5 +77,6 @@ export default function RewardsAdminPage() {
         )}
       </div>
     </div>
+    </Can>
   );
 }

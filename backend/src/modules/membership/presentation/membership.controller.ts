@@ -10,6 +10,7 @@ import {
   RenewMembershipSchema,
   ListUserMembershipsQuerySchema,
   CreateCampaignSchema,
+  CreateRewardSchema,
 } from './membership.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 import { NotFoundError } from '../../../shared/errors/app-error.js';
@@ -216,6 +217,35 @@ export async function createCampaignHandler(request: FastifyRequest, reply: Fast
     entityType: 'loyalty_campaign',
     entityId: id,
     afterState: { name: body.name, pointsMultiplier: body.pointsMultiplier, startDate: body.startDate, endDate: body.endDate },
+    ipAddress: request.ip,
+    userAgent: getUserAgent(request),
+  });
+  return reply.status(201).send({ data: { id } });
+}
+
+export async function listRewardsHandler(_request: FastifyRequest, reply: FastifyReply) {
+  const rewards = await membershipService.getRewards();
+  return reply.send({ data: rewards });
+}
+
+export async function createRewardHandler(request: FastifyRequest, reply: FastifyReply) {
+  const userId = getUserId(request);
+  const body = CreateRewardSchema.parse(request.body);
+  const id = await membershipService.createReward({
+    name: body.name,
+    description: body.description,
+    pointsCost: body.pointsCost,
+    rewardType: body.rewardType,
+    rewardValue: body.rewardValue,
+    quantity: body.quantity,
+    isActive: body.isActive,
+  });
+  recordAudit({
+    actorId: userId,
+    action: 'REWARD_CATALOG.CREATE',
+    entityType: 'reward_catalog',
+    entityId: id,
+    afterState: { name: body.name, pointsCost: body.pointsCost, rewardType: body.rewardType, quantity: body.quantity },
     ipAddress: request.ip,
     userAgent: getUserAgent(request),
   });

@@ -113,3 +113,24 @@ export const CreateCampaignSchema = z.object({
   isActive: z.boolean().optional().default(true),
   applicableActivities: z.array(z.string()).optional(),
 });
+
+/** Mirrors reward_catalog.reward_type in the deployed schema and the RewardCatalog domain union. */
+export const REWARD_TYPES = [
+  'wallet_credit', 'coupon', 'free_booking', 'free_session',
+  'voucher', 'merchandise', 'tournament_ticket',
+] as const;
+
+/**
+ * Admin reward catalog input. Field names mirror the existing form in
+ * RewardsAdminPage.tsx and the RewardCatalog shape consumed by
+ * membershipService.createReward() / membershipRepository.createReward().
+ */
+export const CreateRewardSchema = z.object({
+  name: z.string().min(1).max(255),
+  description: z.string().optional(),
+  pointsCost: z.coerce.number().int().positive(),
+  rewardType: z.enum(REWARD_TYPES),
+  rewardValue: z.coerce.number().nonnegative(),
+  quantity: z.coerce.number().int().positive(),
+  isActive: z.boolean().optional().default(true),
+});
