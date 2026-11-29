@@ -195,8 +195,8 @@ export class TemplateManagementRepository {
 
   async listByFilters(
     filters: TemplateListFilters,
-    limit: string,
-    offset: string,
+    limit: number,
+    offset: number,
     sortBy: string,
     sortOrder: string,
   ): Promise<RowData> {
@@ -209,6 +209,7 @@ export class TemplateManagementRepository {
       ORDER BY ${sortBy} ${sortOrder}
       LIMIT ? OFFSET ?
     `;
+    // mysql2 formats string placeholders as quoted SQL literals; LIMIT/OFFSET must stay numeric.
     const [rows] = await this.pool.query<RowData>(dataSql, [...params, limit, offset]);
     return rows;
   }

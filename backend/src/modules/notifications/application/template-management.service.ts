@@ -59,8 +59,8 @@ export const templateManagementService = {
 
     const rows = await templateManagementRepository.listByFilters(
       filters,
-      String(limit),
-      String(offset),
+      limit,
+      offset,
       sortBy,
       sortOrder,
     );

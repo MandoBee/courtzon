@@ -77,7 +77,7 @@ describe('Rule 10 extraction — data services', () => {
     expect(result.data).toHaveLength(1);
     expect(db.query).toHaveBeenCalledWith(
       expect.stringContaining('LEFT JOIN notification_types nt'),
-      ['%book%', '%book%', '%book%', '10', '10'],
+      ['%book%', '%book%', '%book%', 10, 10],
     );
   });
 

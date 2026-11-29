@@ -25,7 +25,7 @@ export default function TemplatesPage() {
   const [editing, setEditing] = useState<Template | null>(null);
   const limit = 20;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['templates', page, search, statusFilter],
     queryFn: () => api.get('/admin/templates', { params: { page, limit, q: search || undefined, status: statusFilter || undefined } }).then(r => r.data),
   });
@@ -97,7 +97,13 @@ export default function TemplatesPage() {
         </select>
       </div>
 
-      {isLoading ? <SkeletonRow count={5} /> : templates.length === 0 ? (
+      {isLoading ? <SkeletonRow count={5} /> : isError ? (
+        <div role="alert" className="rounded-xl border border-[var(--color-error)] bg-[var(--color-surface)] p-6 text-center">
+          <p className="text-sm text-[var(--color-error)]">{t('common.error', 'Unable to load templates')}</p>
+          <button onClick={() => refetch()} className="mt-3 text-sm font-medium text-[var(--color-primary)] hover:underline">{t('common.retry')}</button>
+          <span className="sr-only">{(error as Error | null)?.message}</span>
+        </div>
+      ) : templates.length === 0 ? (
         <div className="text-center py-12 text-[var(--color-text-muted)]">{t('templates.empty')}</div>
       ) : (
         <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
