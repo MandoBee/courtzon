@@ -58,17 +58,18 @@ export const biPresentationRepository = {
   async getExecutiveDashboard(): Promise<ExecutiveDashboardRows> {
     const pool = getPool();
 
+    // payment_transactions exposes payment_status ('paid'), not status ('completed').
     const [revenue30d] = await pool.query<RowData>(
       `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`,
+       WHERE payment_status = 'paid' AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`,
     );
     const [revenue7d] = await pool.query<RowData>(
       `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
+       WHERE payment_status = 'paid' AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
     );
     const [revenueToday] = await pool.query<RowData>(
       `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND DATE(created_at) = CURDATE()`,
+       WHERE payment_status = 'paid' AND DATE(created_at) = CURDATE()`,
     );
 
     const [bookings30d] = await pool.query<RowData>(
@@ -96,7 +97,7 @@ export const biPresentationRepository = {
     const [revenueTrend] = await pool.query<RowData>(
       `SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, COALESCE(SUM(amount), 0) AS total
        FROM payment_transactions
-       WHERE status = 'completed' AND created_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+       WHERE payment_status = 'paid' AND created_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
        GROUP BY DATE_FORMAT(created_at, '%Y-%m')
        ORDER BY month ASC`,
     );
@@ -112,7 +113,8 @@ export const biPresentationRepository = {
     const [topOrgs] = await pool.query<RowData>(
       `SELECT o.id, o.name AS organisation_name, COALESCE(SUM(pt.amount), 0) AS revenue
        FROM organisations o
-       LEFT JOIN payment_transactions pt ON pt.organisation_id = o.id AND pt.status = 'completed'
+       LEFT JOIN bookings b ON b.organisation_id = o.id
+       LEFT JOIN payment_transactions pt ON pt.booking_id = b.id AND pt.payment_status = 'paid'
        GROUP BY o.id, o.name
        ORDER BY revenue DESC
        LIMIT 10`,
