@@ -56,22 +56,26 @@ export default function ObservabilityPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
+  const [vitalsError, setVitalsError] = useState(false);
+  const [errorsError, setErrorsError] = useState(false);
 
   const fetchData = () => {
     setLoading(true);
+    setVitalsError(false);
+    setErrorsError(false);
     const params = new URLSearchParams();
     if (dateFrom) params.set('dateFrom', dateFrom);
     if (dateTo) params.set('dateTo', dateTo);
     params.set('limit', '60');
 
-    Promise.all([
-      api.get(`/bi/web-vitals?${params.toString()}`),
-      api.get(`/bi/client-errors?${params.toString()}`),
-    ]).then(([vitalRes, errorRes]) => {
-      setVitals(vitalRes.data?.data ?? []);
-      setErrors(errorRes.data?.data ?? []);
-      setLoading(false);
-    }).catch(() => setLoading(false));
+    const vitalsRequest = api.get(`/bi/web-vitals?${params.toString()}`)
+      .then((res) => setVitals(res.data?.data ?? []))
+      .catch(() => { setVitals([]); setVitalsError(true); });
+    const errorsRequest = api.get(`/bi/client-errors?${params.toString()}`)
+      .then((res) => setErrors(res.data?.data ?? []))
+      .catch(() => { setErrors([]); setErrorsError(true); });
+
+    Promise.all([vitalsRequest, errorsRequest]).finally(() => setLoading(false));
   };
 
   useEffect(() => { fetchData(); }, []);
@@ -92,21 +96,32 @@ export default function ObservabilityPage() {
           </div>
         </div>
 
+        {(vitalsError || errorsError) && !loading && (
+          <div role="alert" className="rounded-xl border border-[var(--color-error)] bg-[var(--color-surface)] p-4 text-sm">
+            <span className="text-[var(--color-error)]">Unable to load observability data. Please try again.</span>
+            <button onClick={fetchData} className="ml-3 font-medium text-[var(--color-primary)] hover:underline">Retry</button>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg p-4">
-            <TrendChart data={vitals} metricKey="avgLcp" label="LCP (Largest Contentful Paint)" unit="ms" />
+            <TrendChart data={vitalsError ? [] : vitals} metricKey="avgLcp" label="LCP (Largest Contentful Paint)" unit="ms" />
           </div>
           <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg p-4">
-            <TrendChart data={vitals} metricKey="avgCls" label="CLS (Cumulative Layout Shift)" unit="score" />
+            <TrendChart data={vitalsError ? [] : vitals} metricKey="avgCls" label="CLS (Cumulative Layout Shift)" unit="score" />
           </div>
           <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg p-4">
-            <TrendChart data={vitals} metricKey="avgFcp" label="FCP (First Contentful Paint)" unit="ms" />
+            <TrendChart data={vitalsError ? [] : vitals} metricKey="avgFcp" label="FCP (First Contentful Paint)" unit="ms" />
           </div>
         </div>
 
         <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg p-4">
           <h2 className="text-lg font-semibold mb-3">Client Errors</h2>
-          {errors.length === 0 ? (
+          {errorsError ? (
+            <div className="text-sm text-[var(--color-error)]">
+              Client errors could not be loaded. Use Retry above to reload.
+            </div>
+          ) : errors.length === 0 ? (
             <div className="text-sm text-[var(--color-text-muted)]">No errors reported</div>
           ) : (
             <div className="overflow-x-auto">

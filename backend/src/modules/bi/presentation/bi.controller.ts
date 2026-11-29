@@ -119,7 +119,7 @@ export async function getClientErrorsHandler(req: FastifyRequest, reply: Fastify
   return reply.send({
     data: errors.map((r: any) => ({
       errorMessage: r.error_message,
-      errorStack: r.error_stack,
+      errorStack: r.stack_trace,
       errorType: r.error_type,
       frequency: Number(r.frequency),
       firstSeen: r.first_seen,

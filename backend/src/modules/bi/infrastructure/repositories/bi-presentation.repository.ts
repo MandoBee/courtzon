@@ -344,17 +344,17 @@ export const biPresentationRepository = {
     const conditions: string[] = [];
     const params: any[] = [];
 
-    if (filters.dateFrom) { conditions.push('recorded_at >= ?'); params.push(filters.dateFrom); }
-    if (filters.dateTo) { conditions.push('recorded_at <= ?'); params.push(filters.dateTo); }
+    if (filters.dateFrom) { conditions.push('created_at >= ?'); params.push(filters.dateFrom); }
+    if (filters.dateTo) { conditions.push('created_at <= ?'); params.push(filters.dateTo); }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const limitClause = filters.limit ? `LIMIT ${filters.limit}` : '';
 
     const [errors] = await pool.query<RowData>(
-      `SELECT error_message, error_stack, error_type, COUNT(*) AS frequency,
-         MIN(recorded_at) AS first_seen, MAX(recorded_at) AS last_seen
+      `SELECT error_message, stack_trace, error_type, COUNT(*) AS frequency,
+         MIN(created_at) AS first_seen, MAX(created_at) AS last_seen
        FROM client_error_reports ${where}
-       GROUP BY error_message, error_stack, error_type
+       GROUP BY error_message, stack_trace, error_type
        ORDER BY frequency DESC
        ${limitClause}`,
       params,
