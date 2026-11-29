@@ -6,6 +6,16 @@ import { getRegistryDefaultsMap, type TranslationKeyEntry } from './translation-
 export type Locale = string;
 
 const registryDefaults = getRegistryDefaultsMap();
+const localeDefaultsCache: Record<string, Record<string, string>> = { en: registryDefaults };
+
+/** Locale-aware offline fallback; DB-backed bundles always take precedence. */
+function getLocaleDefaults(locale: string): Record<string, string> {
+  if (!localeDefaultsCache[locale]) {
+    localeDefaultsCache[locale] = getRegistryDefaultsMap(locale);
+  }
+  return localeDefaultsCache[locale];
+}
+
 const fallbackLocale: Locale = 'en';
 
 /**
@@ -48,19 +58,22 @@ interface I18nState {
 
 export const useI18nStore = create<I18nState>((set, get) => ({
   locale: getInitialLocale(),
-  bundle: { ...registryDefaults },
+  bundle: { ...getLocaleDefaults(getInitialLocale()) },
   loading: false,
 
   loadTranslations: async (localeArg?: Locale) => {
     const locale = localeArg || get().locale;
+    const localeDefaults = getLocaleDefaults(locale);
     set({ loading: true });
     try {
       const res = await api.get(`/public/translations/${locale}`);
       const raw = res.data?.data as Record<string, string> | undefined;
-      const bundle = raw && Object.keys(raw).length ? normalizeTranslationBundle(raw) : { ...registryDefaults };
+      const bundle = raw && Object.keys(raw).length
+        ? { ...localeDefaults, ...normalizeTranslationBundle(raw) }
+        : { ...localeDefaults };
       set({ bundle, loading: false });
     } catch {
-      set({ bundle: { ...registryDefaults }, loading: false });
+      set({ bundle: { ...localeDefaults }, loading: false });
     }
   },
 

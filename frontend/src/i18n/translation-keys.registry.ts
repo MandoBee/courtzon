@@ -152,6 +152,7 @@ export const translationKeysRegistry: TranslationKeyEntry[] = [
   { key: 'landing.nav.sell', defaultValue: 'Sell With Us', moduleSlug: 'landing', elementType: 'nav', elementLabel: 'Landing nav sell with us' },
   { key: 'landing.nav.blog', defaultValue: 'Blog', moduleSlug: 'landing', elementType: 'nav', elementLabel: 'Landing nav blog' },
   { key: 'landing.nav.contact', defaultValue: 'Contact', moduleSlug: 'landing', elementType: 'nav', elementLabel: 'Landing nav contact' },
+  { key: 'landing.nav.faq', defaultValue: 'FAQ', moduleSlug: 'landing', elementType: 'nav', elementLabel: 'Landing nav FAQ', componentPath: 'pages/landing/LandingLayout.tsx' },
   { key: 'landing.privacy', defaultValue: 'Privacy Policy', moduleSlug: 'landing', elementType: 'link', elementLabel: 'Landing privacy link' },
   { key: 'landing.terms', defaultValue: 'Terms of Service', moduleSlug: 'landing', elementType: 'link', elementLabel: 'Landing terms link' },
   { key: 'landing.faq', defaultValue: 'FAQ', moduleSlug: 'landing', elementType: 'nav', elementLabel: 'Landing FAQ nav' },
@@ -3193,7 +3194,22 @@ export const translationKeysRegistry: TranslationKeyEntry[] = [
   { key: 'refunds.back', defaultValue: 'Back to refund cases', moduleSlug: 'financial', elementType: 'link', elementLabel: 'Refund detail: back link' },
 ];
 
-/** Build a key \u2192 English default map for offline/runtime fallback. */
-export function getRegistryDefaultsMap(): Record<string, string> {
-  return Object.fromEntries(translationKeysRegistry.map((e) => [e.key, e.defaultValue]));
+/**
+ * Offline Arabic fallbacks for keys that have no DB-backed translation row yet.
+ * Kept outside the registry entries so sync-translation-keys.js can still parse
+ * the canonical `{ key, defaultValue, moduleSlug, elementType, elementLabel }` shape.
+ */
+const arabicDefaultOverrides: Record<string, string> = {
+  'landing.nav.faq': 'الأسئلة الشائعة',
+};
+
+/** Build a key \u2192 default map for offline/runtime fallback (EN by default, AR when requested). */
+export function getRegistryDefaultsMap(locale = 'en'): Record<string, string> {
+  const useArabic = locale.toLowerCase().startsWith('ar');
+  return Object.fromEntries(
+    translationKeysRegistry.map((e) => [
+      e.key,
+      useArabic ? (arabicDefaultOverrides[e.key] ?? e.defaultValue) : e.defaultValue,
+    ]),
+  );
 }
