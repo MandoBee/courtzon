@@ -192,6 +192,12 @@ export default function ProfilePage() {
   const { showToast } = useToast();
   const { t } = useTranslation();
   const { can } = useCan();
+  // Platform staff are redirected away from consumer routes by ProtectedRoute.
+  // Send them to the existing admin Appearance Studio instead; the destination's
+  // own permission key still gates the link, so no RBAC boundary is weakened.
+  const appearanceLink = can('platform.admin')
+    ? { to: '/admin/design-tokens', permission: 'sidebar.design-tokens' }
+    : { to: '/settings/appearance', permission: 'appearance.role-customize' };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -551,9 +557,11 @@ export default function ProfilePage() {
         <Can permission="appearance.role-customize">
           <div className="mb-4 p-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-primary)]/5">
             <p className="text-sm text-[var(--color-text)]">{t('profile.appearance.banner')}</p>
-            <Link to="/settings/appearance" className="text-sm text-[var(--color-primary)] hover:underline mt-1 inline-block">
-              {t('profile.appearance.open_settings')}
-            </Link>
+            <Can permission={appearanceLink.permission}>
+              <Link to={appearanceLink.to} className="text-sm text-[var(--color-primary)] hover:underline mt-1 inline-block">
+                {t('profile.appearance.open_settings')}
+              </Link>
+            </Can>
           </div>
         </Can>
 

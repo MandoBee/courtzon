@@ -8,6 +8,25 @@ export type Locale = string;
 const registryDefaults = getRegistryDefaultsMap();
 const fallbackLocale: Locale = 'en';
 
+/**
+ * The EN pack is derived from the registry at build time. Older generated packs
+ * stored `\u2192`-style sequences as literal text, so the runtime must decode
+ * them before rendering. Registry defaults are compiled by TypeScript and are
+ * already decoded; only DB-backed bundles need this normalisation.
+ */
+const UNICODE_ESCAPE_RE = /\\u([0-9a-fA-F]{4})/g;
+
+function normalizeTranslationBundle(data: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(data).map(([key, value]) => [
+      key,
+      typeof value === 'string'
+        ? value.replace(UNICODE_ESCAPE_RE, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+        : String(value ?? ''),
+    ]),
+  );
+}
+
 function getInitialLocale(): Locale {
   if (typeof localStorage === 'undefined') return fallbackLocale;
   return localStorage.getItem('locale') || fallbackLocale;
@@ -37,8 +56,9 @@ export const useI18nStore = create<I18nState>((set, get) => ({
     set({ loading: true });
     try {
       const res = await api.get(`/public/translations/${locale}`);
-      const data = res.data?.data as Record<string, string> | undefined;
-      set({ bundle: data && Object.keys(data).length ? data : { ...registryDefaults }, loading: false });
+      const raw = res.data?.data as Record<string, string> | undefined;
+      const bundle = raw && Object.keys(raw).length ? normalizeTranslationBundle(raw) : { ...registryDefaults };
+      set({ bundle, loading: false });
     } catch {
       set({ bundle: { ...registryDefaults }, loading: false });
     }

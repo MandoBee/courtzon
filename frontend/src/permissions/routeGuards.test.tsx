@@ -52,6 +52,7 @@ function renderProtectedRoute(path: string) {
         <Route element={<ProtectedRoute />}>
           <Route path="/app" element={<div>player-app</div>} />
           <Route path="/bookings" element={<div>bookings-page</div>} />
+          <Route path="/settings/appearance" element={<div>appearance-page</div>} />
           <Route path="/notifications" element={<div>notifications-page</div>} />
           <Route path="/org/:orgId/dashboard" element={<div>org-dashboard</div>} />
         </Route>
@@ -238,6 +239,20 @@ describe('ProtectedRoute — platform-staff detection uses permissions', () => {
     setUser([], LEGACY_ADMIN_ROLES);
     renderProtectedRoute('/bookings');
     expect(screen.getByText('bookings-page')).toBeInTheDocument();
+  });
+
+  it('still redirects a platform.admin holder from /settings/appearance to /admin', () => {
+    setUser(['platform.admin', 'appearance.role-customize', 'sidebar.design-tokens'], ['super_admin']);
+    renderProtectedRoute('/settings/appearance');
+    expect(screen.getByText('admin-home')).toBeInTheDocument();
+    expect(screen.queryByText('appearance-page')).not.toBeInTheDocument();
+  });
+
+  it('keeps /settings/appearance reachable for a non-platform role-customizer', () => {
+    setUser(['appearance.role-customize'], ['player']);
+    renderProtectedRoute('/settings/appearance');
+    expect(screen.getByText('appearance-page')).toBeInTheDocument();
+    expect(screen.queryByText('admin-home')).not.toBeInTheDocument();
   });
 
   it('keeps /notifications reachable for platform staff', () => {
