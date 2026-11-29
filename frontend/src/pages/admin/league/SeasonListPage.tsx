@@ -34,7 +34,7 @@ export default function SeasonListPage() {
   if (search) params.search = search;
   if (statusFilter) params.status = statusFilter;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ['admin-seasons', params],
     queryFn: () => leagueApi.getSeasons(params),
   });
@@ -67,11 +67,11 @@ export default function SeasonListPage() {
   const total = data?.total ?? 0;
 
   return (
-    <Can permission="admin-seasons.view">
+    <Can permission="season.view">
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-[var(--color-text)]">{t('admin.league.season.title')}</h1>
-          <Can permission="seasons.create">
+          <Can permission="season.create">
             <button onClick={() => createMutation.mutate()}
               className="px-4 py-2 bg-[var(--color-primary)] text-white rounded-[var(--radius-md)] text-sm font-medium">
               {t('admin.league.season.new')}
@@ -106,13 +106,16 @@ export default function SeasonListPage() {
               </tr>
             </thead>
             <tbody>
-              {isLoading && (
+              {isError && (
+                <tr><td colSpan={7} className="text-center py-8 text-sm text-[var(--color-error)]">{t('common.error')}</td></tr>
+              )}
+              {!isError && isLoading && (
                 <tr><td colSpan={7}><SkeletonRow count={5} /></td></tr>
               )}
-              {!isLoading && seasons.length === 0 && (
+              {!isError && !isLoading && seasons.length === 0 && (
                 <tr><td colSpan={7} className="text-center py-8 text-sm text-[var(--color-text-muted)]">{t('common.no_results')}</td></tr>
               )}
-              {seasons.map((s: any) => (
+              {!isError && seasons.map((s: any) => (
                 <tr key={s.id} className="border-b border-[var(--color-border)] last:border-0 hover:bg-[var(--color-bg)]/30">
                   <td className="px-4 py-3 font-mono text-xs">{s.code || '-'}</td>
                   <td className="px-4 py-3">
@@ -134,7 +137,7 @@ export default function SeasonListPage() {
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-1 flex-wrap">
                       {s.status === 'draft' && (
-                        <Can permission="seasons.edit">
+                        <Can permission="season.publish">
                           <button onClick={() => publishMutation.mutate(s.id)}
                             className="text-[10px] px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-bg)]">
                             {t('admin.league.season.publish')}
@@ -142,7 +145,7 @@ export default function SeasonListPage() {
                         </Can>
                       )}
                       {s.status === 'published' && (
-                        <Can permission="seasons.edit">
+                        <Can permission="season.delete">
                           <button onClick={() => { if (window.confirm(t('admin.league.season.confirm_archive'))) archiveMutation.mutate(s.id); }}
                             className="text-[10px] px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50">
                             {t('admin.league.season.archive')}
@@ -150,14 +153,14 @@ export default function SeasonListPage() {
                         </Can>
                       )}
                       {s.status !== 'archived' && s.status !== 'completed' && (
-                        <Can permission="seasons.edit">
+                        <Can permission="season.delete">
                           <button onClick={() => { if (window.confirm(t('admin.league.season.confirm_archive'))) archiveMutation.mutate(s.id); }}
                             className="text-[10px] px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50">
                             {t('admin.league.season.archive')}
                           </button>
                         </Can>
                       )}
-                      <Can permission="seasons.edit">
+                      <Can permission="season.update">
                         <button onClick={() => { setEditId(s.id); setEditForm({ name: s.name, code: s.code }); }}
                           className="text-[10px] px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-bg)]">
                           {t('common.edit')}

@@ -20,25 +20,25 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const STATUS_ACTIONS: Record<string, { permission: string; labelKey: string; action: string }[]> = {
-  draft: [{ permission: 'leagues.edit', labelKey: 'admin.league.action.publish', action: 'publishLeague' }],
+  draft: [{ permission: 'league.update', labelKey: 'admin.league.action.publish', action: 'publishLeague' }],
   published: [
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.open_reg', action: 'openRegistration' },
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.open_reg', action: 'openRegistration' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
   ],
   registration_open: [
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.close_reg', action: 'closeRegistration' },
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.close_reg', action: 'closeRegistration' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
   ],
   registration_closed: [
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.start', action: 'startLeague' },
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.start', action: 'startLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
   ],
   running: [
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.complete', action: 'completeLeague' },
-    { permission: 'leagues.edit', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.complete', action: 'completeLeague' },
+    { permission: 'league.manage', labelKey: 'admin.league.action.cancel', action: 'cancelLeague' },
   ],
-  completed: [{ permission: 'leagues.edit', labelKey: 'admin.league.action.archive', action: 'archiveLeague' }],
-  cancelled: [{ permission: 'leagues.edit', labelKey: 'admin.league.action.archive', action: 'archiveLeague' }],
+  completed: [{ permission: 'league.delete', labelKey: 'admin.league.action.archive', action: 'archiveLeague' }],
+  cancelled: [{ permission: 'league.delete', labelKey: 'admin.league.action.archive', action: 'archiveLeague' }],
 };
 
 export default function LeagueListPage() {
@@ -58,7 +58,7 @@ export default function LeagueListPage() {
   if (search) params.search = search;
   if (statusFilter) params.status = statusFilter;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ['admin-leagues', params],
     queryFn: () => leagueApi.getLeagues(params),
   });
@@ -82,11 +82,11 @@ export default function LeagueListPage() {
   const total = data?.total ?? 0;
 
   return (
-    <Can permission="admin-leagues.view">
+    <Can permission="league.view">
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-[var(--color-text)]">{t('admin.league.title')}</h1>
-          <Can permission="leagues.create">
+          <Can permission="league.create">
             <button onClick={() => navigate('/admin/leagues/new')}
               className="px-4 py-2 bg-[var(--color-primary)] text-white rounded-[var(--radius-md)] text-sm font-medium">
               {t('admin.league.new')}
@@ -122,13 +122,16 @@ export default function LeagueListPage() {
               </tr>
             </thead>
             <tbody>
-              {isLoading && (
+              {isError && (
+                <tr><td colSpan={8} className="text-center py-8 text-sm text-[var(--color-error)]">{t('common.error')}</td></tr>
+              )}
+              {!isError && isLoading && (
                 <tr><td colSpan={8}><SkeletonRow count={5} /></td></tr>
               )}
-              {!isLoading && leagues.length === 0 && (
+              {!isError && !isLoading && leagues.length === 0 && (
                 <tr><td colSpan={8} className="text-center py-8 text-sm text-[var(--color-text-muted)]">{t('common.no_results')}</td></tr>
               )}
-              {leagues.map((l: any) => (
+              {!isError && leagues.map((l: any) => (
                 <tr key={l.id} className="border-b border-[var(--color-border)] last:border-0 hover:bg-[var(--color-bg)]/30">
                   <td className="px-4 py-3 font-mono text-xs">{l.code || '-'}</td>
                   <td className="px-4 py-3">
@@ -169,13 +172,13 @@ export default function LeagueListPage() {
                           </button>
                         </Can>
                       ))}
-                      <Can permission="leagues.edit">
+                      <Can permission="league.update">
                         <button onClick={() => { setEditId(l.id); setEditForm({ name: l.name, status: l.status }); }}
                           className="text-[10px] px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-bg)]">
                           {t('common.edit')}
                         </button>
                       </Can>
-                      <Can permission="leagues.delete">
+                      <Can permission="league.delete">
                         <button onClick={() => { if (window.confirm(t('admin.league.confirm_archive'))) statusMutation.mutate({ id: l.id, action: 'archiveLeague' }); }}
                           className="text-[10px] px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50">
                           {t('admin.league.action.archive')}

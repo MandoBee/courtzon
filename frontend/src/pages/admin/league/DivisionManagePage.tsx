@@ -9,9 +9,21 @@ import { SkeletonRow } from '../../../components/ui/Skeleton';
 import { Modal } from '../../../components/ui/Modal';
 import { leagueApi } from '../../../services/league';
 
+type LeagueOption = { id: number; name: string };
+
+function parseLeagueId(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 export default function DivisionManagePage() {
-  const { id } = useParams<{ id: string }>();
-  const leagueId = Number(id);
+  const { leagueId: leagueIdParam } = useParams<{ leagueId?: string }>();
+  const routeLeagueId = parseLeagueId(leagueIdParam);
+  const [selectedLeagueId, setSelectedLeagueId] = useState<number | null>(null);
+  // A valid route id always wins; the local selection only supplies an id for
+  // the selector-only `/admin/league/divisions` route.
+  const leagueId = routeLeagueId ?? selectedLeagueId;
   const { t } = useTranslation();
   const { showToast } = useToast();
   const qc = useQueryClient();
@@ -23,13 +35,26 @@ export default function DivisionManagePage() {
   const [relegateCount, setRelegateCount] = useState(1);
   const [actionDivId, setActionDivId] = useState<number | null>(null);
 
-  const { data: divisions, isLoading } = useQuery({
+  const { data: leagueOptions, isLoading: leaguesLoading, isError: leaguesError } = useQuery({
+    queryKey: ['league-division-options'],
+    queryFn: () => leagueApi.getLeagues({ limit: 100 }),
+    enabled: routeLeagueId === null,
+  });
+
+  const { data: divisions, isLoading, isError } = useQuery({
     queryKey: ['league-divisions', leagueId],
-    queryFn: () => leagueApi.getDivisions(leagueId),
+    queryFn: () => {
+      if (leagueId === null) throw new Error('Invalid league id');
+      return leagueApi.getDivisions(leagueId);
+    },
+    enabled: leagueId !== null,
   });
 
   const createMutation = useMutation({
-    mutationFn: () => leagueApi.createDivision(leagueId, form),
+    mutationFn: () => {
+      if (leagueId === null) throw new Error('Invalid league id');
+      return leagueApi.createDivision(leagueId, form);
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['league-divisions', leagueId] }); setShowForm(false); setForm({ name: '', tier: 1, capacity: 8, advance_count: 1, relegation_count: 1 }); showToast(t('admin.league.division.created')); },
     onError: (err) => showToast(getErrorMessage(err), 'error'),
   });
@@ -53,6 +78,9 @@ export default function DivisionManagePage() {
   });
 
   const divList = Array.isArray(divisions) ? divisions : [];
+  const leagueOptionsList: LeagueOption[] = Array.isArray(leagueOptions?.data)
+    ? (leagueOptions.data as LeagueOption[])
+    : [];
 
   function openCreate() {
     setEditDiv(null);
@@ -67,19 +95,42 @@ export default function DivisionManagePage() {
   }
 
   return (
-    <Can permission="admin-leagues.view">
+    <Can permission="league.view">
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-[var(--color-text)]">{t('admin.league.divisions')}</h1>
-          <Can permission="leagues.edit">
-            <button onClick={openCreate}
-              className="px-4 py-2 bg-[var(--color-primary)] text-white rounded-[var(--radius-md)] text-sm font-medium">
-              {t('admin.league.division.new')}
-            </button>
+          <Can permission="league.manage">
+            {leagueId !== null && (
+              <button onClick={openCreate}
+                className="px-4 py-2 bg-[var(--color-primary)] text-white rounded-[var(--radius-md)] text-sm font-medium">
+                {t('admin.league.division.new')}
+              </button>
+            )}
           </Can>
         </div>
 
-        {isLoading ? <SkeletonRow count={3} /> : (
+        {routeLeagueId === null && (
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor="division-league-select" className="text-sm font-medium text-[var(--color-text)]">
+              {t('admin.league.name')}
+            </label>
+            <select id="division-league-select" value={selectedLeagueId ?? ''} disabled={leaguesLoading}
+              onChange={(e) => setSelectedLeagueId(parseLeagueId(e.target.value))}
+              className="px-3 py-2 border rounded-[var(--radius-md)] text-sm bg-[var(--color-surface)] min-w-[200px]">
+              <option value="">{t('common.select')}</option>
+              {leagueOptionsList.map((l: LeagueOption) => (
+                <option key={l.id} value={l.id}>{l.name}</option>
+              ))}
+            </select>
+            {leaguesError && <span className="text-sm text-[var(--color-error)]">{t('common.error')}</span>}
+          </div>
+        )}
+
+        {leagueId === null ? null : isError ? (
+          <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+            <p className="text-sm text-[var(--color-error)]">{t('common.error')}</p>
+          </div>
+        ) : isLoading ? <SkeletonRow count={3} /> : (
           <div className="bg-[var(--color-surface)] rounded-[var(--radius-lg)] border border-[var(--color-border)] overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -105,7 +156,7 @@ export default function DivisionManagePage() {
                     <td className="px-4 py-3 text-center text-xs">{d.relegation_count ?? '-'}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-1 flex-wrap">
-                        <Can permission="leagues.edit">
+                        <Can permission="league.manage">
                           <button onClick={() => { setActionDivId(d.id); setPromoteCount(d.advance_count ?? 1); }}
                             className="text-[10px] px-2 py-1 rounded border border-green-200 text-green-600 hover:bg-green-50">
                             {t('admin.league.division.promote')}
