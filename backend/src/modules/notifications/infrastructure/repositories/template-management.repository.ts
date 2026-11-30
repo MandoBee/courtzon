@@ -44,6 +44,30 @@ function camelToSnake(str: string): string {
   return str.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
+/**
+ * CZ-LIVE-12 — content equivalence for system-managed tournament templates.
+ *
+ * Meaningful content/intended state: title, body, category, type, priority,
+ * action key, route pattern and the intended active state (the refresh
+ * deliberately re-activates these templates).
+ * Operational metadata such as `id`, `version` and `updated_at` is excluded:
+ * it must never cause, or be advanced by, a no-op startup refresh.
+ */
+function templateContentMatches(row: RowDataPacket, tpl: SeedTemplate): boolean {
+  const stored = (field: string): string => {
+    const value = (row as any)[field];
+    return value == null ? '' : String(value);
+  };
+  return Boolean((row as any).is_active)
+    && stored('title_template') === tpl.titleTemplate
+    && stored('body_template') === tpl.bodyTemplate
+    && stored('category_slug') === tpl.categorySlug
+    && stored('type') === tpl.type
+    && stored('priority') === tpl.priority
+    && stored('action_key') === tpl.actionKey
+    && stored('route_pattern') === tpl.routePattern;
+}
+
 export class TemplateManagementRepository {
   private pool: mysql.Pool;
 
@@ -416,7 +440,24 @@ export class TemplateManagementRepository {
     );
   }
 
-  async refreshTournamentTemplate(tpl: SeedTemplate): Promise<void> {
+  /**
+   * CZ-LIVE-12 — idempotent refresh of a system-managed tournament template.
+   * Returns true only when an UPDATE was actually issued. Identical stored
+   * content is skipped so `updated_at` is not refreshed on every startup.
+   */
+  async refreshTournamentTemplate(tpl: SeedTemplate): Promise<boolean> {
+    const [stored] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT title_template, body_template, category_slug, type, priority,
+              action_key, route_pattern, is_active
+       FROM notification_templates
+       WHERE event_name = ? AND locale = ?`,
+      [tpl.eventName, tpl.locale],
+    );
+    // Preserve the existing "update all rows for this (event, locale)" behaviour:
+    // skip only when every stored row already matches the code-defined copy.
+    if (stored.length > 0 && stored.every(row => templateContentMatches(row, tpl))) {
+      return false;
+    }
     await this.pool.execute(
       `UPDATE notification_templates
        SET title_template = ?, body_template = ?, category_slug = ?, type = ?, priority = ?,
@@ -424,6 +465,7 @@ export class TemplateManagementRepository {
        WHERE event_name = ? AND locale = ?`,
       [tpl.titleTemplate, tpl.bodyTemplate, tpl.categorySlug, tpl.type, tpl.priority, tpl.actionKey, tpl.routePattern, tpl.eventName, tpl.locale],
     );
+    return true;
   }
 }
 
