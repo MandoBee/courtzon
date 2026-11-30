@@ -63,6 +63,15 @@ export async function dispatchToUser(options: DispatchOptions): Promise<void> {
   }
   const { userId, eventName, categorySlug, data, locale } = options;
 
+  // CZ-LIVE-11 — skip hard-deleted/orphan recipients before any work. The
+  // notifications INSERT would otherwise fail against fk_notif_user and the
+  // delivery would be lost without an intentional classification.
+  const recipientExists = await notificationRepository.recipientExists(userId);
+  if (!recipientExists) {
+    log.warn({ userId, eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping dispatch');
+    return;
+  }
+
   const rateCheck = await checkRateLimit(userId, categorySlug);
   if (!rateCheck.allowed) {
     log.warn({ userId, eventName, categorySlug }, 'Rate limited notification');

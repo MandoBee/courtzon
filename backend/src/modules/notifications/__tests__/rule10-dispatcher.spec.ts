@@ -39,6 +39,8 @@ import { dispatchToUser, dispatchByRole, dispatchByPermission } from '../applica
 beforeEach(() => {
   vi.clearAllMocks();
   db.execute.mockImplementation(async (sql: string) => {
+    // CZ-LIVE-11 — recipient gate must see an existing user for valid recipients.
+    if (String(sql).includes('FROM users WHERE id = ?')) return [[{ id: 1 }]];
     if (String(sql).includes('SELECT id FROM notification_actions')) return [[{ id: 7 }]];
     if (String(sql).includes('INSERT INTO notifications')) return [{ insertId: 123 }];
     return [[]];

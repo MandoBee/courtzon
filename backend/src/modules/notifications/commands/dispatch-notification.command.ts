@@ -57,6 +57,8 @@ export interface DispatchNotificationResult {
   notificationId: number;
   userId: number;
   dispatched: boolean;
+  /** CZ-LIVE-11 — intentional skip classification; absent on normal outcomes. */
+  reason?: 'recipient_missing';
 }
 
 export const dispatchNotificationHandler: CommandHandler<Command, DispatchNotificationResult> = {
@@ -71,6 +73,16 @@ export const dispatchNotificationHandler: CommandHandler<Command, DispatchNotifi
   execute: async (command, conn: PoolConnection) => {
     const p = command.payload as unknown as DispatchNotificationPayload;
     const categorySlug = p.categorySlug || categorizeEvent(p.eventName);
+
+    // CZ-LIVE-11 — authoritative recipient gate, executed on the command's own
+    // connection. A hard-deleted/orphan user would fail the notifications
+    // INSERT against fk_notif_user; skip deliberately with a structured warning
+    // instead of emitting an error-level failure.
+    const recipientExists = await notificationRepository.recipientExists(p.userId, conn);
+    if (!recipientExists) {
+      log.warn({ userId: p.userId, eventName: p.eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping dispatch');
+      return { notificationId: 0, userId: p.userId, dispatched: false, reason: 'recipient_missing' };
+    }
 
     const rateCheck = await checkRateLimit(p.userId, categorySlug, conn);
     if (!shouldDispatch(rateCheck)) {

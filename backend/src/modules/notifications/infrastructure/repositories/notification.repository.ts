@@ -114,6 +114,27 @@ export class NotificationRepository {
   }
 
   /**
+   * CZ-LIVE-11 — authoritative recipient-existence check for notification delivery.
+   *
+   * `notifications.user_id` has FK `fk_notif_user` -> `users.id`. Dispatching to a
+   * hard-deleted/orphan user therefore fails the INSERT and silently loses the
+   * notification. Both dispatcher paths call this gate BEFORE any INSERT so a
+   * missing recipient is deliberately skipped instead of producing an FK error.
+   *
+   * Existence-only (no `account_status`/`deleted_at` filter) to preserve the
+   * existing behaviour for every recipient whose row is present. The optional
+   * connection keeps the CQRS dispatch check inside its command transaction.
+   */
+  async recipientExists(userId: number, conn?: mysql.PoolConnection): Promise<boolean> {
+    const db = conn ?? this.pool;
+    const [rows] = await db.execute<RowData>(
+      `SELECT id FROM users WHERE id = ? LIMIT 1`,
+      [userId],
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
+  /**
    * G9-D5-C — authoritative category-permission check (`user_notification_preferences`).
    *
    * Semantics: a user is ALLOWED when there is no explicit preference row for the

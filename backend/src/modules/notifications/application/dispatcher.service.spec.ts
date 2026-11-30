@@ -6,6 +6,19 @@ const execute = vi.fn();
 const queueAdd = vi.fn();
 const accumulateDigest = vi.fn();
 
+const logSpies = vi.hoisted(() => ({
+  warn: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../../../shared/utils/logger.js', () => ({
+  createModuleLogger: () => logSpies,
+  logger: logSpies,
+  rootLogger: logSpies,
+}));
+
 vi.mock('../../../database/mysql.js', () => ({
   getPool: () => ({ execute }),
 }));
@@ -51,9 +64,15 @@ vi.mock('./template.service.js', () => ({
 }));
 
 describe('dispatchToUser', () => {
+  let recipientExists = true;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    recipientExists = true;
     execute.mockImplementation(async (sql: string) => {
+      if (String(sql).includes('FROM users WHERE id = ?')) {
+        return recipientExists ? [[{ id: 1 }]] : [[]];
+      }
       if (sql.includes('SELECT id FROM notification_actions')) return [[{ id: 7 }]];
       if (sql.includes('INSERT INTO notifications')) return [{ insertId: 123 }];
       return [{}];
@@ -83,6 +102,28 @@ describe('dispatchToUser', () => {
       expect.objectContaining({ notificationId: 123, userId: 1, eventName: 'booking:confirmed' }),
       expect.objectContaining({ priority: 1, attempts: 3 }),
     );
+  });
+
+  it('skips a missing recipient without insert, throw or error log', async () => {
+    recipientExists = false;
+    const { dispatchToUser } = await import('./dispatcher.service.js');
+
+    await expect(dispatchToUser({
+      userId: 404,
+      eventName: 'booking:completed',
+      categorySlug: 'bookings',
+      data: { bookingId: 41458 },
+    })).resolves.toBeUndefined();
+
+    expect(execute).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO notifications'),
+      expect.anything(),
+    );
+    expect(logSpies.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 404, eventName: 'booking:completed', reason: 'recipient_missing' }),
+      expect.stringContaining('recipient missing'),
+    );
+    expect(logSpies.error).not.toHaveBeenCalled();
   });
 
   it('uses digest accumulation only when explicitly requested', async () => {

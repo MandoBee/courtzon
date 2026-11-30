@@ -14,6 +14,7 @@ const __state = vi.hoisted(() => ({
   hasExisting: vi.fn(async () => false),
   isCategoryAllowed: vi.fn(async () => true),
   filterAllowedUserIds: vi.fn(async (ids: number[]) => ids),
+  recipientExists: vi.fn(async () => true),
 }));
 
 vi.mock('../../../database/mysql.js', () => ({
@@ -66,6 +67,7 @@ vi.mock('../infrastructure/repositories/notification.repository.js', () => ({
     hasExisting: __state.hasExisting,
     isCategoryAllowed: __state.isCategoryAllowed,
     filterAllowedUserIds: __state.filterAllowedUserIds,
+    recipientExists: __state.recipientExists,
   },
 }));
 
@@ -97,6 +99,7 @@ beforeEach(() => {
   __state.hasExisting.mockResolvedValue(false);
   __state.isCategoryAllowed.mockResolvedValue(true);
   __state.filterAllowedUserIds.mockImplementation(async (ids: number[]) => ids);
+  __state.recipientExists.mockResolvedValue(true);
 });
 
 describe('G9-D5-C — v1 dispatchToUser preference enforcement', () => {

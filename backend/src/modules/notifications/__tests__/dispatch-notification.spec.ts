@@ -2,9 +2,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dispatchNotificationHandler } from '../commands/dispatch-notification.command.js';
 import type { Command } from '../../../shared/command/command-base.js';
 
+const logSpies = vi.hoisted(() => ({
+  warn: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../../../shared/utils/logger.js', () => ({
+  createModuleLogger: () => logSpies,
+  logger: logSpies,
+  rootLogger: logSpies,
+}));
+
 vi.mock('../infrastructure/repositories/notification.repository.js', () => ({
   NotificationRepository: vi.fn(),
-  notificationRepository: { create: vi.fn(), isCategoryAllowed: vi.fn(async () => true) },
+  notificationRepository: {
+    create: vi.fn(),
+    isCategoryAllowed: vi.fn(async () => true),
+    recipientExists: vi.fn(async () => true),
+  },
 }));
 
 vi.mock('../application/template.service.js', () => ({
@@ -91,9 +108,27 @@ describe('DispatchNotification command', () => {
     expect(result.notificationId).toBe(99);
     expect(result.userId).toBe(42);
     expect(result.dispatched).toBe(true);
+    expect(notificationRepository.recipientExists).toHaveBeenCalledWith(42, {});
     expect(notificationRepository.create).toHaveBeenCalled();
     expect(incrementRateLimit).toHaveBeenCalledWith(42, 'bookings', 'booking:confirmed', expect.anything());
     expect(queueService.add).toHaveBeenCalledWith('process_notification', expect.objectContaining({ notificationId: 99 }), expect.any(Object));
+  });
+
+  it('skips a missing recipient with reason recipient_missing without insert or error log', async () => {
+    vi.mocked(notificationRepository.recipientExists).mockResolvedValueOnce(false);
+
+    const result = await dispatchNotificationHandler.execute(makeCommand(), {} as any);
+
+    expect(result).toEqual({
+      notificationId: 0, userId: 42, dispatched: false, reason: 'recipient_missing',
+    });
+    expect(notificationRepository.create).not.toHaveBeenCalled();
+    expect(incrementRateLimit).not.toHaveBeenCalled();
+    expect(logSpies.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 42, eventName: 'booking:confirmed', reason: 'recipient_missing' }),
+      expect.stringContaining('recipient missing'),
+    );
+    expect(logSpies.error).not.toHaveBeenCalled();
   });
 
   it('skips dispatch when rate limited', async () => {
