@@ -81,7 +81,7 @@ Seed Data:
   Countries:    8
   Sports:       16
 
-Connection:  mysql://root:***@mysql:3306/courtzon_v3
+Connection:  mysql://root@mysql:3306/courtzon_v3
 App User:    courtzon_app (CRUD on courtzon_v3.*)
 ```
 

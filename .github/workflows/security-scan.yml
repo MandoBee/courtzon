@@ -54,12 +54,109 @@ jobs:
   secrets-scan:
     name: Secrets Detection
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Install truffleHog
-        run: pip install truffleHog
-      - name: Scan for secrets
-        run: trufflehog --regex --entropy=False file://${{ github.workspace }}
+        with:
+          fetch-depth: 0
+
+      # Resolve an exact, trustworthy commit range for each event. New branches
+      # and missing refs fail closed instead of silently scanning full history.
+      - name: Resolve TruffleHog range
+        id: range
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+
+          is_sha() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]]
+          }
+
+          case "$EVENT_NAME" in
+            push)
+              is_sha "$BEFORE_SHA" || { echo "::error::Invalid push before SHA"; exit 1; }
+              is_sha "$AFTER_SHA" || { echo "::error::Invalid push after SHA"; exit 1; }
+
+              if [[ "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+                echo "::error::New branch has no approved baseline; refusing to skip secret scanning."
+                exit 1
+              fi
+
+              git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || {
+                echo "::error::Push base commit is not available in the checkout."
+                exit 1
+              }
+              git cat-file -e "$AFTER_SHA^{commit}" 2>/dev/null || {
+                echo "::error::Push head commit is not available in the checkout."
+                exit 1
+              }
+              git merge-base --is-ancestor "$BEFORE_SHA" "$AFTER_SHA" || {
+                echo "::error::Push base is not an ancestor of head; refusing an ambiguous range."
+                exit 1
+              }
+
+              echo "base=$BEFORE_SHA" >> "$GITHUB_OUTPUT"
+              echo "head=$AFTER_SHA" >> "$GITHUB_OUTPUT"
+              ;;
+
+            pull_request)
+              is_sha "$PR_BASE_SHA" || { echo "::error::Invalid PR base SHA"; exit 1; }
+              is_sha "$PR_HEAD_SHA" || { echo "::error::Invalid PR head SHA"; exit 1; }
+
+              # Fork PR heads are not origin/<branch>. Fetch only the PR head ref
+              # from the base repository if the merge checkout did not include it.
+              if ! git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null; then
+                git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+              fi
+              if ! git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null; then
+                git fetch --no-tags origin "$PR_BASE_REF"
+              fi
+
+              git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null || {
+                echo "::error::PR base commit is not available in the checkout."
+                exit 1
+              }
+              git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null || {
+                echo "::error::PR head commit is not available in the checkout."
+                exit 1
+              }
+              git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" >/dev/null || {
+                echo "::error::PR base and head have no merge base."
+                exit 1
+              }
+
+              echo "base=$PR_BASE_SHA" >> "$GITHUB_OUTPUT"
+              echo "head=$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+              ;;
+
+            schedule)
+              # Empty base/head is the documented full-history mode for schedules.
+              echo "base=" >> "$GITHUB_OUTPUT"
+              echo "head=" >> "$GITHUB_OUTPUT"
+              ;;
+
+            *)
+              echo "::error::Unsupported event for secrets scan: $EVENT_NAME"
+              exit 1
+              ;;
+          esac
+
+      - name: TruffleHog
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
+        with:
+          version: v3.100.1
+          base: ${{ steps.range.outputs.base }}
+          head: ${{ steps.range.outputs.head }}
+          extra_args: --results=verified,unverified,unknown --fail-on-scan-errors
 
   lint:
     name: Lint & Type Check
