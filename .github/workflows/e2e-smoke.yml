@@ -1,0 +1,210 @@
+name: Frontend Smoke (No-Database Diagnostic Backend)
+
+on:
+  push:
+    branches: [fix/courtzon-live-phase1]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-smoke:
+    name: Frontend read-only smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install root E2E dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --ignore-scripts
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Assert approved smoke selection is non-empty
+        shell: bash
+        run: |
+          set -euo pipefail
+          listing="$(npx playwright test --config e2e/playwright.ci-smoke.config.ts --list --grep 'G4 invalid public tournament id does not crash or hang|G5 unauthenticated protected routes are denied appropriately|G7 runtime console/network findings collected')"
+          printf '%s\n' "$listing"
+          count="$(printf '%s\n' "$listing" | grep -Ec 'G4 invalid public tournament id|G5 unauthenticated protected routes|G7 runtime console/network findings')"
+          if [ "$count" -ne 3 ]; then
+            echo "FAIL: expected exactly 3 approved read-only smoke tests, found $count"
+            exit 1
+          fi
+          echo "PASS: selected $count approved read-only smoke tests"
+
+      - name: Negative gate proof (disposable fixture)
+        shell: bash
+        run: |
+          set -euo pipefail
+          spec="e2e/ci-negative-proof.tmp.spec.ts"
+          config="playwright.ci-negative-proof.tmp.config.ts"
+          artifacts="${RUNNER_TEMP:-/tmp}/cz-e2e-negative-artifacts"
+          cleanup() {
+            rm -f "$spec" "$config"
+            rm -rf "$artifacts"
+          }
+          trap cleanup EXIT
+          cat > "$spec" <<'SPEC'
+          import { test, expect } from '@playwright/test';
+
+          test('CI gate proof - deliberate failure', async () => {
+            expect(true).toBe(false);
+          });
+          SPEC
+          cat > "$config" <<'CONFIG'
+          import { join } from 'node:path';
+          import { defineConfig } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './e2e',
+            testMatch: '**/ci-negative-proof.tmp.spec.ts',
+            outputDir: join(process.env.RUNNER_TEMP || '/tmp', 'cz-e2e-negative-artifacts'),
+            reporter: [['line']],
+            retries: 0,
+          });
+          CONFIG
+          set +e
+          npx playwright test --config "$config" --grep 'CI gate proof - deliberate failure'
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "FAIL: deliberate negative test unexpectedly passed"
+            exit 1
+          fi
+          echo "PASS: deliberate negative test returned exit code $code"
+
+      - name: Build frontend for local API
+        working-directory: frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:3000
+        run: npm run build
+
+      - name: Start backend (no-database diagnostic mode)
+        working-directory: backend
+        env:
+          COURTZON_NO_DB_MODE: '1'
+          PORT: '3000'
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/courtzon-backend.log"
+          pid_file="${RUNNER_TEMP}/courtzon-backend.pid"
+          setsid nohup npx tsx src/server.ts > "$log" 2>&1 &
+          echo $! > "$pid_file"
+          echo "backend pid $(cat "$pid_file")"
+
+      - name: Wait for backend health
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health/live >/dev/null; then
+              echo "backend health ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "FAIL: backend health did not become ready"
+          if [ -f "${RUNNER_TEMP}/courtzon-backend.log" ]; then
+            cat "${RUNNER_TEMP}/courtzon-backend.log"
+          fi
+          exit 1
+
+      - name: Assert backend is in no-database diagnostic mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          body="$(curl -fsS http://127.0.0.1:3000/health/live)"
+          printf '%s\n' "$body"
+          if ! printf '%s' "$body" | grep -q '"service":"courtzon-v2-backend-diagnostic"'; then
+            echo "FAIL: backend is not running with COURTZON_NO_DB_MODE=1"
+            exit 1
+          fi
+          if ! printf '%s' "$body" | grep -q '"mode":"no-database"'; then
+            echo "FAIL: backend health did not report no-database mode"
+            exit 1
+          fi
+
+      - name: Start frontend preview
+        working-directory: frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:3000
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/courtzon-frontend.log"
+          pid_file="${RUNNER_TEMP}/courtzon-frontend.pid"
+          setsid nohup npm run preview -- --port 5173 --host 127.0.0.1 --strictPort > "$log" 2>&1 &
+          echo $! > "$pid_file"
+          echo "frontend pid $(cat "$pid_file")"
+
+      - name: Wait for frontend health
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null; then
+              echo "frontend preview ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "FAIL: frontend preview did not become ready"
+          if [ -f "${RUNNER_TEMP}/courtzon-frontend.log" ]; then
+            cat "${RUNNER_TEMP}/courtzon-frontend.log"
+          fi
+          exit 1
+
+      - name: Run frontend read-only smoke
+        env:
+          BACKEND_URL: http://127.0.0.1:3000
+          FRONTEND_URL: http://127.0.0.1:5173
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:5173
+          CI: 'true'
+        run: npm run test:e2e:ci
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-frontend-smoke
+          path: test-results/e2e-smoke/
+          if-no-files-found: warn
+
+      - name: Stop local services
+        if: always()
+        shell: bash
+        run: |
+          for name in courtzon-backend courtzon-frontend; do
+            pid_file="${RUNNER_TEMP}/${name}.pid"
+            if [ -f "$pid_file" ]; then
+              pid="$(cat "$pid_file")"
+              kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+              rm -f "$pid_file"
+            fi
+          done
