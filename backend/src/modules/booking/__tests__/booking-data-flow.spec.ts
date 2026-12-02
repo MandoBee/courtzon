@@ -35,8 +35,10 @@ const h = vi.hoisted(() => {
     redisGet: vi.fn(),
     redisDel: vi.fn(),
     acquireAll: vi.fn(),
+    acquireAllForPrepare: vi.fn(),
     releaseAll: vi.fn(),
     charge: vi.fn(),
+    createIntention: vi.fn(),
     featureFlag: false,
   };
 });
@@ -86,6 +88,7 @@ vi.mock('../infrastructure/redis/redis-lock.js', () => ({
     releaseCoach: vi.fn(),
     acquireForPrepare: vi.fn(),
     acquireAll: h.acquireAll,
+    acquireAllForPrepare: h.acquireAllForPrepare,
     releaseAll: h.releaseAll,
   },
 }));
@@ -178,7 +181,7 @@ vi.mock('../../../shared/utils/logger.js', () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: vi.fn() }),
 }));
 vi.mock('../../payment/application/payment.service.js', () => ({
-  paymentService: { charge: h.charge },
+  paymentService: { charge: h.charge, createGatewayIntention: h.createIntention },
 }));
 vi.mock('../../notifications/application/scheduler.service.js', () => ({
   scheduleBookingReminder: vi.fn(async () => undefined),
@@ -231,7 +234,10 @@ beforeEach(() => {
   h.persistTransition.mockResolvedValue(undefined);
   h.persistPaymentStatus.mockResolvedValue(undefined);
   h.acquireAll.mockResolvedValue(true);
+  h.acquireAllForPrepare.mockResolvedValue(true);
   h.releaseAll.mockResolvedValue(undefined);
+  h.createIntention.mockReset();
+  h.createIntention.mockResolvedValue({ success: true, paymentId: 321, clientSecret: 'cs_test', intentionId: 9 });
   h.redisGet.mockResolvedValue(null);
   h.redisDel.mockResolvedValue(1);
   h.commandExecute.mockResolvedValue({ status: 'processed', data: {} });
@@ -426,5 +432,69 @@ describe('BookingService — recurring series persistence', () => {
     const slotCall = h.conn.execute.mock.calls.find((c) => String(c[0]).includes('INSERT INTO booking_slots'));
     expect(slotCall?.[1]).toEqual([ BOOKING_ID, 9, '2030-01-07', '10:00', '11:00' ]);
     expect(h.conn.release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BookingService — CZ033-UAT-001 direct card create guard (V2)', () => {
+  it('rejects a direct card create before any DB write, slot lock or gateway call', async () => {
+    h.featureFlag = true;
+
+    await expect(service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+    } as any, USER_ID)).rejects.toThrow(/prepared first/i);
+
+    expect(h.pool.execute).not.toHaveBeenCalled();
+    expect(h.conn.execute).not.toHaveBeenCalled();
+    expect(h.acquireAll).not.toHaveBeenCalled();
+    expect(h.createBookingRow).not.toHaveBeenCalled();
+    expect(h.commandExecute).not.toHaveBeenCalled();
+    expect(h.charge).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct online create on the same guard', async () => {
+    h.featureFlag = true;
+
+    await expect(service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'online',
+    } as any, USER_ID)).rejects.toThrow(/prepared first/i);
+
+    expect(h.commandExecute).not.toHaveBeenCalled();
+    expect(h.charge).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a cash booking on the V2 path', async () => {
+    h.featureFlag = true;
+    h.commandExecute.mockResolvedValue({ status: 'processed', data: { bookingId: BOOKING_ID, publicId: 'pub' } });
+
+    const result = await service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'cash',
+    } as any, USER_ID);
+
+    expect((result as any).id).toBe(BOOKING_ID);
+    // create + cash confirm both go through the command pipeline.
+    expect(h.commandExecute).toHaveBeenCalledTimes(2);
+    expect(h.charge).not.toHaveBeenCalled();
+  });
+
+  it('prepares a card booking with the canonical court amount and returns payment instructions', async () => {
+    h.featureFlag = true;
+
+    const res = await service.prepareGatewayBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+    } as any, USER_ID);
+
+    expect(h.createIntention).toHaveBeenCalledTimes(1);
+    expect(h.createIntention).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+      referenceType: 'booking_prepare',
+      amount: 100, // pricingEngine.calculatePrice → totalPrice (court only)
+      currency: 'EGP',
+      paymentMethod: 'card',
+    }));
+    expect(res).toEqual(expect.objectContaining({ clientSecret: 'cs_test', paymentId: 321 }));
+    expect(res.prepareId).toBeTruthy();
   });
 });

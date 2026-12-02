@@ -3158,6 +3158,19 @@ export class BookingService {
       throw new ConflictError('Wallet is temporarily unavailable as a payment method. Please use Card or Cash.');
     }
 
+    // CZ033-UAT-001 — card/online bookings MUST use the two-phase prepare flow:
+    //   POST /bookings/prepare (gateway intention + slot lock)
+    //   → POST /bookings { prepareId } (booking row + payment link)
+    // A direct card create here would persist a `pending` booking with no
+    // payment_transactions row and no expires_at, so it would block the slot
+    // indefinitely and never trigger Paymob. Reject before any DB access,
+    // slot lock, booking insert or payment insert.
+    if ((input.paymentMethod as string) === 'card' || (input.paymentMethod as string) === 'online') {
+      throw new ValidationError(
+        'Card payments must be prepared first. Use POST /bookings/prepare and confirm with the returned prepareId.',
+      );
+    }
+
     const branchRows = await bookingDataRepository.findBranchDetails(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
     const branchData = branchRows[0] as any;

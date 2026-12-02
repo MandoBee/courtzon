@@ -8,6 +8,12 @@ import { ToastProvider } from '../../components/ui/Toast';
 
 const mockPermissions = vi.hoisted(() => ({ value: [] as string[] }));
 
+const payment = vi.hoisted(() => ({
+  confirm: vi.fn(),
+  prepare: { prepareId: 'p1', clientSecret: 'cs1', paymentId: 321 } as Record<string, unknown>,
+  prepareMissing: false,
+}));
+
 const AUTHORIZED_PERMISSIONS = [
   'bookings.create',
   'bookings.create.date',
@@ -27,6 +33,31 @@ vi.mock('../../permissions/Can', () => ({
 
 vi.mock('../../realtime/useResourceRoom', () => ({
   useResourceRoom: () => {},
+}));
+
+vi.mock('../../hooks/usePaymentConfirm', () => ({
+  usePaymentConfirm: () => ({ state: 'idle', confirm: payment.confirm, reset: vi.fn() }),
+}));
+
+vi.mock('../../components/payment/PaymobPixelCard', () => ({
+  default: (props: {
+    beforePaymentComplete?: () => Promise<boolean>;
+    onComplete?: () => void;
+    onCancel?: () => void;
+  }) => (
+    <div>
+      <div>PAYMOB_PIXEL</div>
+      <button
+        onClick={async () => {
+          const ok = await props.beforePaymentComplete?.();
+          if (ok) props.onComplete?.();
+        }}
+      >
+        PAY_NOW
+      </button>
+      <button onClick={() => props.onCancel?.()}>CANCEL_PAY</button>
+    </div>
+  ),
 }));
 
 vi.mock('../../i18n', () => ({
@@ -63,8 +94,18 @@ vi.mocked(api.get).mockImplementation((url: string) => {
   return Promise.resolve({ data: {} });
 });
 
-vi.mocked(api.post).mockImplementation((url: string) => {
+vi.mocked(api.post).mockImplementation((url: string, body?: unknown) => {
   if (url === '/scheduling/search') return Promise.resolve({ data: { data: COACH_CANDIDATES([101]) } });
+  if (url === '/scheduling/book') return Promise.resolve({ data: { bookingId: 55 } });
+  if (url === '/bookings/prepare') {
+    return Promise.resolve({ data: payment.prepareMissing ? {} : payment.prepare });
+  }
+  if (url === '/bookings') {
+    if (body && typeof body === 'object' && 'prepareId' in body) {
+      return Promise.resolve({ data: { id: 77, bookingId: 77 } });
+    }
+    return Promise.resolve({ data: { id: 88 } });
+  }
   return Promise.resolve({ data: {} });
 });
 
@@ -80,12 +121,22 @@ function renderWithParams(params: string) {
             </ToastProvider>
           </QueryClientProvider>
         } />
+        <Route path="/bookings/:id/confirmation" element={<div>CONFIRMATION_PAGE</div>} />
+        <Route path="/bookings" element={<div>BOOKINGS_LIST</div>} />
       </Routes>
     </MemoryRouter>
   );
 }
 
-describe('BookingFormPage — coach branch eligibility in the unified booking flow', () => {
+function prepareCalls() {
+  return vi.mocked(api.post).mock.calls.filter((c) => c[0] === '/bookings/prepare');
+}
+
+function createCalls() {
+  return vi.mocked(api.post).mock.calls.filter((c) => c[0] === '/bookings');
+}
+
+describe('BookingFormPage â€” coach branch eligibility in the unified booking flow', () => {
   beforeEach(() => {
     mockPermissions.value = [...AUTHORIZED_PERMISSIONS];
     vi.mocked(api.get).mockClear();
@@ -155,5 +206,155 @@ describe('BookingFormPage — coach branch eligibility in the unified booking fl
     await screen.findByText('Book: Court 1');
 
     expect(screen.queryByRole('button', { name: 'Confirm Booking' })).toBeNull();
+  });
+});
+
+describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => {
+  beforeEach(() => {
+    mockPermissions.value = [...AUTHORIZED_PERMISSIONS];
+    vi.mocked(api.get).mockClear();
+    vi.mocked(api.post).mockClear();
+    vi.mocked(api.delete).mockClear();
+    payment.prepare = { prepareId: 'p1', clientSecret: 'cs1', paymentId: 321 };
+    payment.prepareMissing = false;
+    payment.confirm.mockReset();
+    payment.confirm.mockResolvedValue({ confirmed: true, state: 'confirmed', data: { bookingId: 77 } });
+    vi.mocked(api.delete).mockResolvedValue({ data: {} });
+  });
+
+  it('court-only Card calls POST /bookings/prepare and renders PaymobPixelCard', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+
+    await waitFor(() => expect(prepareCalls().length).toBe(1));
+    expect(prepareCalls()[0][1]).toMatchObject({ branchId: 9, resourceId: 5, paymentMethod: 'card' });
+    expect(await screen.findByText('PAYMOB_PIXEL')).toBeTruthy();
+  });
+
+  it('creates the booking with the returned prepareId only at the payment stage', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await screen.findByText('PAYMOB_PIXEL');
+
+    expect(createCalls().length).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'PAY_NOW' }));
+
+    await waitFor(() => expect(createCalls().length).toBe(1));
+    expect(createCalls()[0][1]).toEqual({ prepareId: 'p1' });
+    await screen.findByText('CONFIRMATION_PAGE');
+  });
+
+  it('confirms the payment with the correct paymentId and navigates on success', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await screen.findByText('PAYMOB_PIXEL');
+    fireEvent.click(screen.getByRole('button', { name: 'PAY_NOW' }));
+
+    await screen.findByText('CONFIRMATION_PAGE');
+    expect(payment.confirm).toHaveBeenCalledWith(321);
+  });
+
+  it('shows the pending state when the webhook has not confirmed yet', async () => {
+    payment.confirm.mockResolvedValue({ confirmed: false, pending: true, state: 'timeout', data: null });
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await screen.findByText('PAYMOB_PIXEL');
+    fireEvent.click(screen.getByRole('button', { name: 'PAY_NOW' }));
+
+    await screen.findByText('CONFIRMATION_PAGE');
+    // Pending webhook: the page polls for confirmation rather than claiming success.
+    expect(payment.confirm).toHaveBeenCalledWith(321);
+  });
+
+  it('preparation failure does not create a booking', async () => {
+    payment.prepareMissing = true;
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+
+    await waitFor(() => expect(prepareCalls().length).toBe(1));
+    expect(createCalls().length).toBe(0);
+    expect(screen.queryByText('PAYMOB_PIXEL')).toBeNull();
+    expect(await screen.findByText(/could not be prepared/i)).toBeTruthy();
+  });
+
+  it('user cancellation releases the preparation session', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await screen.findByText('PAYMOB_PIXEL');
+
+    fireEvent.click(screen.getByRole('button', { name: 'CANCEL_PAY' }));
+
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/bookings/prepare/p1'));
+    expect(screen.queryByText('PAYMOB_PIXEL')).toBeNull();
+    expect(createCalls().length).toBe(0);
+  });
+
+  it('cash keeps the direct POST /bookings path without Paymob', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Booking' }));
+
+    await waitFor(() => expect(createCalls().length).toBe(1));
+    expect(createCalls()[0][1]).toMatchObject({ paymentMethod: 'cash', branchId: 9, resourceId: 5 });
+    expect(prepareCalls().length).toBe(0);
+    await screen.findByText('CONFIRMATION_PAGE');
+  });
+
+  it('coach + cash keeps the scheduling-engine flow', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    await screen.findByRole('button', { name: /Coach 101/ });
+    fireEvent.click(screen.getByRole('button', { name: /Coach 101/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Booking with Coach/ }));
+
+    await waitFor(() => {
+      const call = vi.mocked(api.post).mock.calls.find((c) => c[0] === '/scheduling/book');
+      expect(call?.[1]).toMatchObject({ coachId: 101, paymentMethod: 'cash' });
+    });
+    expect(prepareCalls().length).toBe(0);
+    await screen.findByText('CONFIRMATION_PAGE');
+  });
+
+  it('coach + card is safely disabled and cannot bypass prepare/cash rules', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    await screen.findByRole('button', { name: /Coach 101/ });
+    fireEvent.click(screen.getByRole('button', { name: /Coach 101/ }));
+
+    const cardButton = screen.getByRole('button', { name: 'Card' }) as HTMLButtonElement;
+    expect(cardButton.disabled).toBe(true);
+
+    fireEvent.click(cardButton);
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Booking with Coach/ }));
+
+    await waitFor(() => {
+      const call = vi.mocked(api.post).mock.calls.find((c) => c[0] === '/scheduling/book');
+      expect(call?.[1]).toMatchObject({ coachId: 101, paymentMethod: 'cash' });
+    });
+    expect(prepareCalls().length).toBe(0);
+  });
+
+  it('duplicate submit cannot create duplicate preparation sessions', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+
+    const submit = screen.getByRole('button', { name: 'Confirm & Pay' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(prepareCalls().length).toBe(1));
   });
 });

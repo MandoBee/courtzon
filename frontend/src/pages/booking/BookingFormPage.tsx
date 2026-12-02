@@ -2,16 +2,18 @@ import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
-import { Button, Input, Card } from '../../components/ui';
+import { Button, Input, Card, Modal } from '../../components/ui';
 import { Can } from '../../permissions/Can';
 import { useToast } from '../../components/ui/Toast';
 import { useTranslation } from '../../i18n';
 import { localToday } from '../../utils/dateRange';
 import { useResourceRoom } from '../../realtime/useResourceRoom';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { formatPrice } from '../../utils/currency';
+import PaymobPixelCard from '../../components/payment/PaymobPixelCard';
+import { usePaymentConfirm } from '../../hooks/usePaymentConfirm';
 
 const BookingSchema = z.object({
   bookingDate: z.string().min(1, 'Date is required'),
@@ -22,6 +24,12 @@ const BookingSchema = z.object({
 });
 
 type BookingForm = z.infer<typeof BookingSchema>;
+
+/** Extract a safe API error message without an explicit `any`. */
+function bookingErrorMessage(err: unknown, fallback: string): string {
+  const e = err as { response?: { data?: { message?: string } }; message?: string } | null | undefined;
+  return e?.response?.data?.message || e?.message || fallback;
+}
 
 function getDayOfWeek(dateStr: string): number {
   const d = new Date(dateStr + 'T00:00:00');
@@ -48,6 +56,21 @@ export default function BookingFormPage() {
   // the chosen court/branch for the chosen time, otherwise the booking falls back
   // to court-only with a notice.
   const [coachId, setCoachId] = useState<number | null>(presetCoachId);
+
+  // CZ033-UAT-001 — card bookings must use the two-phase prepare → Paymob
+  // Pixel → confirm flow (the same one BookingModal uses). The prepare session
+  // holds the slot lock and the gateway intention; the booking row is created
+  // only right before the payment is sent to Paymob, and the existing backend
+  // confirm path links the payment and confirms only after verified payment.
+  const [pixelClientSecret, setPixelClientSecret] = useState<string | null>(null);
+  const [preparePaymentId, setPreparePaymentId] = useState<number | null>(null);
+  const [pendingBookingId, setPendingBookingId] = useState<number | null>(null);
+  const prepareIdRef = useRef<string | null>(null);
+  const pendingBookingIdRef = useRef<number | null>(null);
+  const submitLockRef = useRef(false);
+  const bookingCreateLockRef = useRef(false);
+  const queryClient = useQueryClient();
+  const { confirm: confirmPayment } = usePaymentConfirm();
 
   const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm<BookingForm>({
     resolver: zodResolver(BookingSchema),
@@ -107,10 +130,12 @@ export default function BookingFormPage() {
   const coachBookingMutation = useMutation({
     mutationFn: (data: any) => api.post('/scheduling/book', data),
     onSuccess: (res) => {
+      submitLockRef.current = false;
       showToast('Court booked with coach session!');
       navigate(`/bookings/${res.data.bookingId}/confirmation`, { replace: true });
     },
     onError: (err) => {
+      submitLockRef.current = false;
       showToast((err as any)?.response?.data?.message || 'Booking failed', 'error');
     },
   });
@@ -146,14 +171,64 @@ export default function BookingFormPage() {
 
   const bookingMutation = useMutation({
     mutationFn: (data: any) => api.post('/bookings', data),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
+      const d = res.data || {};
+      // Card confirmation step: the prepare id is present, so the booking was
+      // just created in pending_payment. Keep the user on the page while the
+      // pixel completes; navigation happens in onComplete.
+      if (variables && typeof variables === 'object' && 'prepareId' in variables) {
+        const createdId = d.id || d.bookingId || null;
+        pendingBookingIdRef.current = createdId;
+        setPendingBookingId(createdId);
+        submitLockRef.current = false;
+        queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+        queryClient.invalidateQueries({ queryKey: ['resource-slots', Number(resourceId), date] });
+        return;
+      }
+      // Cash path: unchanged.
       showToast(t('booking.success.created'));
-      navigate(`/bookings/${res.data.id}/confirmation`, { replace: true, state: { qrToken: res.data.qrToken } });
+      submitLockRef.current = false;
+      navigate(`/bookings/${d.id}/confirmation`, { replace: true, state: { qrToken: d.qrToken } });
     },
     onError: (err) => {
+      submitLockRef.current = false;
       showToast(t('booking.error.creation_failed') + ': ' + ((err as any)?.response?.data?.message || (err as any).message), 'error');
     },
   });
+
+  const preparePaymentMutation = useMutation({
+    mutationFn: (data: unknown) => api.post('/bookings/prepare', data),
+    onSuccess: (res) => {
+      submitLockRef.current = false;
+      const d = res.data || {};
+      if (!d.prepareId || !d.clientSecret) {
+        // Fail closed: never open a payment form without a real intention.
+        if (d.prepareId) api.delete(`/bookings/prepare/${d.prepareId}`).catch(() => {});
+        showToast('Payment could not be prepared. Please try again.', 'error');
+        return;
+      }
+      prepareIdRef.current = d.prepareId;
+      setPreparePaymentId(typeof d.paymentId === 'number' ? d.paymentId : null);
+      setPixelClientSecret(d.clientSecret);
+    },
+    onError: (err) => {
+      submitLockRef.current = false;
+      showToast('Payment preparation failed: ' + bookingErrorMessage(err, 'Unknown error'), 'error');
+    },
+  });
+
+  const releasePrepareSession = () => {
+    const prepareId = prepareIdRef.current;
+    prepareIdRef.current = null;
+    setPixelClientSecret(null);
+    setPreparePaymentId(null);
+    if (prepareId) api.delete(`/bookings/prepare/${prepareId}`).catch(() => {});
+  };
+
+  const handlePaymentCancel = () => {
+    releasePrepareSession();
+    showToast('Payment cancelled', 'warning');
+  };
 
   const onSubmit = (data: BookingForm) => {
     if (!resource) return;
@@ -168,6 +243,15 @@ export default function BookingFormPage() {
       return;
     }
     if (coachId) {
+      // Coach sessions are orchestrated by the scheduling engine and currently
+      // support cash only. Card is disabled in the selector; this guard keeps a
+      // programmatic/legacy submit from bypassing it.
+      if (data.paymentMethod !== 'cash') {
+        showToast('Coach sessions currently support cash payment only. Please switch to Cash.', 'error');
+        return;
+      }
+      if (submitLockRef.current) return;
+      submitLockRef.current = true;
       // Orchestrated coach+session booking — duration derived from the court slot.
       coachBookingMutation.mutate({
         coachId,
@@ -179,7 +263,7 @@ export default function BookingFormPage() {
       });
       return;
     }
-    bookingMutation.mutate({
+    const payload = {
       branchId: resource.branch_id,
       resourceId: Number(resourceId),
       bookingDate: data.bookingDate,
@@ -187,7 +271,17 @@ export default function BookingFormPage() {
       endTime: data.endTime,
       paymentMethod: data.paymentMethod,
       notes: data.notes || '',
-    });
+      returnUrl: window.location.origin + '/bookings',
+    };
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
+    // CZ033-UAT-001: card/online must be prepared (gateway intention) before a
+    // booking row is created. Cash keeps the direct create path.
+    if (data.paymentMethod === 'card' || (data.paymentMethod as string) === 'online') {
+      preparePaymentMutation.mutate(payload);
+      return;
+    }
+    bookingMutation.mutate(payload);
   };
 
   const slots: { slot_start: string; slot_end: string; status: string }[] = slotsData || [];
@@ -284,7 +378,7 @@ export default function BookingFormPage() {
                         <button
                           key={coachRes?.resourceId}
                           type="button"
-                          onClick={() => setCoachId(coachRes?.resourceId)}
+                          onClick={() => { setCoachId(coachRes?.resourceId); setValue('paymentMethod', 'cash'); }}
                           className={`px-3 py-1.5 text-sm rounded-[var(--radius-md)] border transition-colors ${
                             coachId === coachRes?.resourceId ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]' : 'border-[var(--color-border)]'
                           }`}
@@ -305,21 +399,36 @@ export default function BookingFormPage() {
           <div>
             <label className="block text-sm font-medium text-[var(--color-text)] mb-2">Payment Method</label>
             <div className="flex gap-3">
-              {['cash', 'card'].map((method) => (
-                <button
-                  key={method}
-                  type="button"
-                  onClick={() => setValue('paymentMethod', method as any)}
-                  className={`px-4 py-2 text-sm rounded-[var(--radius-md)] border transition-colors ${
-                    watch('paymentMethod') === method
-                      ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
-                      : 'border-[var(--color-border)] text-[var(--color-text)]'
-                  }`}
-                >
-                  {method.charAt(0).toUpperCase() + method.slice(1)}
-                </button>
-              ))}
+              {['cash', 'card'].map((method) => {
+                const cardUnsupportedForCoach = method === 'card' && !!coachId;
+                return (
+                  <button
+                    key={method}
+                    type="button"
+                    disabled={cardUnsupportedForCoach}
+                    title={cardUnsupportedForCoach ? 'Coach sessions currently support cash payment only' : undefined}
+                    onClick={() => {
+                      if (cardUnsupportedForCoach) return;
+                      setValue('paymentMethod', method as any);
+                    }}
+                    className={`px-4 py-2 text-sm rounded-[var(--radius-md)] border transition-colors ${
+                      cardUnsupportedForCoach
+                        ? 'opacity-50 cursor-not-allowed border-[var(--color-border)] text-[var(--color-text-muted)]'
+                        : watch('paymentMethod') === method
+                          ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
+                          : 'border-[var(--color-border)] text-[var(--color-text)]'
+                    }`}
+                  >
+                    {method.charAt(0).toUpperCase() + method.slice(1)}
+                  </button>
+                );
+              })}
             </div>
+            {coachId && (
+              <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                Coach sessions currently support cash payment only.
+              </p>
+            )}
           </div>
 
           <Can permission="bookings.create.notes">
@@ -331,9 +440,9 @@ export default function BookingFormPage() {
             />
           </Can>
 
-          {bookingMutation.isError && (
+          {(bookingMutation.isError || preparePaymentMutation.isError) && (
             <p className="text-sm text-[var(--color-error)]">
-              {(bookingMutation.error as any)?.response?.data?.message || 'Booking failed'}
+              {((bookingMutation.error || preparePaymentMutation.error) as any)?.response?.data?.message || 'Booking failed'}
             </p>
           )}
 
@@ -341,14 +450,77 @@ export default function BookingFormPage() {
             <Button
               type="submit"
               disabled={!startTime}
-              loading={coachId ? coachBookingMutation.isPending : bookingMutation.isPending}
+              loading={coachId ? coachBookingMutation.isPending : (bookingMutation.isPending || preparePaymentMutation.isPending)}
               className="w-full"
             >
-              {coachId ? `Confirm Booking with Coach` : 'Confirm Booking'}
+              {coachId ? `Confirm Booking with Coach` : (watch('paymentMethod') === 'card' ? 'Confirm & Pay' : 'Confirm Booking')}
             </Button>
           </Can>
         </form>
       </Card>
+
+      <Modal
+        open={!!pixelClientSecret}
+        onClose={handlePaymentCancel}
+        title="Pay with Card"
+        size="lg"
+      >
+        {pixelClientSecret && (
+          <PaymobPixelCard
+            clientSecret={pixelClientSecret}
+            containerId="pixel-container-booking-form"
+            beforePaymentComplete={async () => {
+              // Create the booking immediately before the charge is sent, using
+              // the prepared intention. If this fails, the pixel must not charge.
+              const prepareId = prepareIdRef.current;
+              if (!prepareId) return false;
+              if (bookingCreateLockRef.current) return false;
+              bookingCreateLockRef.current = true;
+              try {
+                await bookingMutation.mutateAsync({ prepareId });
+                return true;
+              } catch {
+                showToast('Failed to create booking', 'error');
+                return false;
+              } finally {
+                bookingCreateLockRef.current = false;
+              }
+            }}
+            onComplete={async () => {
+              setPixelClientSecret(null);
+              const paymentId = preparePaymentId;
+              const bookingId = pendingBookingIdRef.current ?? pendingBookingId;
+              prepareIdRef.current = null;
+
+              // Verify with the provider before declaring success. If the
+              // webhook has not landed yet, fall through to the confirmation
+              // page which polls; the payment listener confirms on arrival.
+              if (paymentId) {
+                const result = await confirmPayment(paymentId);
+                if (result.confirmed) {
+                  const finalId = result.data?.bookingId || bookingId;
+                  if (finalId) {
+                    queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+                    navigate(`/bookings/${finalId}/confirmation`, { replace: true });
+                    return;
+                  }
+                }
+              }
+
+              if (bookingId) {
+                queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+                showToast('Payment submitted — waiting for confirmation', 'info');
+                navigate(`/bookings/${bookingId}/confirmation`, { replace: true });
+                return;
+              }
+
+              showToast('Payment submitted — waiting for confirmation', 'info');
+              navigate('/bookings', { replace: true });
+            }}
+            onCancel={handlePaymentCancel}
+          />
+        )}
+      </Modal>
     </div>
   );
 }
