@@ -28,12 +28,14 @@ COPY frontend/src/i18n/translation-keys.registry.ts ./frontend-registry.ts
 
 COPY backend/package.json backend/package-lock.json ./
 COPY packages/ /packages/
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-# CZ-032 — replace only the runtime npm binary after application dependencies
-# are installed. The app lockfile and installation semantics stay unchanged;
-# npm 12.2.3 removes the base image's vulnerable bundled npm dependency tree.
-RUN npm install -g npm@12.2.3 \
-  && npm cache clean --force
+# Install production dependencies, then remove the npm CLI from the runtime
+# image. The backend starts and runs its maintenance scripts with `node` only
+# (see docker-entrypoint.sh), so npm/npx are build-time tooling. Removing them
+# also removes npm's bundled dependency tree — CZ-SEC-001: CVE-2026-140252 in
+# the tar 7.5.22 bundled by npm 12.2.3 — and keeps the runtime surface minimal.
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm \
+  && rm -f /usr/local/bin/npm /usr/local/bin/npx
 
 COPY --from=builder /app/dist/ dist/
 COPY --from=builder /app/generated/ dist/generated/
