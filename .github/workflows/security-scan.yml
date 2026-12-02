@@ -153,7 +153,7 @@ jobs:
       - name: TruffleHog
         uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
         with:
-          version: v3.100.1
+          version: 3.100.1
           base: ${{ steps.range.outputs.base }}
           head: ${{ steps.range.outputs.head }}
           extra_args: --results=verified,unverified,unknown --fail-on-scan-errors
