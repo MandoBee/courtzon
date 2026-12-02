@@ -19,6 +19,10 @@ WORKDIR /app
 
 RUN apk add --no-cache tini su-exec netcat-openbsd mysql-client bash
 
+# CZ-032 — Alpine 3.24.4 base ships OpenSSL 3.5.9-r0 (CVE-2026-124709);
+# upgrade only the two affected runtime libraries, fail closed if the fix is absent.
+RUN apk add --no-cache --upgrade 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2'
+
 # Copy frontend registry for translation key sync at startup
 COPY frontend/src/i18n/translation-keys.registry.ts ./frontend-registry.ts
 
