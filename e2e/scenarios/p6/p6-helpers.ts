@@ -10,6 +10,16 @@
 import { expect, request, type APIRequestContext } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { query } from '../../helpers/database';
+import {
+  assertWriteAllowed,
+  installLocalZeroWritePolicy,
+  requiresWritePolicy,
+} from '../../helpers/write-policy';
+
+// B-01: install the local zero-write policy at module load, so every
+// write-capable request below is gated before it is issued. A missing
+// registration would also fail closed (assertWriteAllowed throws).
+installLocalZeroWritePolicy('P6-C3C6');
 
 export const ENV_PATH = process.env.C7_ENV_PATH || '.env.c7.local';
 export const API = process.env.BACKEND_URL || 'http://localhost:3000';
@@ -31,6 +41,9 @@ export function sleep(ms: number): Promise<void> {
 
 /** Login through the real phone/password contract in an isolated cookie jar. */
 export async function loginContext(env: Record<string, string>, key: string): Promise<APIRequestContext> {
+  // Login creates a server-side session (a write). B-01: gate it before the
+  // request is even created, so no write can precede policy evaluation.
+  assertWriteAllowed('POST /auth/login');
   const ctx = await request.newContext({ baseURL: API });
   const response = await ctx.post('/auth/login', {
     data: {
@@ -52,6 +65,10 @@ export async function api<T = any>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: T }> {
+  // B-01: enforce the write policy BEFORE the transport is invoked.
+  if (requiresWritePolicy(method)) {
+    assertWriteAllowed(`${String(method).toUpperCase()} ${path}`);
+  }
   const response = await ctx.fetch(path, {
     method,
     data: body === undefined ? undefined : body,
