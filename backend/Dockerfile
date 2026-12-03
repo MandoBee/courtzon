@@ -23,6 +23,13 @@ RUN apk add --no-cache tini su-exec netcat-openbsd mysql-client bash
 # upgrade only the two affected runtime libraries, fail closed if the fix is absent.
 RUN apk add --no-cache --upgrade 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2'
 
+# CVE-2026-140044 — Upgrade BusyBox and its runtime subpackages.
+# Fail closed if the fixed Alpine packages are unavailable.
+RUN apk add --no-cache --upgrade \
+  'busybox>=1.37.0-r32' \
+  'busybox-binsh>=1.37.0-r32' \
+  'ssl_client>=1.37.0-r32'
+
 # Copy frontend registry for translation key sync at startup
 COPY frontend/src/i18n/translation-keys.registry.ts ./frontend-registry.ts
 
