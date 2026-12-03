@@ -28,6 +28,10 @@ export default defineConfig({
     actionTimeout: 15000,
     navigationTimeout: 30000,
   },
+  // CZ-033 E1-R: projects no longer depend on `smoke`. The smoke project's
+  // login spec writes a user to the database, and Playwright runs project
+  // dependencies even when the selected tests are skipped. The `smoke` project
+  // is retained, but must now be selected explicitly.
   projects: [
     {
       name: 'smoke',
@@ -46,19 +50,16 @@ export default defineConfig({
         '**/tournament/*.spec.ts',
       ],
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['smoke'],
     },
     {
       name: 'realtime',
       testMatch: '**/realtime/*.spec.ts',
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['smoke'],
     },
     {
       name: 'admin',
       testMatch: '**/admin/*.spec.ts',
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['smoke'],
     },
     {
       // E3 — read-only axe accessibility scan (public pages only).
@@ -74,7 +75,6 @@ export default defineConfig({
       // E3 a11y scans run in their own project only.
       testIgnore: '**/a11y/*.spec.ts',
       use: { ...devices['Desktop Chrome'] },
-      dependencies: ['smoke'],
     },
   ],
 });

@@ -2,8 +2,7 @@ import { randomBytes } from 'node:crypto';
 import mysql from 'mysql2/promise';
 import { hashPassword } from '../../backend/src/shared/utils/password';
 import {
-  assertApprovedTestTarget,
-  runSafeCleanup,
+  assertE2ETarget,
   type DestructiveCleanupAuthorization,
 } from './cleanup-guard';
 
@@ -22,9 +21,9 @@ const DB_CONFIG = {
 let pool: mysql.Pool | null = null;
 
 export async function connect(): Promise<mysql.Pool> {
-  // Fail closed before opening a connection: only the approved local test
-  // target (courtzon_v3 on 127.0.0.1:3307) is allowed.
-  assertApprovedTestTarget(DB_CONFIG);
+  // Fail closed before any connection is opened: under the current owner policy
+  // no E2E database target is approved, and `courtzon_v3` is never an E2E target.
+  assertE2ETarget(DB_CONFIG);
   if (pool) return pool;
   pool = mysql.createPool({
     ...DB_CONFIG,
@@ -55,6 +54,10 @@ export function generateSessionToken(): string {
   return randomBytes(48).toString('base64url');
 }
 
+/**
+ * Retained for reference only — global TRUNCATE cleanup is permanently disabled
+ * (CZ-033 E1-R). No code path in this helper executes these statements.
+ */
 const TRUNCATE_TABLES = [
   'notifications',
   'bookings',
@@ -76,16 +79,14 @@ const TRUNCATE_TABLES = [
 ];
 
 /**
- * Destructive cleanup — DEFERRED and FAIL-CLOSED.
+ * Destructive cleanup — permanently disabled.
  *
- * Uses the approved local test database (`courtzon_v3`) only, and requires an
- * explicit `DestructiveCleanupAuthorization` (fixed confirmation token +
- * campaign id). Run this only once, after the full testing campaign; never
- * during routine test cases. See `cleanup-guard.ts`.
+ * `assertE2ETarget` rejects before any connection is created, so this function
+ * can never open a connection or run SQL. The signature is preserved for
+ * compatibility with existing callers.
  */
-export async function cleanup(authorization?: DestructiveCleanupAuthorization): Promise<void> {
-  assertApprovedTestTarget(DB_CONFIG);
-  await runSafeCleanup(DB_CONFIG.database, authorization, connect, TRUNCATE_TABLES);
+export async function cleanup(_authorization?: DestructiveCleanupAuthorization): Promise<void> {
+  assertE2ETarget(DB_CONFIG);
 }
 
 export interface InsertUserData {

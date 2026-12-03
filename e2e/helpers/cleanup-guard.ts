@@ -108,58 +108,72 @@ export function isApprovedTestTarget(target: TestDatabaseTarget): boolean {
   }
 }
 
+// ── E2E policy (separate from the Integration policy above) ──────────────
+//
+// Owner decision (2026-12-02, CZ-033 E1-R): no isolated E2E database is
+// approved. E2E database access is therefore DISABLED and every E2E target is
+// rejected — including the development database `courtzon_v3`. This policy is
+// independent: it never falls back to `assertApprovedTestTarget`, and no
+// environment variable, marker, or credential can bypass it.
+
+/** Message used by every E2E rejection. Contains no credentials or DSN values. */
+export const E2E_DATABASE_ACCESS_DISABLED_MESSAGE =
+  'E2E database access is disabled: no isolated E2E database is approved by the ' +
+  'current owner policy. The development database "courtzon_v3" is not, and never ' +
+  'becomes, an approved E2E target.';
+
+/** The development database that must never be accepted by the E2E policy. */
+export const E2E_PROHIBITED_DATABASE = 'courtzon_v3';
+
 /**
- * Requires an explicit, deliberate authorization for destructive cleanup.
- * Checked before a cleanup connection is opened or any destructive SQL runs.
+ * E2E target validation — always fail closed.
+ *
+ * The parameter is accepted only for signature/contract clarity; it is never
+ * inspected and can never satisfy the policy.
  */
+export function assertE2ETarget(_target: TestDatabaseTarget): never {
+  throw new Error(E2E_DATABASE_ACCESS_DISABLED_MESSAGE);
+}
+
+/** Predicate form of {@link assertE2ETarget}; always false. */
+export function isE2ETarget(_target: TestDatabaseTarget): boolean {
+  return false;
+}
+
+/**
+ * Destructive global cleanup is permanently disabled.
+ *
+ * CZ-033 E1-R (2026-12-02): the previous confirmation-token + campaign-id
+ * contract no longer authorizes a global `TRUNCATE` cleanup. The function
+ * signatures are preserved for compatibility, but every call fails closed
+ * before any connection is opened or any SQL is executed.
+ */
+export const GLOBAL_CLEANUP_DISABLED_MESSAGE =
+  'Destructive global cleanup is disabled: TRUNCATE-based cleanup is not permitted. ' +
+  'Delete only test-owned records by primary key instead.';
+
 export function assertDestructiveCleanupAuthorized(
   databaseName: string | null | undefined,
   authorization: DestructiveCleanupAuthorization | null | undefined,
 ): asserts authorization is DestructiveCleanupAuthorization {
-  const database = normalize(databaseName);
-
-  if (database !== APPROVED_TEST_DATABASE) {
-    throw new Error(
-      `E2E cleanup refused: "${database || '(missing)'}" is not the approved test database ` +
-        `(${APPROVED_TEST_DATABASE}).`,
-    );
-  }
-  if (!authorization) {
-    throw new Error(
-      'E2E cleanup refused: explicit destructive-cleanup authorization is required ' +
-        '(confirmation token + campaign id). Cleanup is deferred until the end of the campaign.',
-    );
-  }
-  if (authorization.confirmation !== DESTRUCTIVE_CLEANUP_CONFIRMATION) {
-    throw new Error('E2E cleanup refused: invalid destructive-cleanup confirmation token.');
-  }
-  if (normalize(authorization.database) !== database) {
-    throw new Error(
-      `E2E cleanup refused: authorization targets "${authorization.database}" but the ` +
-        `connection targets "${database}".`,
-    );
-  }
-  if (typeof authorization.campaign !== 'string' || !authorization.campaign.trim()) {
-    throw new Error('E2E cleanup refused: a non-empty campaign identifier is required.');
-  }
+  void databaseName;
+  void authorization;
+  throw new Error(GLOBAL_CLEANUP_DISABLED_MESSAGE);
 }
 
-/** Pure predicate wrapper around {@link assertDestructiveCleanupAuthorized}. */
+/** Predicate form of {@link assertDestructiveCleanupAuthorized}; always false. */
 export function isDestructiveCleanupAuthorized(
   databaseName: string | null | undefined,
   authorization: DestructiveCleanupAuthorization | null | undefined,
 ): boolean {
-  try {
-    assertDestructiveCleanupAuthorized(databaseName, authorization);
-    return true;
-  } catch {
-    return false;
-  }
+  void databaseName;
+  void authorization;
+  return false;
 }
 
 /**
- * Runs the destructive cleanup only after BOTH the target database name and the
- * explicit authorization are verified — before `connect()` is called.
+ * Kept for API compatibility. It always rejects before `connect()` is invoked,
+ * so no connection is opened and no `TRUNCATE` statement can run.
  */
 export async function runSafeCleanup(
   databaseName: string | null | undefined,
@@ -167,16 +181,9 @@ export async function runSafeCleanup(
   connect: () => Promise<CleanupQueryable>,
   tables: readonly string[],
 ): Promise<void> {
-  assertDestructiveCleanupAuthorized(databaseName, authorization);
-
-  const conn = await connect();
-  await conn.query('SET FOREIGN_KEY_CHECKS = 0');
-  for (const table of tables) {
-    try {
-      await conn.query(`TRUNCATE TABLE \`${table}\``);
-    } catch {
-      // table may not exist in some environments
-    }
-  }
-  await conn.query('SET FOREIGN_KEY_CHECKS = 1');
+  void databaseName;
+  void authorization;
+  void connect;
+  void tables;
+  throw new Error(GLOBAL_CLEANUP_DISABLED_MESSAGE);
 }

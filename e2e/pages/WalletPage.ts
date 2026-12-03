@@ -5,17 +5,18 @@ export class WalletPage {
   constructor(public readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/profile');
+    // The wallet is its own consumer route; /profile only carries a link to it.
+    await this.page.goto('/my/wallet');
     await this.page.waitForLoadState('networkidle');
   }
 
   async getBalance(): Promise<number> {
-    const balanceText = await this.page.locator(
-      '[data-testid="wallet-balance"], [data-testid="wallet-balance"] p, h1:has-text("Wallet") + p',
-    ).first().textContent();
-    if (!balanceText) return 0;
-    const cleaned = balanceText.replace(/[^0-9.]/g, '');
-    return parseFloat(cleaned) || 0;
+    // WalletPage.tsx:138-141 renders the balance as the sibling paragraph of
+    // the "Available Balance" label; there is no data-testid on the card.
+    const text = await this.page.locator('body').innerText();
+    const match = text.match(/Available Balance\s+([^\n]*)/i);
+    const amount = match?.[1]?.match(/[\d,.]+/)?.[0];
+    return amount ? Number(amount.replace(/,/g, '')) : 0;
   }
 
   async clickTopUp(): Promise<void> {
