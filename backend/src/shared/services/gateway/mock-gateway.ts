@@ -57,6 +57,7 @@ export class MockGateway implements PaymentGateway {
       intentionId: `mock_int_${Date.now()}`,
       paymentUrl: `https://accept.paymob.com/unifiedcheckout/?publicKey=${this.config.publicKey || 'mock_pk'}&clientSecret=mock_csk_test_${Date.now()}`,
       status: 'paid',
+      outcome: 'success',
     };
   }
 
@@ -98,6 +99,7 @@ export class MockGateway implements PaymentGateway {
       transactionId: gatewayReference,
       gatewayReference,
       status: 'paid',
+      outcome: 'success',
     };
   }
 }

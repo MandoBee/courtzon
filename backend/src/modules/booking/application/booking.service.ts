@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { bookingRepository } from '../infrastructure/repositories/booking.repository.js';
 import { bookingDataRepository } from '../infrastructure/repositories/booking-data.repository.js';
+import { withTransaction } from '../../../database/database.transaction.js';
 import { pricingEngine, PricingEngine } from '../domain/pricing-engine.js';
 import { commissionService } from '../../financial/application/commission.service.js';
 import { transactionService } from '../../financial/application/transaction.service.js';
@@ -17,6 +19,7 @@ import { canAccessBranch } from '../../../shared/middleware/org-access.js';
 import { bookingSeriesRepository, weekdayNumbersToSet, weekdaySetToNumbers } from '../infrastructure/repositories/booking-series.repository.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { generateUUID } from '../../../shared/utils/token.js';
+import { isUnknownPaymentOutcome } from '../../payment/application/payment-outcome.util.js';
 import type { CreateBookingInput, PrepareBookingInput, RecurringSeriesInput, RecurringCreateInput, RecurrenceResolution } from '../presentation/booking.dto.js';
 import type mysql from 'mysql2/promise';
 import { eventBusV2 } from '../../../shared/event-bus/event-bus.v2.js';
@@ -373,6 +376,17 @@ export class BookingService {
     }
     const isGatewayOrWallet = paymentMethod !== 'cash' && paymentMethod !== 'cod';
 
+    // B38-F1-04 — this legacy direct-create gateway path must fail closed BEFORE
+    // the booking row, slot lock or provider call when it has no stable operation
+    // key (V2 rejects card/online in favour of POST /bookings/prepare). Without
+    // this, a retry would create a second booking and a second gateway charge.
+    const gatewayIdempotencyKey = input.idempotencyKey;
+    if (isGatewayOrWallet && !gatewayIdempotencyKey) {
+      throw new ValidationError(
+        'An idempotencyKey is required for card/online bookings. Retries of the same booking must reuse the same key.',
+      );
+    }
+
     // Acquire distributed Redis locks for ALL slots to prevent concurrent bookings
     const lockOwner = createLockOwner(`user:${userId}`);
     const lockSlots = individualSlots.map((s) => ({
@@ -441,6 +455,7 @@ export class BookingService {
             amount: Math.round((bookingTotal + taxAmount) * 100) / 100,
             currency: 'EGP',
             paymentMethod: (paymentMethod === 'online' ? 'card' : paymentMethod as 'card' | 'bank_transfer'),
+            idempotencyKey: gatewayIdempotencyKey,
             returnUrl: input.returnUrl,
             customerName: user?.full_name,
             customerPhone: user?.full_phone,
@@ -453,6 +468,16 @@ export class BookingService {
         }
 
         if (!gwResult.success) {
+          // B38-R3-C — an unknown provider outcome must NOT cancel the booking.
+          // The booking stays pending_payment and expires through the existing
+          // lifecycle if the payment never lands.
+          if (isUnknownPaymentOutcome(gwResult)) {
+            log.warn(
+              { bookingId, status: (gwResult as any).status, errorMessage: (gwResult as any).errorMessage },
+              'Payment outcome unknown — booking left pending_payment (no cancellation)',
+            );
+            throw new ConflictError('Payment outcome is being verified. Please retry shortly.');
+          }
           await executeBookingCommand('CancelBooking', cancelBookingHandler, { bookingId, reason: CancellationReason.PAYMENT_SESSION_CREATION_FAILED, actorId: 0 }, String(bookingId!));
           throw new ConflictError((gwResult as any).errorMessage || 'Payment gateway rejected the transaction');
         }
@@ -603,6 +628,16 @@ export class BookingService {
   }
 
   async prepareGatewayBooking(input: PrepareBookingInput, userId: number) {
+    // B38-R2 — client-controlled idempotency. A retry of the same logical
+    // preparation (same client key, same payload) replays the existing prepare
+    // session instead of locking slots and creating a second gateway intention.
+    const clientIdempotencyKey = input.idempotencyKey?.trim() || null;
+    const clientFingerprint = this.buildPrepareFingerprint(input);
+    if (clientIdempotencyKey) {
+      const replay = await this.replayPreparedBooking(clientIdempotencyKey, clientFingerprint, userId);
+      if (replay) return replay;
+    }
+
     // Derive organisation_id from branch
     const branchRows = await bookingDataRepository.findBranchDetails(input.branchId);
     if (branchRows.length === 0) throw new NotFoundError('Branch');
@@ -673,9 +708,19 @@ export class BookingService {
       throw new ConflictError('One or more slots are currently being booked by another user. Please try again.');
     }
 
-    // Local payment row id created by createGatewayIntention on gateway success.
-    // Used by the catch to best-effort expire an orphaned pending payment row.
+    // Local payment row id created for this attempt. Used by the catch to
+    // best-effort expire an orphaned pending payment row.
     let localPaymentId: number | null = null;
+
+    // B38-F1-05 — durable cross-key operation identity for this exact slot set.
+    // The client key, the Redis marker and the 10-minute slot lock are all
+    // TTL/client-bound; this value is derived from the immutable business
+    // selection (user + resource + date + times) and persisted on
+    // payment_transactions.reference_id (indexed), so a retry with a DIFFERENT
+    // client key still finds the unresolved attempt.
+    const operationRef = this.computePrepareOperationRef(
+      userId, input.resourceId, bookingDate, input.startTime, endTime,
+    );
 
     try {
       // Check slot availability
@@ -690,17 +735,21 @@ export class BookingService {
       const user = userRows[0] as any;
 
       const prepareId = generateUUID();
-      // booking_prepare has NO numeric reference — referenceId stays undefined so
-      // the UUID is never written to payment_transactions.reference_id (bigint).
-      // The payment row is later relinked to the booking via booking_id; the
-      // gateway_reference (stored by createGatewayIntention) drives webhook lookup.
-      // The prepareId UUID is passed as the gateway idempotencyKey so Paymob's
-      // special_reference/merchant_order_id becomes `booking_prepare_<prepareId>_<ts>`
-      // — a parseable, stable correlation token (never `booking_prepare_undefined_*`).
-      const gwResult = await (paymentService.createGatewayIntention as any)(userId, {
+      // B38-R2 — the RESERVATION key is derived from the client key when supplied
+      // (stable across retries, distinct from the server-generated prepareId);
+      // otherwise the legacy per-request prepareId is used.
+      // B38-F1-05 — the durable CROSS-KEY identity is `operationRef` below, not
+      // this key: it is persisted on payment_transactions.reference_id (indexed).
+      // The payment row is relinked to the booking via booking_id on confirmation.
+      const reservationKey = clientIdempotencyKey ? `bp_${clientIdempotencyKey}` : prepareId;
+      const prepareStartedAt = new Date().toISOString();
+
+      const { paymentRepository } = await import('../../payment/infrastructure/repositories/payment.repository.js');
+      const chargeInput = {
         referenceType: 'booking_prepare',
-        referenceId: undefined,
-        idempotencyKey: prepareId,
+        referenceId: operationRef,
+        idempotencyKey: reservationKey,
+        requestFingerprint: clientFingerprint,
         amount: pricing.totalPrice,
         currency: 'EGP',
         paymentMethod: input.paymentMethod === 'online' ? 'card' : input.paymentMethod as 'card',
@@ -708,20 +757,114 @@ export class BookingService {
         customerName: user?.full_name,
         customerPhone: user?.full_phone,
         customerEmail: user?.email,
+      } as any;
+
+      // ── B38-F1-05 — durable cross-key guard + reservation, serialized ──
+      // The resource row is the transaction parent: two different-key requests
+      // for the same court execute this block one at a time, and the guard read
+      // (FOR UPDATE) is a current read that sees the winner's committed row. The
+      // provider is contacted only after this transaction commits.
+      let blockedAttempt: any = null;
+      let reserved: any = null;
+      await withTransaction(async (conn) => {
+        const locked = await bookingDataRepository.lockResourceRow(conn, input.resourceId);
+        if (!locked) {
+          throw new ConflictError('This resource is not available for booking right now. Please try again.');
+        }
+        const attempts = await paymentRepository.findPrepareAttemptsByOperation(operationRef, conn, true);
+        blockedAttempt = (attempts as any[]).find((row) => this.prepareAttemptBlocks(row)) ?? null;
+        if (blockedAttempt) return;
+        reserved = await paymentService.reserveGatewayOperation(userId, chargeInput, 'intention', conn);
       });
 
-      // The local payment_transactions row (created by createGatewayIntention on
-      // gateway success) is tracked so a later local failure can mark it expired
-      // (best-effort local protection). The external gateway abstraction exposes
-      // NO cancel/void/expire for an intention — a late webhook on an expired
-      // local row is safely ignored (FINAL_STATES) without double-processing.
-      if (gwResult.success) {
-        localPaymentId = ('paymentId' in gwResult ? Number(gwResult.paymentId) : null) || null;
+      if (blockedAttempt) {
+        log.warn(
+          {
+            userId,
+            operationRef,
+            paymentId: blockedAttempt.id,
+            status: blockedAttempt.payment_status,
+            hasGatewayRef: !!String(blockedAttempt.gateway_reference || '').trim(),
+          },
+          'prepareGatewayBooking: unresolved attempt for this booking already exists — no new intention',
+        );
+        throw new ConflictError(
+          String(blockedAttempt.payment_status) === 'paid'
+            ? 'Payment for this booking attempt was already completed. Please check your bookings.'
+            : 'This booking payment is already being processed. Please wait a moment and try again.',
+          String(blockedAttempt.payment_status) === 'paid' ? ErrorCodes.PAYMENT_ALREADY_PROCESSED : ErrorCodes.PAYMENT_LOCKED,
+        );
+      }
+      if (!reserved) {
+        throw new ConflictError(
+          'This booking payment could not be reserved. Please try again.',
+          ErrorCodes.PAYMENT_LOCKED,
+        );
       }
 
+      // B38-R2R — the operation marker is written after the durable reservation
+      // and before the provider call. The DB row — not the TTL marker — is now
+      // the crash guard (the cross-key guard above), so a crash before this
+      // write is still detected on retry.
+      if (clientIdempotencyKey) {
+        await this.writePrepareMarker(clientIdempotencyKey, {
+          prepareId,
+          userId,
+          fingerprint: clientFingerprint,
+          reservationKey,
+          startedAt: prepareStartedAt,
+          state: 'initializing',
+        }, true);
+      }
+
+      const gwResult: any = reserved.created
+        ? await paymentService.executeReservedGatewayOperation(userId, chargeInput, 'intention', reserved)
+        : reserved.result;
+
       if (!gwResult.success) {
+        // B38-F1-05 / R3-A — an UNKNOWN outcome (timeout/network/5xx/auth/
+        // malformed) must keep BOTH the marker and the durable reservation: the
+        // provider may already hold an intention. No expiry, no marker deletion,
+        // and a retry can never start a second intention (durable guard).
+        if (isUnknownPaymentOutcome(gwResult)) {
+          log.warn(
+            { userId, reservationKey, operationRef, status: gwResult.status, errorMessage: gwResult.errorMessage },
+            'prepareGatewayBooking: provider outcome unknown — operation kept processing',
+          );
+          throw new ConflictError(
+            'This booking payment is still being processed. Please wait a moment and try again.',
+            ErrorCodes.PAYMENT_LOCKED,
+          );
+        }
+        // Definitive provider rejection: the operation is dead and the reservation
+        // row is `failed` (no provider reference). Drop the marker so a fresh
+        // attempt with a new key is not blocked by it.
+        if (clientIdempotencyKey) await this.clearPrepareMarker(clientIdempotencyKey);
         throw new ConflictError((gwResult as any).errorMessage || 'Payment gateway rejected the transaction');
       }
+
+      // B38-R2 — an existing operation owns this key. Never expire it and never
+      // pretend a new payable session exists: the provider may already hold it.
+      // The marker is intentionally KEPT (it identifies the in-flight operation).
+      if ((gwResult as any).inProgress || (gwResult as any).status === 'paid') {
+        log.warn(
+          { userId, reservationKey, status: (gwResult as any).status, paymentId: (gwResult as any).paymentId },
+          'prepareGatewayBooking: operation already owns this key — no new intention created',
+        );
+        throw new ConflictError(
+          (gwResult as any).status === 'paid'
+            ? 'Payment for this booking attempt was already completed. Please check your bookings.'
+            : 'This booking payment is still being processed. Please wait a moment and try again.',
+          (gwResult as any).status === 'paid' ? ErrorCodes.PAYMENT_ALREADY_PROCESSED : ErrorCodes.PAYMENT_LOCKED,
+        );
+      }
+
+      // The local payment_transactions row is tracked only after a confirmed
+      // provider success, so a transport/unknown outcome is never locally
+      // expired (F1-01/F1-05). The external gateway abstraction exposes NO
+      // cancel/void/expire for an intention — a late webhook on an expired local
+      // row is safely ignored (FINAL_STATES) without double-processing.
+      localPaymentId = ('paymentId' in gwResult ? Number(gwResult.paymentId) : null) || null;
 
       // Store prepare data in Redis
       const redis = getRedisClient();
@@ -738,10 +881,29 @@ export class BookingService {
         lockSlots,
         lockOwner,
         paymentId: gwResult.paymentId || null,
+        // B38-R2 — stored so a same-key retry can replay the payable session
+        // (the Paymob client secret is only available at intention creation).
+        clientSecret: ('clientSecret' in gwResult ? gwResult.clientSecret : null) || null,
+        clientIdempotencyKey,
+        clientFingerprint,
         timezone: branchTz,
         matchmaking: input.matchmaking || null,
       });
       await redis.set(`booking:prepare:${prepareId}`, prepareData, 'PX', 600000);
+      // B38-R2R — finalize the marker (same TTL as the session) so a retry can
+      // resolve the session even if the pre-call marker write lost an NX race or
+      // Redis was briefly unavailable.
+      if (clientIdempotencyKey) {
+        await this.writePrepareMarker(clientIdempotencyKey, {
+          prepareId,
+          userId,
+          fingerprint: clientFingerprint,
+          reservationKey,
+          startedAt: prepareStartedAt,
+          state: 'ready',
+          paymentId: gwResult.paymentId || null,
+        }, false);
+      }
 
       return {
         prepareId,
@@ -757,7 +919,13 @@ export class BookingService {
       if (localPaymentId != null) {
         try {
           const { paymentRepository } = await import('../../payment/infrastructure/repositories/payment.repository.js');
-          await paymentRepository.expirePayment(localPaymentId);
+          const expired = await paymentRepository.expirePayment(localPaymentId);
+          // B38-R2R — only a row we actually killed releases the marker. If the
+          // row had already become final (e.g. a webhook raced us), the marker
+          // must stay so the operation remains identifiable.
+          if (expired && clientIdempotencyKey) {
+            await this.clearPrepareMarker(clientIdempotencyKey);
+          }
           log.warn({ err, paymentId: localPaymentId }, 'prepareGatewayBooking: local payment row expired after gateway success + local failure (gateway intention has no cancel/void API)');
         } catch (cleanupErr: any) {
           log.error({ cleanupErr, paymentId: localPaymentId, originalErr: err }, 'prepareGatewayBooking: local payment expiry cleanup failed');
@@ -765,6 +933,248 @@ export class BookingService {
       }
       throw err;
     }
+  }
+
+  /**
+   * B38-R2 — operation fingerprint for one booking-preparation attempt.
+   * The server-generated prepareId is deliberately NOT part of it: the client
+   * key identifies the logical attempt, the fingerprint identifies its payload.
+   */
+  private buildPrepareFingerprint(input: PrepareBookingInput): string {
+    return JSON.stringify({
+      branchId: input.branchId,
+      resourceId: input.resourceId,
+      bookingType: input.bookingType || 'private_match',
+      bookingDate: input.bookingDate,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      paymentMethod: input.paymentMethod,
+      notes: input.notes || '',
+    });
+  }
+
+  /**
+   * B38-F1-05 — durable cross-key identity for one booking-prepare operation.
+   *
+   * Derived ONLY from the immutable slot selection (the slot can be sold once):
+   * user + resource + business date + start/end. It deliberately excludes the
+   * client idempotency key, the server prepareId, the Redis marker/lock and any
+   * timestamp, so the same attempt keeps the same identity across page reloads,
+   * marker expiry, lock expiry and a different key.
+   *
+   * 52 bits (13 hex chars) fit `reference_id` (bigint unsigned) inside JS's safe
+   * integer range. A collision would only over-block (never duplicate a charge);
+   * the probability per pair is ~1/4.5e15. A schema-level unique open-operation
+   * index remains the ideal guarantee (see F1-05 report).
+   */
+  private computePrepareOperationRef(
+    userId: number,
+    resourceId: number,
+    bookingDate: string,
+    startTime: string,
+    endTime: string,
+  ): number {
+    const material = [userId, resourceId, bookingDate, startTime, endTime].join('|');
+    const hex = createHash('sha256').update(material).digest('hex').slice(0, 13);
+    return parseInt(hex, 16);
+  }
+
+  /**
+   * B38-F1-05 — does an existing attempt for the same operation block a new
+   * intention?
+   *
+   *  - created / pending / processing : in flight or unknown → BLOCK
+   *  - paid                          : already paid → BLOCK
+   *  - expired / cancelled           : provider outcome may still be live → BLOCK
+   *  - refunded                      : explicit terminal + money returned → allow
+   *  - failed                        : allow ONLY when the row carries no provider
+   *                                    reference (an authoritative 400/422 rejection
+   *                                    created nothing at the provider). A failed row
+   *                                    WITH a reference is ambiguous (legacy
+   *                                    misclassification or provider-created
+   *                                    intention) → BLOCK.
+   */
+  private prepareAttemptBlocks(row: any): boolean {
+    const status = String(row?.payment_status || '');
+    const hasProviderRef = !!String(row?.gateway_reference || '').trim();
+    if (status === 'failed') return hasProviderRef;
+    if (status === 'refunded') return false;
+    return true;
+  }
+
+  /** Time-to-live of a prepare session and of its idempotency marker. */
+  private static readonly PREPARE_SESSION_TTL_MS = 600000;
+
+  /** Shape of the `booking:prepare:key:<clientKey>` operation marker. */
+  private static readonly PREPARE_OPEN_STATUSES = new Set(['created', 'pending', 'processing']);
+  private static readonly PREPARE_FINAL_STATUSES = new Set(['failed', 'cancelled', 'expired', 'refunded']);
+
+  /**
+   * B38-R2R — write the client-key → operation marker.
+   *
+   * `onlyIfAbsent` is used for the pre-gateway write: the FIRST writer wins so a
+   * racing request can never overwrite the identity of the operation in flight.
+   * The post-success write is unconditional and guarantees the marker exists
+   * even if the first write failed.
+   */
+  private async writePrepareMarker(
+    clientIdempotencyKey: string,
+    marker: Record<string, unknown>,
+    onlyIfAbsent: boolean,
+  ): Promise<void> {
+    const redis = getRedisClient();
+    const key = `booking:prepare:key:${clientIdempotencyKey}`;
+    const value = JSON.stringify(marker);
+    try {
+      if (onlyIfAbsent) {
+        await redis.set(key, value, 'PX', BookingService.PREPARE_SESSION_TTL_MS, 'NX');
+      } else {
+        await redis.set(key, value, 'PX', BookingService.PREPARE_SESSION_TTL_MS);
+      }
+    } catch (err) {
+      // Never fail the payment flow because the marker could not be written: the
+      // reservation's unique key still prevents a same-key duplicate intention.
+      log.error({ err, clientIdempotencyKey }, 'booking prepare: marker write failed');
+    }
+  }
+
+  private async clearPrepareMarker(clientIdempotencyKey: string): Promise<void> {
+    try {
+      await getRedisClient().del(`booking:prepare:key:${clientIdempotencyKey}`);
+    } catch (err) {
+      log.warn({ err, clientIdempotencyKey }, 'booking prepare: marker cleanup failed');
+    }
+  }
+
+  /**
+   * Parse a marker value. Legacy deployments stored the plain prepareId string;
+   * both shapes are accepted so an in-flight operation survives the rollout.
+   */
+  private parsePrepareMarker(raw: string): {
+    prepareId: string;
+    userId?: number;
+    fingerprint?: string;
+    reservationKey?: string;
+    startedAt?: string;
+    state?: string;
+  } | null {
+    if (!raw) return null;
+    if (!raw.trim().startsWith('{')) return { prepareId: raw };
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.prepareId !== 'string' || !parsed.prepareId) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Current status of the payment row that owns a prepare session. */
+  private async findPreparePaymentStatus(paymentId: number | null): Promise<string | null> {
+    if (!paymentId || !Number.isFinite(paymentId)) return null;
+    try {
+      const { paymentRepository } = await import('../../payment/infrastructure/repositories/payment.repository.js');
+      const row = await paymentRepository.findById(paymentId);
+      return row ? String((row as any).payment_status || '') : null;
+    } catch (err) {
+      log.error({ err, paymentId }, 'booking prepare: payment status lookup failed');
+      return null;
+    }
+  }
+
+  /**
+   * B38-R2R — replay an existing prepare operation for the same client key.
+   *
+   * Safety rules:
+   *   - never start a gateway call on any replay path;
+   *   - a marker without a session means the original request is between the
+   *     reservation and the session write (or crashed). Answer 409 — do NOT
+   *     create a second intention and do NOT delete the marker;
+   *   - the stored Paymob client secret is only returned while the payment is
+   *     still open (created/pending/processing). A paid or final payment never
+   *     yields a payable secret.
+   */
+  private async replayPreparedBooking(
+    clientIdempotencyKey: string,
+    fingerprint: string,
+    userId: number,
+  ): Promise<{ prepareId: string; clientSecret: string | null; paymentId: number | null; idempotent: true } | null> {
+    const redis = getRedisClient();
+    const markerKey = `booking:prepare:key:${clientIdempotencyKey}`;
+    const markerRaw = await redis.get(markerKey);
+    if (!markerRaw) return null;
+
+    const marker = this.parsePrepareMarker(markerRaw);
+    if (!marker) {
+      await redis.del(markerKey);
+      return null;
+    }
+    if (marker.userId != null && Number(marker.userId) !== userId) {
+      throw new ForbiddenError('Not your preparation');
+    }
+    if (marker.fingerprint && marker.fingerprint !== fingerprint) {
+      throw new ConflictError('Idempotency key was already used with a different booking payload');
+    }
+
+    const raw = await redis.get(`booking:prepare:${marker.prepareId}`);
+    if (!raw) {
+      // Crash/timeout window: reservation (or gateway call) may already exist but
+      // the session was never stored. Never create a second intention.
+      log.warn(
+        {
+          userId,
+          reservationKey: marker.reservationKey,
+          prepareId: marker.prepareId,
+          startedAt: marker.startedAt,
+          state: marker.state,
+        },
+        'booking prepare: operation marker present without a session — refusing a new intention',
+      );
+      throw new ConflictError(
+        'This booking payment is still being processed. Please wait a moment and try again.',
+        ErrorCodes.PAYMENT_LOCKED,
+      );
+    }
+
+    const data = JSON.parse(raw);
+    if (data.userId !== userId) throw new ForbiddenError('Not your preparation');
+    if (data.clientFingerprint && data.clientFingerprint !== fingerprint) {
+      throw new ConflictError('Idempotency key was already used with a different booking payload');
+    }
+
+    const paymentId = data.paymentId != null ? Number(data.paymentId) : null;
+    const paymentStatus = await this.findPreparePaymentStatus(paymentId);
+
+    if (paymentStatus === 'paid') {
+      // Never replay a stale Paymob client secret for a settled payment. The
+      // session itself is kept (the booking may still need confirmation).
+      throw new ConflictError(
+        'Payment for this booking attempt was already completed. Please check your bookings.',
+        ErrorCodes.PAYMENT_ALREADY_PROCESSED,
+      );
+    }
+    if (paymentStatus && BookingService.PREPARE_FINAL_STATUSES.has(paymentStatus)) {
+      await this.clearPrepareMarker(clientIdempotencyKey);
+      throw new ConflictError(
+        'This booking payment attempt is final. Please start a new booking.',
+        ErrorCodes.PAYMENT_FAILED,
+      );
+    }
+    if (!paymentStatus || !BookingService.PREPARE_OPEN_STATUSES.has(paymentStatus)) {
+      // Row missing or in an unexpected state: fail closed. No payable secret.
+      log.warn({ userId, paymentId, paymentStatus }, 'booking prepare: replay denied — payment not in an open state');
+      throw new ConflictError(
+        'This booking payment is still being processed. Please wait a moment and try again.',
+        ErrorCodes.PAYMENT_LOCKED,
+      );
+    }
+
+    return {
+      prepareId: marker.prepareId,
+      clientSecret: data.clientSecret || null,
+      paymentId,
+      idempotent: true,
+    };
   }
 
   async cancelPrepare(prepareId: string, userId: number) {
@@ -777,6 +1187,10 @@ export class BookingService {
 
     await redisLock.releaseAll(data.lockSlots, data.lockOwner);
     await redis.del(`booking:prepare:${prepareId}`);
+    // B38-R2 — drop the client-key mapping so a NEW attempt gets a new key path.
+    if (data.clientIdempotencyKey) {
+      await redis.del(`booking:prepare:key:${data.clientIdempotencyKey}`);
+    }
   }
 
   async _createFromPrepare(prepareId: string, paymentId: number | undefined, userId: number) {
@@ -953,6 +1367,11 @@ export class BookingService {
       try { bookingDataRepository.release(conn); } catch {}
       await redisLock.releaseAll(data.lockSlots, data.lockOwner);
       await redis.del(`booking:prepare:${prepareId}`);
+      // B38-R2 — the operation is terminal (booked or failed); drop the
+      // client-key mapping so a later attempt cannot replay a dead session.
+      if (data.clientIdempotencyKey) {
+        await redis.del(`booking:prepare:key:${data.clientIdempotencyKey}`);
+      }
     }
   }
 

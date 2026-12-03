@@ -14,6 +14,7 @@ import { useState, useEffect, useRef } from 'react';
 import { formatPrice } from '../../utils/currency';
 import PaymobPixelCard from '../../components/payment/PaymobPixelCard';
 import { usePaymentConfirm } from '../../hooks/usePaymentConfirm';
+import { keyForOperation, operationFingerprint, type OperationKey } from '../../utils/idempotency';
 
 const BookingSchema = z.object({
   bookingDate: z.string().min(1, 'Date is required'),
@@ -66,6 +67,8 @@ export default function BookingFormPage() {
   const [preparePaymentId, setPreparePaymentId] = useState<number | null>(null);
   const [pendingBookingId, setPendingBookingId] = useState<number | null>(null);
   const prepareIdRef = useRef<string | null>(null);
+  // B38-R2 — stable client key for the current logical card-preparation attempt.
+  const bookingKeyRef = useRef<OperationKey | null>(null);
   const pendingBookingIdRef = useRef<number | null>(null);
   const submitLockRef = useRef(false);
   const bookingCreateLockRef = useRef(false);
@@ -204,6 +207,7 @@ export default function BookingFormPage() {
       if (!d.prepareId || !d.clientSecret) {
         // Fail closed: never open a payment form without a real intention.
         if (d.prepareId) api.delete(`/bookings/prepare/${d.prepareId}`).catch(() => {});
+        bookingKeyRef.current = null;
         showToast('Payment could not be prepared. Please try again.', 'error');
         return;
       }
@@ -213,13 +217,24 @@ export default function BookingFormPage() {
     },
     onError: (err) => {
       submitLockRef.current = false;
-      showToast('Payment preparation failed: ' + bookingErrorMessage(err, 'Unknown error'), 'error');
+      const message = bookingErrorMessage(err, 'Unknown error');
+      // Only DEFINITIVE outcomes end the logical operation. "Still being
+      // processed" (PAYMENT_LOCKED), timeouts and network errors keep the key so
+      // a retry can never create a second provider intention.
+      const code = (err as any)?.response?.data?.code as string | undefined;
+      const definitive = code === 'PAYMENT_ALREADY_PROCESSED'
+        || code === 'PAYMENT_FAILED'
+        || /different (booking|payment) payload|new idempotency key|already completed|attempt is final/i.test(message);
+      if (definitive) bookingKeyRef.current = null;
+      showToast('Payment preparation failed: ' + message, 'error');
     },
   });
 
   const releasePrepareSession = () => {
     const prepareId = prepareIdRef.current;
     prepareIdRef.current = null;
+    // Explicit user cancel ends the logical operation; the next attempt is new.
+    bookingKeyRef.current = null;
     setPixelClientSecret(null);
     setPreparePaymentId(null);
     if (prepareId) api.delete(`/bookings/prepare/${prepareId}`).catch(() => {});
@@ -278,7 +293,21 @@ export default function BookingFormPage() {
     // CZ033-UAT-001: card/online must be prepared (gateway intention) before a
     // booking row is created. Cash keeps the direct create path.
     if (data.paymentMethod === 'card' || (data.paymentMethod as string) === 'online') {
-      preparePaymentMutation.mutate(payload);
+      // B38-R2 — one stable client key per logical preparation attempt; a retry
+      // of the identical payload reuses it, a different slot/amount does not.
+      const operation = keyForOperation(
+        bookingKeyRef.current,
+        operationFingerprint([
+          payload.branchId,
+          payload.resourceId,
+          payload.bookingDate,
+          payload.startTime,
+          payload.endTime,
+          payload.paymentMethod,
+        ]),
+      );
+      bookingKeyRef.current = operation;
+      preparePaymentMutation.mutate({ ...payload, idempotencyKey: operation.key });
       return;
     }
     bookingMutation.mutate(payload);
@@ -491,6 +520,8 @@ export default function BookingFormPage() {
               const paymentId = preparePaymentId;
               const bookingId = pendingBookingIdRef.current ?? pendingBookingId;
               prepareIdRef.current = null;
+              // The charged operation is terminal; the next booking is a new one.
+              bookingKeyRef.current = null;
 
               // Verify with the provider before declaring success. If the
               // webhook has not landed yet, fall through to the confirmation

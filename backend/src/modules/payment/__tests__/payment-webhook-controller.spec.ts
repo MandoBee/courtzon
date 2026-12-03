@@ -20,11 +20,15 @@ process.env.REDIS_PORT = '6379';
 
 const mocks = vi.hoisted(() => ({
   handleWebhook: vi.fn(),
+  getUnresolvedPayments: vi.fn(),
   recordAudit: vi.fn(),
 }));
 
 vi.mock('../application/payment.service.js', () => ({
-  paymentService: { handleWebhook: mocks.handleWebhook },
+  paymentService: {
+    handleWebhook: mocks.handleWebhook,
+    getUnresolvedPayments: mocks.getUnresolvedPayments,
+  },
 }));
 
 vi.mock('../application/reconciliation.service.js', () => ({
@@ -36,6 +40,7 @@ vi.mock('../../audit-log/index.js', () => ({
 }));
 
 const ctrl = await import('../presentation/payment.controller.js');
+const { NotFoundError } = await import('../../../shared/errors/app-error.js');
 
 function makeReply() {
   const reply: any = {
@@ -143,5 +148,107 @@ describe('P5-02 webhook controller — signature rejection', () => {
       entityType: 'payment',
     });
     expect(reply.send).toHaveBeenCalledWith({ received: true });
+  });
+
+  it('B38-R3-C: records an auditable failure for an authenticated but unmatched webhook', async () => {
+    mocks.handleWebhook.mockRejectedValueOnce(new NotFoundError('Payment transaction'));
+    const reply = makeReply();
+    const request = makeRequest({
+      query: { hmac: 'valid-sig' },
+      body: {
+        obj: {
+          id: 'pi_unmatched',
+          intention_order_id: 777001,
+          success: true,
+          pending: false,
+          amount_cents: 25000,
+          order: { id: 777001, merchant_order_id: 'wallet_topup_unknown-key' },
+        },
+      },
+    });
+
+    await ctrl.webhookHandler(request, reply);
+
+    expect(reply.status).not.toHaveBeenCalled();
+    expect(reply.send).toHaveBeenCalledWith({ received: true, note: 'transaction not found' });
+    expect(mocks.recordAudit).toHaveBeenCalledTimes(1);
+    expect(mocks.recordAudit.mock.calls[0][0]).toMatchObject({
+      action: 'PAYMENT.WEBHOOK.UNMATCHED',
+      entityType: 'payment',
+      afterState: {
+        gatewayRef: 777001,
+        merchantOrderId: 'wallet_topup_unknown-key',
+        amountCents: 25000,
+        success: true,
+        pending: false,
+        reason: 'no local payment match',
+      },
+    });
+    // No secrets / raw payloads in the audit.
+    const auditState = JSON.stringify(mocks.recordAudit.mock.calls[0][0]);
+    expect(auditState.toLowerCase()).not.toContain('client_secret');
+    expect(auditState.toLowerCase()).not.toContain('token');
+  });
+
+  it('B38-R3-C: quarantines an ambiguous webhook with an audit and no state change', async () => {
+    mocks.handleWebhook.mockResolvedValueOnce({ received: true, note: 'ambiguous correlation', ambiguous: true });
+    const reply = makeReply();
+    const request = makeRequest({
+      query: { hmac: 'valid-sig' },
+      body: {
+        obj: {
+          id: 'pi_ambiguous',
+          success: true,
+          pending: false,
+          amount_cents: 25000,
+          order: { id: 888001, merchant_order_id: 'wallet_topup_shared-ref' },
+        },
+      },
+    });
+
+    await ctrl.webhookHandler(request, reply);
+
+    const actions = mocks.recordAudit.mock.calls.map((call) => call[0].action);
+    expect(actions).toContain('PAYMENT.WEBHOOK.AMBIGUOUS');
+    const ambiguousAudit = mocks.recordAudit.mock.calls
+      .map((call) => call[0])
+      .find((entry) => entry.action === 'PAYMENT.WEBHOOK.AMBIGUOUS');
+    expect(ambiguousAudit.afterState).toMatchObject({
+      merchantOrderId: 'wallet_topup_shared-ref',
+      amountCents: 25000,
+      success: true,
+      reason: 'ambiguous correlation',
+    });
+    expect(reply.send).toHaveBeenCalledWith({ received: true, note: 'ambiguous correlation', ambiguous: true });
+  });
+});
+
+describe('B38-R3-C — unresolved payments visibility endpoint', () => {
+  it('returns the read-only report with a clamped limit', async () => {
+    mocks.getUnresolvedPayments.mockResolvedValueOnce({
+      openWithoutReference: [],
+      legacyFailedCandidates: [],
+      limitations: [],
+    });
+    const reply = makeReply();
+
+    await ctrl.unresolvedPaymentsHandler(makeRequest({ query: { limit: '9999' } }), reply);
+
+    expect(mocks.getUnresolvedPayments).toHaveBeenCalledWith(500);
+    expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({
+      openWithoutReference: [],
+      legacyFailedCandidates: [],
+    }));
+    // Read-only: no audit is written for a read.
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+
+  it('defaults the limit to 100', async () => {
+    mocks.getUnresolvedPayments.mockResolvedValueOnce({ openWithoutReference: [], legacyFailedCandidates: [], limitations: [] });
+    const reply = makeReply();
+
+    await ctrl.unresolvedPaymentsHandler(makeRequest(), reply);
+
+    expect(mocks.getUnresolvedPayments).toHaveBeenCalledWith(100);
   });
 });

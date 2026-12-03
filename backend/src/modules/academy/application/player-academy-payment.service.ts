@@ -194,7 +194,9 @@ class PlayerAcademyPaymentService {
       amount: Math.round(Number(economics.gross_amount || 0) * 100) / 100,
       currency: economics.currency || 'EGP',
       paymentMethod,
-      idempotencyKey,
+      // B38 — stable fallback key so retries of this enrollment reuse the
+      // reservation even when the client does not supply one.
+      idempotencyKey: idempotencyKey || `academy_enrollment_${enrollmentId}`,
     }) as any;
 
     return {

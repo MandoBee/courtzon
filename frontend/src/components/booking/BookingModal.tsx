@@ -12,6 +12,7 @@ import PaymobPixelCard from '../payment/PaymobPixelCard';
 import PaymentStatusPoller from '../payment/PaymentStatusPoller';
 import { usePaymentConfirm } from '../../hooks/usePaymentConfirm';
 import { useResourceRoom } from '../../realtime/useResourceRoom';
+import { keyForOperation, operationFingerprint, type OperationKey } from '../../utils/idempotency';
 
 interface BookingModalProps {
   open: boolean;
@@ -214,6 +215,8 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
   const [pendingBookingId, setPendingBookingId] = useState<number | null>(null);
   const [paymentId, setPaymentId] = useState<number | null>(null);
   const prepareIdRef = useRef<string | null>(null);
+  // B38-R2 — stable client key for the current logical card-preparation attempt.
+  const bookingKeyRef = useRef<OperationKey | null>(null);
 
   // Real-time availability: join resource:{id} room while the modal is open.
   useResourceRoom(open ? selectedResourceId : null);
@@ -326,7 +329,16 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
     },
     onError: (err: any) => {
       console.error('[Confirm&Pay] prepareMutation onError', { status: err?.response?.status, data: err?.response?.data, message: err?.message });
-      showToast('Payment preparation failed: ' + (err?.response?.data?.message || err?.message), 'error');
+      const message = err?.response?.data?.message || err?.message;
+      // Only DEFINITIVE outcomes end the logical operation. "Still being
+      // processed" (PAYMENT_LOCKED), timeouts and network errors keep the key so
+      // a retry can never create a second provider intention.
+      const code = err?.response?.data?.code as string | undefined;
+      const definitive = code === 'PAYMENT_ALREADY_PROCESSED'
+        || code === 'PAYMENT_FAILED'
+        || /different (booking|payment) payload|new idempotency key|already completed|attempt is final/i.test(String(message));
+      if (definitive) bookingKeyRef.current = null;
+      showToast('Payment preparation failed: ' + message, 'error');
     },
   });
 
@@ -385,6 +397,8 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
     setPixelClientSecret(null);
     setPollingPaid(false);
     prepareIdRef.current = null;
+    // B38-R2 — closing/resetting ends the logical attempt.
+    bookingKeyRef.current = null;
   };
 
   const handleClose = () => {
@@ -527,6 +541,20 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
 
     if (paymentMethod === 'card' || paymentMethod === 'online') {
       // Prepare flow — validate, lock slot, create payment session (no booking created yet)
+      // B38-R2 — one stable client key per logical attempt (payload fingerprint).
+      const operation = keyForOperation(
+        bookingKeyRef.current,
+        operationFingerprint([
+          payload.branchId,
+          payload.resourceId,
+          payload.bookingDate,
+          payload.startTime,
+          payload.endTime,
+          payload.paymentMethod,
+        ]),
+      );
+      bookingKeyRef.current = operation;
+      payload.idempotencyKey = operation.key;
       console.log('[Confirm&Pay] calling prepareMutation.mutate', { payload });
       prepareMutation.mutate(payload);
     } else {
@@ -1119,6 +1147,7 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
       {/* Card payment modal */}
       <Modal open={!!pixelClientSecret} onClose={() => {
         setPixelClientSecret(null);
+        bookingKeyRef.current = null;
         if (prepareIdRef.current) {
           api.delete(`/bookings/prepare/${prepareIdRef.current}`).catch(() => {});
           prepareIdRef.current = null;
@@ -1148,6 +1177,8 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
               const pmId = paymentId;
               const bkId = pendingBookingId;
               prepareIdRef.current = null;
+              // The charged operation is terminal; the next booking is a new one.
+              bookingKeyRef.current = null;
 
               // Try to confirm payment with Paymob
               if (pmId) {
@@ -1183,6 +1214,7 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
             }}
             onCancel={() => {
               setPixelClientSecret(null);
+              bookingKeyRef.current = null;
               if (prepareIdRef.current) {
                 api.delete(`/bookings/prepare/${prepareIdRef.current}`).catch(() => {});
                 prepareIdRef.current = null;

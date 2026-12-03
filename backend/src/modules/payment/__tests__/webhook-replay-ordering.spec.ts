@@ -43,7 +43,7 @@ vi.mock('../../../shared/services/gateway/gateway-factory.js', () => ({
 vi.mock('../infrastructure/repositories/payment.repository.js', () => ({
   paymentRepository: {
     findByGatewayRef: mocks.findByGatewayRef,
-    findByWebhookCorrelation: vi.fn(async () => null),
+    findByWebhookCorrelation: vi.fn(async () => ({ match: null, ambiguous: false, candidates: 0 })),
     findByReference: vi.fn(async () => null),
     persistGatewayReference: vi.fn(async () => true),
     lockByGatewayRef: vi.fn(async () => null),

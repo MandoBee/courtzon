@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { authMiddleware, requirePermission } from '../../../shared/middleware/auth.middleware.js';
+import { authMiddleware, requirePermission, requireGlobalPermission } from '../../../shared/middleware/auth.middleware.js';
 import * as ctrl from './payment.controller.js';
 
 export async function paymentRoutes(app: FastifyInstance): Promise<void> {
@@ -20,6 +20,17 @@ export async function paymentRoutes(app: FastifyInstance): Promise<void> {
 
   // Admin: payment health monitoring
   app.get('/payments/health', { preHandler: [authMiddleware, requirePermission(['financial.reconcile'])] }, ctrl.healthHandler);
+  // Admin: read-only visibility for payments whose provider outcome cannot be proven.
+  // F1-03 — platform-only. `payment_transactions` has no organisation column, so
+  // `financial.reconcile` (held by organisation accountants) is NOT sufficient.
+  // The dedicated key is granted only to the platform finance-manager template,
+  // and the global-scope guard rejects any organisation-scoped role assignment
+  // even if the key were granted manually.
+  app.get(
+    '/payments/unresolved',
+    { preHandler: [authMiddleware, requirePermission(['financial.platform_reconcile']), requireGlobalPermission('financial.platform_reconcile')] },
+    ctrl.unresolvedPaymentsHandler,
+  );
 
   // Admin: reconciliation
   app.post('/payments/reconciliation/run', { preHandler: [authMiddleware, requirePermission(['financial.reconcile'])] }, ctrl.reconciliationRunHandler);

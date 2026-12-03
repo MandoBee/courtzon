@@ -15,7 +15,11 @@ process.env.PAYMOB_PUBLIC_KEY = 'test_pk';
 process.env.PAYMOB_MERCHANT_ID = '12345';
 process.env.NODE_ENV = 'test';
 
-const mockGatewayCharge = vi.hoisted(() => vi.fn());
+const h = vi.hoisted(() => ({
+  gatewayCharge: vi.fn(),
+  reservePayment: vi.fn(),
+  markGatewayInitiated: vi.fn(),
+}));
 
 vi.mock('../../../database/mysql.js', () => ({ getPool: vi.fn() }));
 vi.mock('../../../infrastructure/redis/redis.client.js', () => ({ getRedisClient: vi.fn() }));
@@ -28,28 +32,45 @@ vi.mock('../commands/process-payment.command.js', () => ({ processPaymentHandler
 vi.mock('../../../shared/services/gateway/gateway-factory.js', () => ({
   paymentGateway: {
     provider: 'paymob',
-    charge: mockGatewayCharge,
+    charge: h.gatewayCharge,
   },
 }));
 vi.mock('../infrastructure/repositories/payment.repository.js', () => ({
   paymentRepository: {
     create: vi.fn().mockResolvedValue({ id: 100 }),
     findByIdempotencyKey: vi.fn().mockResolvedValue(null),
+    reservePayment: h.reservePayment,
+    markGatewayInitiated: h.markGatewayInitiated,
+    markGatewayFailed: vi.fn(async () => true),
+    markGatewayUncertain: vi.fn(async () => true),
+    findById: vi.fn(async () => null),
   },
 }));
 
 import { PaymentService } from '../application/payment.service.js';
+
+const CHARGE = {
+  referenceType: 'order' as const,
+  referenceId: 42,
+  amount: 100,
+  currency: 'EGP',
+  paymentMethod: 'card' as const,
+  returnUrl: 'https://example.com/return',
+  idempotencyKey: 'order-key-1',
+};
 
 let svc: PaymentService;
 
 beforeEach(() => {
   vi.clearAllMocks();
   svc = new PaymentService();
+  h.reservePayment.mockResolvedValue({ id: 100, created: true });
+  h.markGatewayInitiated.mockResolvedValue(true);
 });
 
 describe('PaymentService.charge() routing — card payments must reach the gateway', () => {
   it('card payment returns clientSecret and paymentUrl from the real gateway', async () => {
-    mockGatewayCharge.mockResolvedValue({
+    h.gatewayCharge.mockResolvedValue({
       success: true,
       transactionId: 'gw_txn_1',
       gatewayReference: 'gw_ref_1',
@@ -60,64 +81,62 @@ describe('PaymentService.charge() routing — card payments must reach the gatew
       rawResponse: { id: 1, client_secret: 'csk_test_abc123' },
     });
 
-    const result = await svc.charge(1, {
-      referenceType: 'order',
-      referenceId: 42,
-      amount: 100,
-      currency: 'EGP',
-      paymentMethod: 'card',
-      returnUrl: 'https://example.com/return',
-    });
+    const result = await svc.charge(1, CHARGE);
 
     expect(result.success).toBe(true);
     expect((result as any).clientSecret).toBe('csk_test_abc123');
     expect((result as any).paymentUrl).toContain('accept.paymob.com');
     expect((result as any).paymentId).toBe(100);
-    expect(mockGatewayCharge).toHaveBeenCalledTimes(1);
+    expect(h.gatewayCharge).toHaveBeenCalledTimes(1);
+    // B38-F1-04 — the durable reservation is written before the provider call.
+    expect(h.reservePayment).toHaveBeenCalledTimes(1);
+    expect(h.reservePayment.mock.invocationCallOrder[0])
+      .toBeLessThan(h.gatewayCharge.mock.invocationCallOrder[0]);
   });
 
-  it('card payment with gateway failure returns success: false with error details', async () => {
-    mockGatewayCharge.mockResolvedValue({
+  it('card payment with a definitive gateway failure returns success: false with error details', async () => {
+    h.gatewayCharge.mockResolvedValue({
       success: false,
       transactionId: '',
       status: 'failed',
+      outcome: 'failed',
       errorMessage: 'Insufficient funds',
     });
 
-    const result = await svc.charge(1, {
-      referenceType: 'order',
-      referenceId: 55,
-      amount: 500,
-      currency: 'EGP',
-      paymentMethod: 'card',
-    });
+    const result = await svc.charge(1, { ...CHARGE, referenceId: 55, amount: 500 });
 
     expect(result.success).toBe(false);
     expect((result as any).errorMessage).toBe('Insufficient funds');
-    expect(mockGatewayCharge).toHaveBeenCalledTimes(1);
+    expect(h.gatewayCharge).toHaveBeenCalledTimes(1);
+    expect(h.reservePayment).toHaveBeenCalledTimes(1);
   });
 
   it('card payment never reaches chargeV2 (which lacks gateway integration)', async () => {
-    mockGatewayCharge.mockResolvedValue({
+    h.gatewayCharge.mockResolvedValue({
       success: true,
       transactionId: 'gw_txn_3',
       clientSecret: 'csk_test_verify',
       paymentUrl: 'https://accept.paymob.com/unifiedcheckout/?clientSecret=csk_test_verify',
+      gatewayReference: 'gw_ref_3',
       status: 'pending',
       rawResponse: { id: 3 },
     });
 
-    const result = await svc.charge(1, {
-      referenceType: 'order',
-      referenceId: 99,
-      amount: 50,
-      currency: 'EGP',
-      paymentMethod: 'card',
-    });
+    const result = await svc.charge(1, { ...CHARGE, referenceId: 99, amount: 50 });
 
     // If chargeV2 ran, these would be undefined — the exact bug we fixed
     expect((result as any).clientSecret).toBeDefined();
     expect((result as any).paymentUrl).toBeDefined();
-    expect(mockGatewayCharge).toHaveBeenCalled();
+    expect(h.gatewayCharge).toHaveBeenCalled();
+  });
+
+  // B38-F1-04 — no key means no provider call and no local write.
+  it('a keyless card charge fails closed before the provider', async () => {
+    await expect(svc.charge(1, { ...CHARGE, idempotencyKey: undefined })).rejects.toThrow(
+      /idempotencyKey is required/i,
+    );
+
+    expect(h.reservePayment).not.toHaveBeenCalled();
+    expect(h.gatewayCharge).not.toHaveBeenCalled();
   });
 });

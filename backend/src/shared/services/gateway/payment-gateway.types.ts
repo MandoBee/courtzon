@@ -21,6 +21,21 @@ export interface PaymentRequest {
   idempotencyKey?: string;
 }
 
+/**
+ * B38-R3-A — explicit provider-outcome classification.
+ *
+ *  - 'success' : the provider explicitly confirms the action.
+ *  - 'failed'  : the provider explicitly and authoritatively rejected the action
+ *                in a way that proves nothing was created (e.g. validation
+ *                rejection). ONLY this outcome may enter the definitive
+ *                failure path.
+ *  - 'unknown' : the outcome cannot be proven (timeout, network error, HTTP
+ *                5xx, rate limiting, auth/token failure, malformed response,
+ *                provider-confirmed pending). It MUST remain recoverable and
+ *                must never be persisted as terminal `failed`.
+ */
+export type PaymentOutcome = 'success' | 'failed' | 'unknown';
+
 export interface PaymentResult {
   success: boolean;
   transactionId: string;
@@ -29,6 +44,12 @@ export interface PaymentResult {
   clientSecret?: string;
   intentionId?: string;
   status: 'pending' | 'paid' | 'failed' | 'refunded';
+  /**
+   * B38-R3-A — optional for backward compatibility with pre-existing
+   * implementations/tests. Consumers MUST classify conservatively: a missing
+   * outcome is never treated as a definitive failure.
+   */
+  outcome?: PaymentOutcome;
   errorMessage?: string;
   rawResponse?: unknown;
 }

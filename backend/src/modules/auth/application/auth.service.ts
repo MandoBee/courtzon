@@ -308,6 +308,10 @@ export class AuthService {
       amount,
       currency,
       paymentMethod: 'card',
+      // B38-F1-04 — durable server-derived operation identity: the persisted
+      // company/plan upgrade request. A retry of this request can never create a
+      // second intention; the gateway is only reached after the reservation.
+      idempotencyKey: `auth_company_upgrade_${upgradeRequestId}`,
       customerName: input.fullName,
       customerPhone: fullPhone,
       customerEmail: input.email,
@@ -492,6 +496,8 @@ export class AuthService {
       amount,
       currency,
       paymentMethod: 'card',
+      // B38-F1-04 — same durable identity rule as the company registration flow.
+      idempotencyKey: `auth_org_upgrade_${upgradeRequestId}`,
       customerName: input.fullName,
       customerPhone: fullPhone,
       customerEmail: input.email,

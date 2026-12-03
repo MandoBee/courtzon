@@ -1240,6 +1240,8 @@ export class ParticipantDrawService {
         amount,
         currency,
         paymentMethod: 'card',
+        // B38 — stable per-registration operation key.
+        idempotencyKey: `tournament_reg_${registrationId}`,
       });
       if (!gwResult?.success) {
         throw new ConflictError(

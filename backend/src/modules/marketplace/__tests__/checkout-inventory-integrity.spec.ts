@@ -215,6 +215,24 @@ describe('checkout failure — stock restored exactly once', () => {
     expect([...orders.values()].every((o) => o.status === 'cancelled')).toBe(true);
   });
 
+  it('B38-R3-C: an unknown gateway outcome never restores stock or cancels the orders', async () => {
+    mockCharge.mockResolvedValue({
+      success: false,
+      unknown: true,
+      status: 'processing',
+      errorMessage: 'gateway timeout',
+    });
+
+    await expect(marketplaceService.checkout(BUYER, checkoutData)).rejects.toThrow(/being verified/i);
+
+    // No destructive compensation on an unknown provider outcome: the orders
+    // stay pending and the abandoned-order worker owns the terminal transition.
+    expect(restoreCalls).toHaveLength(0);
+    expect(repoMock.restoreCart).not.toHaveBeenCalled();
+    expect(statusUpdates.filter(([, s]) => s === 'cancelled')).toHaveLength(0);
+    expect([...orders.values()].every((o) => o.status === 'pending')).toBe(true);
+  });
+
   it('restores only the items actually decremented when a concurrent sale exhausts stock', async () => {
     failDecrementForProduct = 2;
 

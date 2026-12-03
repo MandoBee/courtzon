@@ -34,6 +34,8 @@ async function getGatewayTransactionStatus(gatewayRef: string): Promise<{ status
   try {
     const result = await (paymentGateway as any).getTransactionStatus(gatewayRef);
     if (!result) return null;
+    // B38-R3-A — an unknown provider outcome must never be reported as a failure.
+    if (result.outcome === 'unknown') return null;
     const status = result.success === true || result.status === 'paid' || result.status === 'success' ? 'paid' : 'failed';
     return { status, amount: Number(result.amount_cents || result.amount || 0) / 100 };
   } catch {

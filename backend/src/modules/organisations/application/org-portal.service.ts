@@ -445,6 +445,8 @@ export async function submitSubscriptionRequest(
     amount: requestedPrice,
     currency,
     paymentMethod: 'card',
+    // B38 — stable per subscription-request operation key.
+    idempotencyKey: `subscription_request_${id}`,
     customerName,
     customerEmail,
     customerPhone,

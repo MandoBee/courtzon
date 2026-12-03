@@ -111,6 +111,33 @@ export function requirePlatformAdmin() {
   };
 }
 
+/**
+ * Strict GLOBAL-permission guard.
+ *
+ * Requires `permissionKey` on an active, unexpired assignment of an active,
+ * non-deleted GLOBAL role (`roles.organisation_id IS NULL`). It exists for
+ * capabilities whose data is platform-wide (no organisation column), so an
+ * organisation-scoped role clone - or an organisation role that was manually
+ * granted the key - can never satisfy it.
+ *
+ * Deliberately permission-based, not role-name-based; it reuses the validated
+ * `hasGlobalPermission()` helper already used by the platform-admin guard.
+ * Fails closed (500) when the authorization backend is unavailable.
+ */
+export function requireGlobalPermission(permissionKey: string) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const userId = (request as any).userId;
+    if (!userId) return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Not authenticated' });
+    try {
+      const { hasGlobalPermission } = await import('./org-access.js');
+      if (await hasGlobalPermission(userId, permissionKey)) return;
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Insufficient permissions' });
+    } catch {
+      return reply.status(500).send({ error: 'INTERNAL_ERROR', message: 'Global permission check failed' });
+    }
+  };
+}
+
 /** Permission that must be granted to the SAME global finance-manager role. */
 export const FINANCIAL_REPORTS_PERMISSION = 'financial.reports.view';
 

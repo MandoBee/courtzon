@@ -31,6 +31,11 @@ export const CreateBookingSchema = z.object({
   coachId: z.number().int().positive().optional(),
   returnUrl: z.string().optional(),
   notes: z.string().optional(),
+  // B38-F1-04 — stable key for ONE logical booking-checkout attempt. Required by
+  // the service for gateway (card/online/bank_transfer) creations so a retry can
+  // never create a second booking + second gateway charge. Card/online normally
+  // use the two-phase POST /bookings/prepare flow instead.
+  idempotencyKey: z.string().min(8).max(64).optional(),
   participants: z.array(z.object({
     phone: z.string().optional(),
   })).optional(),
@@ -65,6 +70,14 @@ export const PrepareBookingSchema = z.object({
   paymentMethod: z.enum(['card', 'online']).default('card'),
   returnUrl: z.string().optional(),
   notes: z.string().optional(),
+  // B38-R2 — client-generated stable key for ONE logical booking-preparation
+  // attempt. Retries must reuse it; the server-generated prepareId stays a
+  // separate identifier and is returned in the response.
+  // B38-R2R — 44 chars keeps the composed Paymob `special_reference`
+  // (`booking_prepare_bp_<key>` = 63) inside the largest reference this
+  // integration already sent (`booking_prepare_<uuid>_<timestamp>` = 66). The
+  // provider's own documented maximum is NOT established in this repository.
+  idempotencyKey: z.string().min(8).max(44).optional(),
   participants: z.array(z.object({
     phone: z.string().optional(),
   })).optional(),

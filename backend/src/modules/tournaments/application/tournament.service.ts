@@ -2533,6 +2533,8 @@ export class TournamentService {
         amount: Math.round(entryFeeForPayment * 100) / 100,
         currency: currencyForPayment,
         paymentMethod: 'card',
+        // B38 — stable per-registration operation key.
+        idempotencyKey: `tournament_reg_${id}`,
       });
       if (!gwResult?.success) {
         throw new ConflictError(

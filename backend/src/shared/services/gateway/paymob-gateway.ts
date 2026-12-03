@@ -80,6 +80,22 @@ export class PaymobGateway implements PaymentGateway {
       const refToken = request.referenceId != null && Number.isFinite(Number(request.referenceId))
         ? request.referenceId
         : (request.idempotencyKey ?? 'noref');
+      // B38 — when an idempotency key is supplied, the merchant reference must be
+      // STABLE across retries. Appending Date.now() made every retry a distinct
+      // Paymob order, so provider-side correlation/dedupe was impossible.
+      // Callers without a key keep the legacy timestamped reference.
+      //
+      // B38-R2R — format note: Paymob's documented `special_reference` shape is
+      // an opaque merchant order id (project docs example: `order_123_1234567890`);
+      // NO numeric length limit is documented in Paymob's material available to
+      // this repository, so none is asserted here. Our callers bound the composed
+      // value themselves: the only flows that supply a key keep it short enough
+      // that `special_reference` stays within the largest reference this
+      // integration already transmitted (`booking_prepare_<uuid>_<timestamp>` = 66
+      // chars). Do not grow the key bounds without provider confirmation.
+      const specialReference = request.idempotencyKey
+        ? `${request.referenceType}_${request.idempotencyKey}`
+        : `${request.referenceType}_${refToken}_${Date.now()}`;
       const body = {
         amount: Math.round(request.amount * 100),
         currency: request.currency || 'EGP',
@@ -103,7 +119,7 @@ export class PaymobGateway implements PaymentGateway {
           email: request.customerEmail || 'customer@example.com',
           phone_number: request.customerPhone || '0000000000',
         },
-        special_reference: `${request.referenceType}_${refToken}_${Date.now()}`,
+        special_reference: specialReference,
         notification_url: `${process.env.WEBHOOK_BASE_URL || process.env.APP_URL || 'http://localhost:3000'}/payments/webhook`,
         redirection_url: request.returnUrl || `${process.env.APP_URL || 'http://localhost:5173'}/payments/return`,
       };
@@ -118,21 +134,32 @@ export class PaymobGateway implements PaymentGateway {
       });
 
       if (!response.ok) {
+        const httpStatus = response.status;
+        // B38-R3-A — only an authoritative validation/business rejection proves
+        // that Paymob did not create anything. Authentication, rate limiting,
+        // 5xx and every other HTTP error are UNKNOWN, never definitive failure.
+        const definitiveRejection = httpStatus === 400 || httpStatus === 422;
         return {
           success: false,
           transactionId: '',
-          status: 'failed',
-          errorMessage: `Paymob intention request failed (HTTP ${response.status})`,
+          status: definitiveRejection ? 'failed' : 'pending',
+          outcome: definitiveRejection ? 'failed' : 'unknown',
+          errorMessage: definitiveRejection
+            ? `Paymob intention rejected (HTTP ${httpStatus})`
+            : `Paymob intention outcome unknown (HTTP ${httpStatus})`,
         };
       }
       const data = await response.json() as any;
 
       if (!data.id || !data.client_secret) {
+        // HTTP 200 without a usable intention cannot prove that nothing was
+        // created — keep the outcome unknown so the reservation stays recoverable.
         return {
           success: false,
           transactionId: '',
-          status: 'failed',
-          errorMessage: 'Paymob intention creation failed',
+          status: 'pending',
+          outcome: 'unknown',
+          errorMessage: 'Paymob intention response was not usable — outcome unknown',
           rawResponse: data,
         };
       }
@@ -150,14 +177,18 @@ export class PaymobGateway implements PaymentGateway {
         intentionId,
         paymentUrl: `${PaymobGateway.CHECKOUT_BASE_URL}/unifiedcheckout/?publicKey=${publicKey}&clientSecret=${clientSecret}`,
         status: 'pending',
+        outcome: 'success',
         rawResponse: data,
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Paymob request failed';
+      // B38-R3-A — a thrown transport/timeout error proves nothing about whether
+      // Paymob created the intention. Never report it as a definitive failure.
       return {
         success: false,
         transactionId: '',
-        status: 'failed',
+        status: 'pending',
+        outcome: 'unknown',
         errorMessage: message,
       };
     }
@@ -473,17 +504,45 @@ export class PaymobGateway implements PaymentGateway {
     const FETCH_TIMEOUT_MS = 8000;
     let lastError: unknown;
 
+    // B38-R3-A — a provider lookup needs a real reference. Never call the order
+    // API with null/empty/whitespace, and never fall back to an unrelated
+    // transaction. Without a reference the outcome is explicitly unresolvable.
+    const reference = typeof gatewayReference === 'string' ? gatewayReference.trim() : '';
+    if (!reference) {
+      return {
+        success: false,
+        transactionId: '',
+        status: 'pending',
+        outcome: 'unknown',
+        errorMessage: 'Missing gateway reference — provider outcome cannot be resolved',
+      };
+    }
+    const normalizedOrderId = orderId != null && Number.isFinite(Number(orderId)) && Number(orderId) > 0
+      ? Number(orderId)
+      : null;
+
+    const unknown = (message: string, rawResponse?: unknown): PaymentResult => ({
+      success: false,
+      transactionId: '',
+      gatewayReference: reference,
+      status: 'pending',
+      outcome: 'unknown',
+      errorMessage: message,
+      rawResponse,
+    });
+
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         // ── Auth token (cached, 8s timeout) ──
         const authToken = await this.getAuthToken();
         if (!authToken) {
-          return { success: false, transactionId: '', status: 'failed', errorMessage: 'Paymob auth failed' };
+          // Authentication/token availability never proves a payment outcome.
+          return unknown('Paymob auth unavailable — provider outcome unknown');
         }
 
         // ── PRIMARY: Order API (8s timeout) ──
         const orderRes = await fetch(
-          `${this.baseUrl}/api/ecommerce/orders/${gatewayReference}`,
+          `${this.baseUrl}/api/ecommerce/orders/${encodeURIComponent(reference)}`,
           { headers: { Authorization: `Bearer ${authToken}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
         );
         const orderText = await orderRes.text();
@@ -495,52 +554,90 @@ export class PaymobGateway implements PaymentGateway {
           const orderPaymentStatus = (orderData.payment_status || '').toLowerCase();
           const isPaid = orderData.paid === true || orderStatus === 'paid' || orderPaymentStatus === 'paid';
           const isFailed = orderStatus === 'failed' || orderStatus === 'cancelled' || orderStatus === 'expired' || orderPaymentStatus === 'failed';
-          const resultStatus = isPaid ? 'paid' : isFailed ? 'failed' : 'pending';
 
-          return {
-            success: isPaid,
-            transactionId: String(orderData.id || ''),
-            gatewayReference,
-            status: resultStatus,
-            rawResponse: orderData,
-          };
+          if (isPaid) {
+            return {
+              success: true,
+              transactionId: String(orderData.id || ''),
+              gatewayReference: reference,
+              status: 'paid',
+              outcome: 'success',
+              rawResponse: orderData,
+            };
+          }
+          if (isFailed) {
+            return {
+              success: false,
+              transactionId: String(orderData.id || ''),
+              gatewayReference: reference,
+              status: 'failed',
+              outcome: 'failed',
+              rawResponse: orderData,
+            };
+          }
+          // 200 but not final yet: a definitive "pending", not a failure.
+          return unknown('Paymob order is not in a final state', orderData);
         }
 
-        // ── FALLBACK: Transaction API (8s timeout) ──
+        // ── FALLBACK: Transaction API, ONLY with a valid order id and only when
+        // the order id is the reason the lookup missed (400/404). Provider
+        // unavailability (5xx), auth (401/403) or rate limiting (429) is unknown.
+        if (normalizedOrderId == null) {
+          return unknown(`Paymob order lookup inconclusive (HTTP ${orderRes.status}) — no order id to correlate`);
+        }
+        if (orderRes.status !== 400 && orderRes.status !== 404) {
+          return unknown(`Paymob order lookup inconclusive (HTTP ${orderRes.status})`);
+        }
+
         const txnRes = await fetch(
           `${this.baseUrl}/api/acceptance/transactions`,
           { headers: { Authorization: `Bearer ${authToken}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
         );
-        const txnBody = txnRes.ok ? await txnRes.json() as any : {};
+        if (!txnRes.ok) {
+          return unknown(`Paymob transaction lookup inconclusive (HTTP ${txnRes.status})`);
+        }
+        const txnBody = await txnRes.json() as any;
         const txnList: any[] = txnBody?.results ?? (Array.isArray(txnBody) ? txnBody : []);
 
-        if (txnList.length > 0) {
-          const merchantRef = orderId != null
-            ? `${gatewayReference.includes('booking') ? 'booking' : 'order'}_${orderId}`
-            : null;
+        const merchantRef = `${reference.includes('booking') ? 'booking' : 'order'}_${normalizedOrderId}`;
+        const correlatedTxns = txnList.filter((txn) => {
+          const merchantOrderId = txn?.order?.merchant_order_id;
+          return typeof merchantOrderId === 'string'
+            && (merchantOrderId === merchantRef || merchantOrderId.startsWith(`${merchantRef}_`));
+        });
 
-          const matchingTxn = merchantRef
-            ? txnList.find(txn =>
-                txn.order?.merchant_order_id?.startsWith(merchantRef) ||
-                txn.order?.merchant_order_id === merchantRef)
-            : txnList[0];
-
-          if (matchingTxn) {
-            const isPaid = matchingTxn.success === true;
-            const isPending = matchingTxn.pending === true;
-            const resultStatus = isPaid ? 'paid' : isPending ? 'pending' : 'failed';
-
-            return {
-              success: isPaid,
-              transactionId: String(matchingTxn.id || ''),
-              gatewayReference,
-              status: resultStatus,
-              rawResponse: matchingTxn,
-            };
-          }
+        if (correlatedTxns.length === 0) {
+          // No correlation: never attribute an unrelated transaction.
+          return unknown('No correlated Paymob transaction found', orderData);
         }
 
-        return { success: false, transactionId: '', gatewayReference, status: 'pending', rawResponse: orderData };
+        // B38-R3-C — never take the first correlated transaction blindly. A retry
+        // may leave several attempts under the same merchant reference; a paid
+        // attempt wins, then pending, then a definitive failure.
+        const paidTxn = correlatedTxns.find((txn) => txn.success === true);
+        if (paidTxn) {
+          return {
+            success: true,
+            transactionId: String(paidTxn.id || ''),
+            gatewayReference: reference,
+            status: 'paid',
+            outcome: 'success',
+            rawResponse: paidTxn,
+          };
+        }
+        const pendingTxn = correlatedTxns.find((txn) => txn.pending === true);
+        if (pendingTxn) {
+          return unknown('Paymob transaction is still pending', pendingTxn);
+        }
+        const failedTxn = correlatedTxns[0];
+        return {
+          success: false,
+          transactionId: String(failedTxn.id || ''),
+          gatewayReference: reference,
+          status: 'failed',
+          outcome: 'failed',
+          rawResponse: failedTxn,
+        };
       } catch (err: unknown) {
         lastError = err;
 
@@ -553,6 +650,7 @@ export class PaymobGateway implements PaymentGateway {
     }
 
     const message = lastError instanceof Error ? lastError.message : String(lastError);
-    return { success: false, transactionId: '', gatewayReference, status: 'failed', errorMessage: message };
+    // B38-R3-A — transport/timeout errors are unknown, never definitive failure.
+    return unknown(`Paymob status lookup failed — outcome unknown: ${message}`);
   }
 }

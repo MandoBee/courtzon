@@ -169,31 +169,37 @@ describe('P5-05 Paymob Sandbox lifecycle — charge → checkout (offline)', () 
     expect(body.amount).toBe(25050); // minor units
     expect(body.currency).toBe('EGP');
     expect(body.payment_methods).toEqual([5663993]);
-    expect(body.special_reference).toMatch(/^booking_4242_\d+$/);
+    // B38 — a supplied idempotency key makes the merchant reference stable
+    // across retries (`<referenceType>_<key>`), replacing the legacy timestamp.
+    expect(body.special_reference).toBe('booking_prep-0001');
     expect(body.notification_url).toContain('/payments/webhook');
     expect(String(stub.calls[0].init?.headers && JSON.stringify(stub.calls[0].init?.headers))).not.toContain('unit-test-api-key');
   });
 
-  it('fails closed (no throw) when the intention response lacks id/client_secret', async () => {
+  it('fails safe (no throw) when the intention response lacks id/client_secret', async () => {
     const stub = stubTransport(() => jsonResponse({ detail: 'invalid integration' }));
     restoreFetch = stub.restore;
 
     const result = await gateway().charge(sandboxPaymentRequest());
 
     expect(result.success).toBe(false);
-    expect(result.status).toBe('failed');
-    expect(result.errorMessage).toBe('Paymob intention creation failed');
+    // B38-R3-A: a 200 without a usable intention is UNKNOWN, not a failure.
+    expect(result.outcome).toBe('unknown');
+    expect(result.status).toBe('pending');
+    expect(result.errorMessage).toContain('outcome unknown');
     expect(stub.calls.every((c) => new URL(c.url).origin === ALLOWED_ORIGIN)).toBe(true);
   });
 
-  it('fails closed (no throw) when the transport rejects', async () => {
+  it('fails safe (no throw) when the transport rejects', async () => {
     const stub = stubTransport(() => { throw new Error('ECONNREFUSED'); });
     restoreFetch = stub.restore;
 
     const result = await gateway().charge(sandboxPaymentRequest());
 
     expect(result.success).toBe(false);
-    expect(result.status).toBe('failed');
+    // B38-R3-A: a transport error is UNKNOWN — never a definitive failure.
+    expect(result.outcome).toBe('unknown');
+    expect(result.status).toBe('pending');
     expect(result.errorMessage).toContain('ECONNREFUSED');
   });
 });

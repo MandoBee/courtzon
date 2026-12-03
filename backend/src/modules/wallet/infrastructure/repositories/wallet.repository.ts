@@ -51,6 +51,22 @@ export const walletRepository = {
   },
 
   /**
+   * B38-R3-B — lock the user's wallet row as a per-user database mutex.
+   *
+   * The row is guaranteed by `uk_wallet_user (user_id)`, so two concurrent
+   * transactions for the SAME user serialize here; different users lock
+   * different rows and never block each other. The lock is held until the
+   * caller's transaction commits/rolls back — never during gateway I/O.
+   */
+  async lockByUserId(userId: number, conn: mysql.PoolConnection) {
+    const [rows] = await conn.execute<RowData>(
+      'SELECT id, user_id, currency_code, is_locked FROM user_wallets WHERE user_id = ? FOR UPDATE',
+      [userId]
+    );
+    return rows[0] || null;
+  },
+
+  /**
    * Lock wallet balance row for update. Accepts an optional transaction connection;
    * when provided the FOR UPDATE lock is held until the transaction commits/rolls back.
    * Returns the reserved_balance alongside balance so spend paths can validate the

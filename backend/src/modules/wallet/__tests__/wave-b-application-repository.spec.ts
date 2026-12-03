@@ -26,7 +26,10 @@ const mocks = vi.hoisted(() => ({
   withTransaction: vi.fn(),
   isFeatureEnabled: vi.fn(),
   createGatewayIntention: vi.fn(),
+  reserveGatewayOperation: vi.fn(),
+  executeReservedGatewayOperation: vi.fn(),
   findByUserId: vi.fn(),
+  lockByUserId: vi.fn(),
   createTransaction: vi.fn(),
   lockAndGetBalance: vi.fn(),
   updateBalance: vi.fn(),
@@ -62,7 +65,11 @@ vi.mock('../../financial/application/transaction.service.js', () => ({
 vi.mock('../../../database/database.transaction.js', () => ({ withTransaction: mocks.withTransaction }));
 vi.mock('../../../shared/utils/feature-flags.js', () => ({ isFeatureEnabled: mocks.isFeatureEnabled }));
 vi.mock('../../payment/application/payment.service.js', () => ({
-  paymentService: { createGatewayIntention: mocks.createGatewayIntention },
+  paymentService: {
+    createGatewayIntention: mocks.createGatewayIntention,
+    reserveGatewayOperation: mocks.reserveGatewayOperation,
+    executeReservedGatewayOperation: mocks.executeReservedGatewayOperation,
+  },
 }));
 vi.mock('../../../shared/command/command-pipeline.js', () => ({
   commandPipeline: { execute: mocks.commandExecute },
@@ -77,6 +84,7 @@ vi.mock('../commands/withdraw-wallet.command.js', () => ({
 vi.mock('../infrastructure/repositories/wallet.repository.js', () => ({
   walletRepository: {
     findByUserId: mocks.findByUserId,
+    lockByUserId: mocks.lockByUserId,
     createTransaction: mocks.createTransaction,
     lockAndGetBalance: mocks.lockAndGetBalance,
     updateBalance: mocks.updateBalance,
@@ -130,6 +138,7 @@ beforeEach(() => {
   mocks.isFeatureEnabled.mockReturnValue(false);
   mocks.withTransaction.mockImplementation(async (fn: any) => fn(conn));
   mocks.findByUserId.mockResolvedValue(walletRow);
+  mocks.lockByUserId.mockResolvedValue(walletRow);
   mocks.lockAndGetBalance.mockResolvedValue({ balance: 100, reserved_balance: 0, version: 1 });
   mocks.updateBalance.mockResolvedValue(true);
   mocks.validateWithdraw.mockResolvedValue(undefined);
@@ -140,6 +149,10 @@ beforeEach(() => {
     data: await handlers.execute(_cmd, conn),
   }));
   mocks.createGatewayIntention.mockResolvedValue({ success: true, paymentId: 'pay-1', clientSecret: 'secret' });
+  mocks.reserveGatewayOperation.mockResolvedValue({ created: true, paymentId: 'pay-1', traceId: 'trace-1' });
+  mocks.executeReservedGatewayOperation.mockResolvedValue({
+    success: true, paymentId: 'pay-1', clientSecret: 'secret', status: 'pending',
+  });
 });
 
 describe('Wave B — withdrawal submit lifecycle', () => {
@@ -520,17 +533,24 @@ describe('Wave B — wallet balance and deposit aggregation', () => {
     poolQueue = [() => [{ full_name: 'Player One', email: 'p@example.com', full_phone: '+201000000000' }]];
     process.env.PAYMOB_PUBLIC_KEY = 'test-public-key';
 
-    const result = await walletService.deposit(42, 500, 'card', 'https://return.test');
+    // B38-F1-04 — a top-up now requires an idempotency key and always reserves
+    // before invoking the provider.
+    const result = await walletService.deposit(42, 500, 'card', 'https://return.test', 'wave-b-key-1');
 
     expect(sqlCalls(mocks.execute)[0]).toMatchObject({
       sql: 'SELECT full_name, email, full_phone FROM users WHERE id = ?',
       params: [42],
     });
-    expect(mocks.createGatewayIntention).toHaveBeenCalledWith(42, expect.objectContaining({
+    expect(mocks.reserveGatewayOperation).toHaveBeenCalledWith(42, expect.objectContaining({
       referenceType: 'wallet_topup', referenceId: 3, amount: 500, currency: 'EGP',
+      idempotencyKey: 'wave-b-key-1',
       customerName: 'Player One', customerEmail: 'p@example.com', customerPhone: '+201000000000',
       returnUrl: 'https://return.test',
-    }));
+    }), 'intention', expect.anything());
+    expect(mocks.executeReservedGatewayOperation).toHaveBeenCalledWith(
+      42, expect.objectContaining({ idempotencyKey: 'wave-b-key-1' }), 'intention', expect.anything(),
+    );
+    expect(mocks.createGatewayIntention).not.toHaveBeenCalled();
     expect(result).toMatchObject({ paymentId: 'pay-1', clientSecret: 'secret', status: 'pending' });
     spy.mockRestore();
     delete process.env.PAYMOB_PUBLIC_KEY;

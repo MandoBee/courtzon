@@ -748,6 +748,10 @@ export const uiRegistry: UIElement[] = [
   // R3 - dedicated irreversible payment-refund capability (never financial.reconcile).
   { permissionKey: 'financial.payment.refund', moduleSlug: 'financial', elementType: 'action', elementLabel: 'Refund Payment' },
   { permissionKey: 'financial.reconcile', moduleSlug: 'financial', elementType: 'action', elementLabel: 'Reconcile Payments' },
+  // F1-03 - platform-only visibility of unresolved payments. Deliberately NOT a
+  // `financial.reconcile` alias: payment_transactions is platform-wide (no
+  // organisation column), so organisation accountants must never receive it.
+  { permissionKey: 'financial.platform_reconcile', moduleSlug: 'financial', elementType: 'page', elementLabel: 'Platform Payment Reconciliation (Unresolved Payments)' },
   { permissionKey: 'financial.process_payouts', moduleSlug: 'financial', elementType: 'action', elementLabel: 'Process Payouts' },
   { permissionKey: 'financial.view', moduleSlug: 'financial', elementType: 'action', elementLabel: 'View Financial Data' },
   { permissionKey: 'financial.reports.view', moduleSlug: 'financial', elementType: 'page', elementLabel: 'Financial Reports View', componentPath: 'pages/admin/finance/ReportCenterPage.tsx' },

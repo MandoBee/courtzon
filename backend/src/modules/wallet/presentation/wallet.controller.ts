@@ -1,7 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { walletService } from '../application/wallet.service.js';
 import { withdrawalService } from '../application/withdrawal.service.js';
-import { DepositSchema, WithdrawSchema, WalletQuerySchema } from './wallet.dto.js';
+import { DepositRequestSchema, WithdrawSchema, WalletQuerySchema } from './wallet.dto.js';
 import { recordAudit } from '../../audit-log/index.js';
 
 export async function getMyWalletHandler(_request: FastifyRequest, reply: FastifyReply) {
@@ -12,7 +12,8 @@ export async function getMyWalletHandler(_request: FastifyRequest, reply: Fastif
 
 export async function depositHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
-  const body = DepositSchema.parse(request.body);
+  // B38-F1-04 — idempotencyKey is required at the API boundary.
+  const body = DepositRequestSchema.parse(request.body);
   const { isPaymentMethodAllowedForWalletTopup } = await import('../../../shared/constants/payment-methods.js');
   if (!isPaymentMethodAllowedForWalletTopup(body.paymentMethod)) {
     return reply.status(400).send({
@@ -20,13 +21,17 @@ export async function depositHandler(request: FastifyRequest, reply: FastifyRepl
       message: 'This payment method cannot be used to top up your wallet',
     });
   }
-  const result = await walletService.deposit(userId, body.amount, body.paymentMethod, body.returnUrl);
+  const result = await walletService.deposit(userId, body.amount, body.paymentMethod, body.returnUrl, body.idempotencyKey);
   recordAudit({
     actorId: userId ?? null,
     action: 'WALLET.DEPOSIT',
     entityType: 'wallet',
     entityId: userId,
-    afterState: { amount: body.amount, paymentMethod: body.paymentMethod },
+    afterState: {
+      amount: body.amount,
+      paymentMethod: body.paymentMethod,
+      idempotencyKey: body.idempotencyKey ?? null,
+    },
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'],
   });

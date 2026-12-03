@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -18,6 +18,7 @@ import {
 import PaymobPixelCard from '../../components/payment/PaymobPixelCard';
 import PaymentStatusPoller from '../../components/payment/PaymentStatusPoller';
 import { usePaymentConfirm } from '../../hooks/usePaymentConfirm';
+import { keyForOperation, operationFingerprint, type OperationKey } from '../../utils/idempotency';
 
 interface PaymentMethodOption {
   id: number;
@@ -59,6 +60,8 @@ export default function WalletPage() {
   const [paymentId, setPaymentId] = useState<number | null>(null);
   const [pollingPaid, setPollingPaid] = useState(false);
   const { state: confirmState, confirm: confirmPayment } = usePaymentConfirm();
+  // B38-R2 — one stable key per unresolved top-up operation.
+  const topupKeyRef = useRef<OperationKey | null>(null);
   const PAGE_SIZE = 20;
 
   const { register, handleSubmit, setValue, watch, reset, formState: { errors } } = useForm<DepositForm>({
@@ -85,10 +88,11 @@ export default function WalletPage() {
   });
 
   const depositMutation = useMutation({
-    mutationFn: (data: { amount: number; paymentMethod: string }) =>
+    mutationFn: (data: { amount: number; paymentMethod: string; idempotencyKey: string }) =>
       api.post('/wallets/deposit', { ...data, returnUrl: window.location.origin + '/wallet' }).then((r) => r.data),
     onSuccess: (result) => {
       if (result.success) {
+        topupKeyRef.current = null;
         queryClient.invalidateQueries({ queryKey: ['wallet', 'me'] });
         queryClient.invalidateQueries({ queryKey: ['transactions'] });
         reset({ amount: '', paymentMethod: '' });
@@ -100,10 +104,31 @@ export default function WalletPage() {
         setPaymobUrl(result.paymentUrl);
         setIframeLoading(true);
       } else {
+        // A final outcome (failed/cancelled/expired/refunded) closes this
+        // operation; the next attempt must use a new key. An in-progress or
+        // paid outcome keeps the key so a retry cannot double-charge.
+        const status = String(result.status || '');
+        if (['failed', 'cancelled', 'expired', 'refunded'].includes(status)
+          || /new idempotency key/i.test(String(result.message || ''))) {
+          topupKeyRef.current = null;
+        } else if (status === 'processing' && typeof result.paymentId === 'number') {
+          // An earlier top-up of this amount is still open (e.g. the page was
+          // reloaded, so the original client key was lost). Watch that operation
+          // instead of creating a second intention; the wallet is credited by the
+          // payment listener when it settles.
+          setPaymentId(result.paymentId);
+          setPollingPaid(true);
+        }
         showToast(result.message || 'Payment requires action', 'info');
       }
     },
     onError: (err: unknown) => {
+      // Only a definitive client error closes the operation. A timeout /
+      // network failure is UNCERTAIN: keep the key so a retry is deduplicated.
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        topupKeyRef.current = null;
+      }
       const message = (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
         || (err as { message?: string })?.message
         || 'Deposit failed';
@@ -112,13 +137,22 @@ export default function WalletPage() {
   });
 
   const onSubmit = (data: DepositForm) => {
+    const amount = parseFloat(data.amount);
+    const operation = keyForOperation(
+      topupKeyRef.current,
+      operationFingerprint([amount, data.paymentMethod]),
+    );
+    topupKeyRef.current = operation;
     depositMutation.mutate({
-      amount: parseFloat(data.amount),
+      amount,
       paymentMethod: data.paymentMethod,
+      idempotencyKey: operation.key,
     });
   };
 
   const cancelCardPayment = () => {
+    // Explicit user cancel ends the operation: the next top-up is a NEW one.
+    topupKeyRef.current = null;
     setPixelClientSecret(null);
     showToast(t('player.wallet.payment_cancelled') || 'Payment cancelled', 'warning');
   };
@@ -301,6 +335,7 @@ export default function WalletPage() {
             interval={1500}
             timeout={90000}
             onPaid={() => {
+              topupKeyRef.current = null;
               queryClient.invalidateQueries({ queryKey: ['wallet', 'me'] });
               queryClient.invalidateQueries({ queryKey: ['transactions'] });
               reset({ amount: '', paymentMethod: '' });
@@ -342,6 +377,7 @@ export default function WalletPage() {
                 if (paymentId) {
                   const confirmResult = await confirmPayment(paymentId);
                   if (confirmResult.confirmed) {
+                    topupKeyRef.current = null;
                     queryClient.invalidateQueries({ queryKey: ['wallet', 'me'] });
                     queryClient.invalidateQueries({ queryKey: ['transactions'] });
                     reset({ amount: '', paymentMethod: '' });

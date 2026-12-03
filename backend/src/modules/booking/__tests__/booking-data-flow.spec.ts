@@ -39,6 +39,8 @@ const h = vi.hoisted(() => {
     releaseAll: vi.fn(),
     charge: vi.fn(),
     createIntention: vi.fn(),
+    reserveGatewayOperation: vi.fn(),
+    executeReservedGatewayOperation: vi.fn(),
     featureFlag: false,
   };
 });
@@ -181,7 +183,12 @@ vi.mock('../../../shared/utils/logger.js', () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: vi.fn() }),
 }));
 vi.mock('../../payment/application/payment.service.js', () => ({
-  paymentService: { charge: h.charge, createGatewayIntention: h.createIntention },
+  paymentService: {
+    charge: h.charge,
+    createGatewayIntention: h.createIntention,
+    reserveGatewayOperation: h.reserveGatewayOperation,
+    executeReservedGatewayOperation: h.executeReservedGatewayOperation,
+  },
 }));
 vi.mock('../../notifications/application/scheduler.service.js', () => ({
   scheduleBookingReminder: vi.fn(async () => undefined),
@@ -290,12 +297,68 @@ describe('BookingService — create routes all data access through the repositor
     await expect(service.createBooking({
       branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
       startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+      idempotencyKey: 'test-booking-key-1',
     } as any, USER_ID)).rejects.toThrow('charge unavailable');
 
     expect(h.conn.commit).toHaveBeenCalledTimes(1);
     expect(h.conn.rollback).not.toHaveBeenCalled();
     expect(h.conn.release).toHaveBeenCalledTimes(1);
     expect(h.commandExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it('B38-R3-C: an unknown gateway result does not cancel the booking', async () => {
+    h.charge.mockResolvedValueOnce({
+      success: false,
+      unknown: true,
+      status: 'processing',
+      errorMessage: 'gateway timeout',
+    });
+
+    await expect(service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+      idempotencyKey: 'test-booking-key-1',
+    } as any, USER_ID)).rejects.toThrow(/being verified/i);
+
+    // No CancelBooking command ran for an unknown outcome.
+    expect(h.commandExecute).not.toHaveBeenCalled();
+    expect(h.conn.commit).toHaveBeenCalledTimes(1);
+    expect(h.conn.rollback).not.toHaveBeenCalled();
+    expect(h.conn.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('B38-R3-C: a definitive gateway failure still cancels the booking', async () => {
+    h.charge.mockResolvedValueOnce({
+      success: false,
+      outcome: 'failed',
+      status: 'failed',
+      errorMessage: 'declined',
+    });
+
+    await expect(service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+      idempotencyKey: 'test-booking-key-1',
+    } as any, USER_ID)).rejects.toThrow(/declined/);
+
+    // Existing compensation is preserved for a definitive rejection.
+    expect(h.commandExecute).toHaveBeenCalledTimes(1);
+    expect(h.conn.commit).toHaveBeenCalledTimes(1);
+  });
+
+  // B38-F1-04 — the legacy direct-create gateway path must fail closed BEFORE
+  // the slot lock, the booking row or the provider call when it has no key.
+  it('B38-F1-04: rejects a keyless card booking before any lock, booking row or gateway call', async () => {
+    await expect(service.createBooking({
+      branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
+      startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+    } as any, USER_ID)).rejects.toThrow(/idempotencyKey is required/i);
+
+    expect(h.charge).not.toHaveBeenCalled();
+    expect(h.createIntention).not.toHaveBeenCalled();
+    expect(h.acquireAll).not.toHaveBeenCalled();
+    expect(h.conn.beginTransaction).not.toHaveBeenCalled();
+    expect(h.conn.commit).not.toHaveBeenCalled();
   });
 
   it('keeps the committed cash booking when the post-commit detail read fails', async () => {
@@ -442,6 +505,7 @@ describe('BookingService — CZ033-UAT-001 direct card create guard (V2)', () =>
     await expect(service.createBooking({
       branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
       startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
+      idempotencyKey: 'test-booking-key-1',
     } as any, USER_ID)).rejects.toThrow(/prepared first/i);
 
     expect(h.pool.execute).not.toHaveBeenCalled();
@@ -481,19 +545,29 @@ describe('BookingService — CZ033-UAT-001 direct card create guard (V2)', () =>
 
   it('prepares a card booking with the canonical court amount and returns payment instructions', async () => {
     h.featureFlag = true;
+    h.reserveGatewayOperation.mockResolvedValueOnce({ created: true, paymentId: 321, traceId: 'trace-321' });
+    h.executeReservedGatewayOperation.mockResolvedValueOnce({
+      success: true, paymentId: 321, clientSecret: 'cs_test', intentionId: 'int_321',
+    });
+    // B38-F1-05 — the resource row lock (first connection query) succeeds; the
+    // guard read then returns no attempts.
+    h.conn.execute.mockResolvedValueOnce([[{ id: 9 }], []]);
 
     const res = await service.prepareGatewayBooking({
       branchId: 7, resourceId: 9, bookingType: 'private_match', bookingDate: futureDate(),
       startTime: '10:00', endTime: '11:00', paymentMethod: 'card',
     } as any, USER_ID);
 
-    expect(h.createIntention).toHaveBeenCalledTimes(1);
-    expect(h.createIntention).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+    expect(h.reserveGatewayOperation).toHaveBeenCalledTimes(1);
+    expect(h.reserveGatewayOperation).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
       referenceType: 'booking_prepare',
       amount: 100, // pricingEngine.calculatePrice → totalPrice (court only)
       currency: 'EGP',
       paymentMethod: 'card',
-    }));
+      referenceId: expect.any(Number),
+    }), 'intention', expect.anything());
+    expect(h.executeReservedGatewayOperation).toHaveBeenCalledTimes(1);
+    expect(h.createIntention).not.toHaveBeenCalled();
     expect(res).toEqual(expect.objectContaining({ clientSecret: 'cs_test', paymentId: 321 }));
     expect(res.prepareId).toBeTruthy();
   });

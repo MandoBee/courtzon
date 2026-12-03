@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NotFoundError, ConflictError, ForbiddenError, ValidationError } from '../../../shared/errors/app-error.js';
 import { marketplaceRepository as repo } from '../infrastructure/repositories/marketplace.repository.js';
 import { paymentService } from '../../payment/application/payment.service.js';
+import { isUnknownPaymentOutcome } from '../../payment/application/payment-outcome.util.js';
 import { paymentRepository } from '../../payment/infrastructure/repositories/payment.repository.js';
 import { commissionService } from '../../financial/application/commission.service.js';
 import { organisationService } from '../../organisations/application/organisation.service.js';
@@ -708,6 +709,9 @@ export const marketplaceService = {
       await repo.clearCart(userId);
 
       let paymentSessionCreated = false;
+      // B38-R3-C — an unknown provider outcome must not restore stock/cart or
+      // cancel the orders as if the payment definitively failed.
+      let paymentOutcomeUnknown = false;
       try {
         const result = await paymentService.charge(userId, {
           referenceType: 'order',
@@ -715,6 +719,9 @@ export const marketplaceService = {
           amount: total,
           currency,
           paymentMethod: paymentMethod as any,
+          // B38 — stable per-order operation key: a retry of this checkout
+          // reuses the same reservation instead of charging again.
+          idempotencyKey: `order_${primaryOrderId}`,
           returnUrl,
           ...customerData,
         });
@@ -722,7 +729,14 @@ export const marketplaceService = {
         if (!result.success) {
           const errMsg = (result as any).errorMessage || 'Payment gateway rejected the transaction';
           const rawResp = (result as any).rawResponse ? JSON.stringify((result as any).rawResponse).substring(0, 300) : '';
-          log.error({ primaryOrderId, errorMessage: errMsg, rawResponse: rawResp }, 'Gateway charge failed');
+          log.error({ primaryOrderId, errorMessage: errMsg, rawResponse: rawResp, status: (result as any).status }, 'Gateway charge failed');
+          // B38-R3-C — an unknown provider outcome must not trigger destructive
+          // compensation (stock restore / order cancellation). The orders stay
+          // pending and the abandoned-order worker owns the terminal transition.
+          if (isUnknownPaymentOutcome(result)) {
+            paymentOutcomeUnknown = true;
+            throw new ConflictError('Payment outcome is being verified — the order remains pending. Please check your orders before retrying.');
+          }
           throw new ConflictError(errMsg);
         }
 
@@ -737,7 +751,11 @@ export const marketplaceService = {
         const order = await this.getOrder(primaryOrderId);
         return { ...order, paymentUrl, clientSecret, paymentId, checkoutGroupId, orderIds };
       } catch (err) {
-        if (!paymentSessionCreated) {
+        if (paymentOutcomeUnknown) {
+          // The provider may have created a charge. Preserve the order for the
+          // abandoned-order worker; never restore stock/cart on an unknown outcome.
+          log.warn({ err, orderIds }, 'Checkout: provider outcome unknown — orders left pending (no compensation)');
+        } else if (!paymentSessionCreated) {
           // Restore the cart and stock exactly once, then cancel the orders so the
           // abandoned-order worker can never restore the same inventory again.
           await repo.restoreCart(userId, cartSnapshot);

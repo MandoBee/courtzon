@@ -312,6 +312,136 @@ describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => 
     await screen.findByText('CONFIRMATION_PAGE');
   });
 
+  it('reuses the same idempotency key when an uncertain preparation is retried', async () => {
+    // First attempt: network failure (no HTTP response) — the operation is
+    // unresolved, so the retry must carry the SAME client key.
+    const basePost = vi.mocked(api.post).getMockImplementation()!;
+    let attempts = 0;
+    vi.mocked(api.post).mockImplementation((url: string, body?: unknown) => {
+      if (url === '/bookings/prepare') {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(new Error('Network Error'));
+      }
+      return basePost(url, body);
+    });
+
+    try {
+      renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+      await screen.findByText('Book: Court 1');
+      fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+
+      await waitFor(() => expect(prepareCalls().length).toBe(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+      await waitFor(() => expect(prepareCalls().length).toBe(2));
+
+      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
+    } finally {
+      vi.mocked(api.post).mockImplementation(basePost);
+    }
+  });
+
+  it('keeps the idempotency key when the server reports an operation still in progress', async () => {
+    // PAYMENT_LOCKED is a RECOVERABLE answer: reusing the key is what guarantees
+    // a retry cannot create a second provider intention.
+    const basePost = vi.mocked(api.post).getMockImplementation()!;
+    let attempts = 0;
+    vi.mocked(api.post).mockImplementation((url: string, body?: unknown) => {
+      if (url === '/bookings/prepare') {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject({
+            response: {
+              status: 409,
+              data: {
+                error: 'CONFLICT',
+                code: 'PAYMENT_LOCKED',
+                message: 'This booking payment is still being processed. Please wait a moment and try again.',
+              },
+            },
+          });
+        }
+      }
+      return basePost(url, body);
+    });
+
+    try {
+      renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+      await screen.findByText('Book: Court 1');
+      fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+
+      await waitFor(() => expect(prepareCalls().length).toBe(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+      await waitFor(() => expect(prepareCalls().length).toBe(2));
+
+      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      expect(keys[1]).toBe(keys[0]);
+    } finally {
+      vi.mocked(api.post).mockImplementation(basePost);
+    }
+  });
+
+  it('starts a new operation (new key) after a definitive payment failure', async () => {
+    const basePost = vi.mocked(api.post).getMockImplementation()!;
+    let attempts = 0;
+    vi.mocked(api.post).mockImplementation((url: string, body?: unknown) => {
+      if (url === '/bookings/prepare') {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject({
+            response: {
+              status: 409,
+              data: {
+                error: 'CONFLICT',
+                code: 'PAYMENT_FAILED',
+                message: 'This booking payment attempt is final. Please start a new booking.',
+              },
+            },
+          });
+        }
+      }
+      return basePost(url, body);
+    });
+
+    try {
+      renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+      await screen.findByText('Book: Court 1');
+      fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+
+      await waitFor(() => expect(prepareCalls().length).toBe(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+      await waitFor(() => expect(prepareCalls().length).toBe(2));
+
+      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      expect(keys[1]).not.toBe(keys[0]);
+    } finally {
+      vi.mocked(api.post).mockImplementation(basePost);
+    }
+  });
+
+  it('starts a new operation (new key) after the card payment is cancelled', async () => {
+    renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
+    await screen.findByText('Book: Court 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await screen.findByText('PAYMOB_PIXEL');
+
+    fireEvent.click(screen.getByRole('button', { name: 'CANCEL_PAY' }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/bookings/prepare/p1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
+    await waitFor(() => expect(prepareCalls().length).toBe(2));
+
+    const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBeTruthy();
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
   it('coach + cash keeps the scheduling-engine flow', async () => {
     renderWithParams(`?date=${futureDate()}&startTime=10:00&endTime=11:00`);
     await screen.findByText('Book: Court 1');

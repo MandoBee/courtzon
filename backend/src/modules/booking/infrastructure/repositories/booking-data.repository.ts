@@ -58,6 +58,23 @@ export class BookingDataRepository {
 
   // ── Branch / user lookups ─────────────────────────────────────────────────
 
+  /**
+   * B38-F1-05 — serialization parent for the booking-prepare reservation.
+   *
+   * Locking an EXISTING row makes two different-key prepare requests for the same
+   * court run the cross-key guard + reservation one at a time (the guard read
+   * inside the same transaction is a current read and sees the winner's row).
+   * Returns false when the resource row is missing so the caller can fail closed
+   * instead of proceeding unserialized. Never held during provider I/O.
+   */
+  async lockResourceRow(conn: mysql.PoolConnection, resourceId: number): Promise<boolean> {
+    const [rows] = await conn.execute<RowData>(
+      'SELECT id FROM resources WHERE id = ? FOR UPDATE',
+      [resourceId],
+    );
+    return rows.length > 0;
+  }
+
   async findBranchDetails(branchId: number): Promise<RowData> {
     const [rows] = await this.pool.execute<RowData>(
       'SELECT id, organisation_id, timezone, opening_time, closing_time FROM branches WHERE id = ?', [branchId],

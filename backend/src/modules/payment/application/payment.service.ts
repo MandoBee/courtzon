@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { paymentRepository, type RefundIntent } from '../infrastructure/repositories/payment.repository.js';
 import { paymentStatusRepository } from '../infrastructure/repositories/payment-status.repository.js';
 import { paymentGateway } from '../../../shared/services/gateway/gateway-factory.js';
-import type { RefundState } from '../../../shared/services/gateway/payment-gateway.types.js';
+import type { RefundState, PaymentResult } from '../../../shared/services/gateway/payment-gateway.types.js';
 import { walletService } from '../../wallet/application/wallet.service.js';
 import { walletRepository } from '../../wallet/infrastructure/repositories/wallet.repository.js';
 import { transactionService } from '../../financial/application/transaction.service.js';
-import { NotFoundError, ConflictError } from '../../../shared/errors/app-error.js';
+import { NotFoundError, ConflictError, ValidationError } from '../../../shared/errors/app-error.js';
 import { withTransaction } from '../../../database/database.transaction.js';
 import type { ChargeInput } from '../presentation/payment.dto.js';
 import type mysql from 'mysql2/promise';
@@ -22,6 +22,45 @@ import type { Command } from '../../../shared/command/command-base.js';
 const log = createModuleLogger('payment');
 
 const FINAL_STATES = new Set(['paid', 'failed', 'cancelled', 'expired', 'refunded']);
+
+/**
+ * B38-R3-A — conservative classification of a provider result.
+ *
+ * A definitive failure is accepted ONLY when the provider explicitly said so
+ * (`outcome === 'failed'` and `success === false`). A missing outcome from an
+ * older producer is treated as UNKNOWN unless `success === true`, so an
+ * unclassified failure can never be promoted to a terminal payment failure.
+ */
+function classifyPaymentOutcome(result: PaymentResult | null | undefined): 'success' | 'failed' | 'unknown' {
+  if (!result) return 'unknown';
+  if (result.success === true) {
+    // A producer that also claims a definitive failure is contradictory → never trust it.
+    return result.outcome === 'failed' ? 'unknown' : 'success';
+  }
+  if (result.outcome === 'failed') return 'failed';
+  return 'unknown';
+}
+
+function safeJsonParse(raw: string): any | null {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * B38-R3-B — outcome of the reservation phase.
+ * `created: true` means the row exists but the provider has NOT been called yet;
+ * the caller must commit the transaction (if any) before execution.
+ */
+export interface ReservedGatewayOperation {
+  created: boolean;
+  paymentId: number;
+  traceId: string;
+  /** Present when created === false: the existing same-key/final response. */
+  result?: any;
+}
 
 // ── Card refund crash-window hardening ───────────────────────────────
 // After a gateway refund succeeds remotely, the local row is marked 'refunded'
@@ -225,81 +264,357 @@ export class PaymentService {
   }
 
   private async chargeByGateway(userId: number, input: ChargeInput) {
+    if (!input.idempotencyKey) {
+      // B38-F1-04 — fail closed BEFORE the provider. Every gateway initiation
+      // must be preceded by a durable local reservation. The old keyless
+      // gateway-first path (charge, then insert) is no longer reachable.
+      throw new ValidationError(
+        'An idempotencyKey is required to start a card payment. Retries of the same payment must reuse the same key.',
+      );
+    }
+    return this.initiateReservedGatewayOperation(userId, input, 'charge');
+  }
+
+  /**
+   * B38 — reserved, concurrency-safe gateway initiation.
+   *
+   * The row is inserted and committed BEFORE the gateway call, using
+   * `uk_idempotency_key` as the atomic gate. Concurrent same-key requests get
+   * the existing row and never reach the gateway. The provider reference is
+   * persisted immediately after the response; uncertain outcomes leave the row
+   * in `processing` so a retry cannot start a second initiation.
+   */
+  private async initiateReservedGatewayOperation(
+    userId: number,
+    input: ChargeInput,
+    mode: 'charge' | 'intention',
+  ): Promise<any> {
+    const reserved = await this.reserveGatewayOperation(userId, input, mode);
+    if (!reserved.created) return reserved.result;
+    return this.executeReservedGatewayOperation(userId, input, mode, reserved);
+  }
+
+  /**
+   * B38-R3-B — reserve only (no provider call).
+   *
+   * Safe to call inside a caller-owned transaction: the INSERT (and the
+   * duplicate-key lookup) use the supplied connection. The caller MUST commit
+   * before calling `executeReservedGatewayOperation`; the gateway call must never
+   * run while the reservation transaction (or the wallet row lock) is open.
+   *
+   * Returns `created: true` for a fresh reservation, or `created: false` with the
+   * existing same-key/final-operation response. Fingerprint validation and user
+   * scoping are preserved exactly.
+   */
+  async reserveGatewayOperation(
+    userId: number,
+    input: ChargeInput,
+    mode: 'charge' | 'intention' = 'charge',
+    conn?: mysql.PoolConnection,
+  ): Promise<ReservedGatewayOperation> {
     const traceId = randomUUID();
+    const idempotencyKey = input.idempotencyKey as string;
 
-    // ── Idempotency: if client sends idempotencyKey, check for existing payment ──
-    if (input.idempotencyKey) {
-      const existing = await paymentRepository.findByIdempotencyKey(input.idempotencyKey);
-      if (existing) {
-        if (existing.payment_status === 'paid') {
-          log.info({ traceId, existingPaymentId: existing.id, idempotencyKey: input.idempotencyKey }, 'Idempotency hit — payment already completed');
-          return { success: true, paymentId: existing.id, traceId, status: 'paid' };
-        }
-        if (existing.payment_status === 'pending' || existing.payment_status === 'processing') {
-          log.info({ traceId, existingPaymentId: existing.id, idempotencyKey: input.idempotencyKey }, 'Idempotency hit — returning existing pending payment');
-          return { success: true, paymentId: existing.id, traceId, status: existing.payment_status };
-        }
-      }
-    }
-
-    log.info({ traceId, userId, amount: input.amount, referenceType: input.referenceType, referenceId: input.referenceId, idempotencyKey: input.idempotencyKey }, 'Gateway charge initiated');
-
-    const paymentResult = await paymentGateway.charge({
-      amount: input.amount,
-      currency: input.currency,
-      referenceId: input.referenceId,
-      referenceType: input.referenceType,
-      returnUrl: input.returnUrl,
-      customerEmail: input.customerEmail,
-      customerPhone: input.customerPhone,
-      customerName: input.customerName,
-      customerAddress: input.customerAddress,
-    });
-
-    if (!paymentResult.success) {
-      log.error({ traceId, errorMessage: paymentResult.errorMessage }, 'Gateway charge failed');
-      return {
-        success: false,
-        traceId,
-        paymentId: undefined,
-        status: paymentResult.status,
-        paymentUrl: paymentResult.paymentUrl,
-        clientSecret: paymentResult.clientSecret,
-        intentionId: paymentResult.intentionId,
-        transactionId: paymentResult.transactionId,
-        errorMessage: paymentResult.errorMessage,
-      };
-    }
-
-    const { id: paymentId } = await paymentRepository.create({
+    const reservation = await paymentRepository.reservePayment({
       userId,
-      bookingId: input.referenceType === 'booking' ? input.referenceId : undefined,
-      orderId: input.referenceType === 'order' ? input.referenceId : undefined,
-      referenceId: input.referenceType !== 'booking' && input.referenceType !== 'order' ? input.referenceId : undefined,
+      idempotencyKey,
+      bookingId: input.referenceType === 'booking' ? input.referenceId : null,
+      orderId: input.referenceType === 'order' ? input.referenceId : null,
+      referenceId: input.referenceType !== 'booking' && input.referenceType !== 'order'
+        ? (input.referenceId ?? null)
+        : null,
       referenceType: input.referenceType,
       paymentMethod: input.paymentMethod,
       gatewayProvider: paymentGateway.provider,
-      gatewayReference: paymentResult.gatewayReference || '',
       amount: input.amount,
-      currency: input.currency,
-      status: 'pending',
-      gatewayResponse: sanitizeGatewayResponse(paymentResult.rawResponse),
+      currency: input.currency || 'EGP',
       traceId,
-      idempotencyKey: input.idempotencyKey,
-    });
+      requestFingerprint: input.requestFingerprint,
+    }, conn);
 
-    log.info({ traceId, paymentId, gatewayRef: paymentResult.gatewayReference, paymentUrl: paymentResult.paymentUrl }, 'Gateway payment created — awaiting customer');
+    if (!reservation.created) {
+      const existing: any = reservation.existing;
+      this.assertSamePaymentFingerprint(existing, input, userId);
+      const status = String(existing.payment_status || 'created');
+      const base = { paymentId: existing.id, traceId, idempotent: true } as Record<string, unknown>;
 
-    return {
-      success: true,
-      paymentId,
-      traceId,
-      status: 'pending',
-      paymentUrl: paymentResult.paymentUrl,
-      clientSecret: paymentResult.clientSecret,
-      intentionId: paymentResult.intentionId,
-      transactionId: paymentResult.transactionId,
-    };
+      if (status === 'paid') {
+        return {
+          created: false,
+          paymentId: existing.id,
+          traceId,
+          result: mode === 'charge'
+            ? { ...base, success: true, status: 'paid' }
+            : { ...base, success: true, status: 'paid', clientSecret: null, intentionId: null },
+        };
+      }
+
+      if (status === 'created' || status === 'pending' || status === 'processing') {
+        // Safe in-progress response: never initiate a second charge.
+        return {
+          created: false,
+          paymentId: existing.id,
+          traceId,
+          result: mode === 'charge'
+            ? { ...base, success: true, status, inProgress: true }
+            : { ...base, success: true, status, inProgress: true, clientSecret: null, intentionId: null },
+        };
+      }
+
+      // failed / cancelled / expired / refunded — a retry must use a new key.
+      const message = 'Previous payment attempt is final; use a new idempotency key';
+      return {
+        created: false,
+        paymentId: existing.id,
+        traceId,
+        result: mode === 'charge'
+          ? { ...base, success: false, status, errorMessage: message }
+          : { ...base, success: false, status, errorMessage: message, clientSecret: null },
+      };
+    }
+
+    return { created: true, paymentId: reservation.id, traceId };
+  }
+
+  /**
+   * B38-R3-B — invoke the provider for an already-committed reservation and
+   * persist the R3-A outcome classification. Never call this before the
+   * reservation transaction (and any caller-owned row lock) has committed.
+   */
+  async executeReservedGatewayOperation(
+    userId: number,
+    input: ChargeInput,
+    mode: 'charge' | 'intention',
+    reserved: ReservedGatewayOperation,
+  ): Promise<any> {
+    const traceId = reserved.traceId;
+    const idempotencyKey = input.idempotencyKey as string;
+    const paymentId = reserved.paymentId;
+    let paymentResult: Awaited<ReturnType<typeof paymentGateway.charge>>;
+    try {
+      paymentResult = await paymentGateway.charge({
+        amount: input.amount,
+        currency: input.currency || 'EGP',
+        referenceId: input.referenceId,
+        referenceType: input.referenceType,
+        idempotencyKey,
+        returnUrl: input.returnUrl,
+        customerEmail: input.customerEmail,
+        customerPhone: input.customerPhone,
+        customerName: input.customerName,
+        customerAddress: input.customerAddress,
+      });
+    } catch (err) {
+      // Provider outcome unknown: keep the reservation and mark it processing.
+      // A retry with the same key returns in-progress instead of charging again.
+      await paymentRepository.markGatewayUncertain(paymentId).catch((markErr: unknown) => {
+        log.error({ err: markErr, paymentId }, 'Failed to mark payment uncertain after gateway throw');
+      });
+      throw err;
+    }
+
+    const outcome = classifyPaymentOutcome(paymentResult);
+
+    if (outcome === 'failed') {
+      await paymentRepository.markGatewayFailed(paymentId, paymentResult.rawResponse, input.requestFingerprint).catch((markErr: unknown) => {
+        log.error({ err: markErr, paymentId }, 'Failed to mark payment failed after explicit gateway failure');
+      });
+      return mode === 'charge'
+        ? {
+            success: false,
+            paymentId,
+            traceId,
+            status: 'failed',
+            paymentUrl: paymentResult.paymentUrl,
+            clientSecret: paymentResult.clientSecret,
+            intentionId: paymentResult.intentionId,
+            transactionId: paymentResult.transactionId,
+            errorMessage: paymentResult.errorMessage,
+          }
+        : {
+            success: false,
+            paymentId,
+            traceId,
+            status: 'failed',
+            clientSecret: null,
+            errorMessage: paymentResult.errorMessage,
+          };
+    }
+
+    if (outcome === 'unknown' || !paymentResult.success) {
+      // B38-R3-A — the provider outcome is UNKNOWN (timeout/network/5xx/auth/
+      // malformed). Keep the reservation recoverable; never write a terminal
+      // failure and never hand out a payable result.
+      await paymentRepository.markGatewayUncertain(paymentId).catch((markErr: unknown) => {
+        log.error({ err: markErr, paymentId }, 'Failed to mark payment uncertain after unknown gateway outcome');
+      });
+      log.warn(
+        {
+          paymentId,
+          referenceType: input.referenceType,
+          referenceId: input.referenceId,
+          errorMessage: paymentResult.errorMessage,
+        },
+        'Gateway outcome unknown — payment kept processing (no definitive failure)',
+      );
+      const unknownMessage = paymentResult.errorMessage
+        || 'Payment gateway outcome is unknown — the payment remains pending verification';
+      return mode === 'charge'
+        ? {
+            success: false,
+            unknown: true,
+            paymentId,
+            traceId,
+            status: 'processing',
+            errorMessage: unknownMessage,
+          }
+        : {
+            success: false,
+            unknown: true,
+            paymentId,
+            traceId,
+            status: 'processing',
+            clientSecret: null,
+            errorMessage: unknownMessage,
+          };
+    }
+
+    let persisted = false;
+    try {
+      persisted = await paymentRepository.markGatewayInitiated(
+        paymentId,
+        paymentResult.gatewayReference || '',
+        paymentResult.rawResponse,
+        'pending',
+        input.requestFingerprint,
+      );
+    } catch (err) {
+      // Never hide the persistence error: the remote intention may exist even
+      // though the local state could not be written.
+      log.error({ err, paymentId, idempotencyKey }, 'Gateway succeeded but local initiation update failed');
+    }
+
+    if (!persisted) {
+      // Re-read once: if the UPDATE actually committed (driver error after
+      // commit), the payable result is still safe to return.
+      let current: any = null;
+      try {
+        current = await paymentRepository.findById(paymentId);
+      } catch (readErr) {
+        log.error({ err: readErr, paymentId }, 'Gateway succeeded but local payment re-read failed');
+      }
+      const refMatches = !!current
+        && String(current.gateway_reference || '') === String(paymentResult.gatewayReference || '')
+        && !!paymentResult.gatewayReference;
+      persisted = !!current && current.payment_status === 'pending' && refMatches;
+    }
+
+    if (!persisted) {
+      // B38-R3-A — the provider created the intention but the local state could
+      // not be persisted. Never report a safely payable success: keep the row
+      // recoverable and surface an unknown result (no client secret / URL).
+      await paymentRepository.markGatewayUncertain(paymentId).catch((markErr: unknown) => {
+        log.error({ err: markErr, paymentId }, 'Failed to mark payment uncertain after local persistence failure');
+      });
+      log.error(
+        { paymentId, idempotencyKey, gatewayReference: paymentResult.gatewayReference },
+        'Provider succeeded but local payment state was not persisted — returning unknown (no payable result)',
+      );
+      return mode === 'charge'
+        ? {
+            success: false,
+            unknown: true,
+            paymentId,
+            traceId,
+            status: 'processing',
+            errorMessage: 'Payment was created but could not be confirmed locally. Please wait a moment and try again.',
+          }
+        : {
+            success: false,
+            unknown: true,
+            paymentId,
+            traceId,
+            status: 'processing',
+            clientSecret: null,
+            errorMessage: 'Payment was created but could not be confirmed locally. Please wait a moment and try again.',
+          };
+    }
+
+    return mode === 'charge'
+      ? {
+          success: true,
+          paymentId,
+          traceId,
+          status: 'pending',
+          paymentUrl: paymentResult.paymentUrl,
+          clientSecret: paymentResult.clientSecret,
+          intentionId: paymentResult.intentionId,
+          transactionId: paymentResult.transactionId,
+        }
+      : {
+          success: true,
+          paymentId,
+          traceId,
+          clientSecret: paymentResult.clientSecret || null,
+          intentionId: paymentResult.intentionId || null,
+        };
+  }
+
+  /**
+   * B38 / B38-R2R — same key must describe the same payment operation.
+   *
+   * The rules are deliberately strict:
+   *   - the key is scoped to the reserving user (a key alone never grants
+   *     visibility of another user's payment);
+   *   - when the reservation stored an operation fingerprint, the retry MUST
+   *     present the SAME fingerprint. Omitting it is a mismatch, never a bypass;
+   *   - a retry that presents a fingerprint the reservation never stored is also
+   *     a mismatch (that key was first used by a flow that does not fingerprint).
+   */
+  private assertSamePaymentFingerprint(existing: any, input: ChargeInput, userId?: number): void {
+    const amountMatches = Number(existing.amount) === Number(input.amount);
+    const currencyMatches =
+      String(existing.currency || 'EGP').toUpperCase() === String(input.currency || 'EGP').toUpperCase();
+    const typeMatches = (existing.reference_type || null) === (input.referenceType || null);
+    const storedRef = existing.reference_type === 'booking'
+      ? existing.booking_id
+      : existing.reference_type === 'order'
+        ? existing.order_id
+        : existing.reference_id;
+    const existingRef = storedRef == null ? null : Number(storedRef);
+    const inputRef = input.referenceId == null ? null : Number(input.referenceId);
+    const refMatches = existingRef === inputRef;
+    const methodMatches = String(existing.payment_method) === String(input.paymentMethod);
+    const userMatches = userId == null || existing.user_id == null || Number(existing.user_id) === Number(userId);
+
+    // B38-R2R — strict fingerprint symmetry:
+    //   stored + input  -> must be identical
+    //   stored + absent -> mismatch (missing fingerprint cannot bypass)
+    //   absent + input  -> mismatch (reservation was never fingerprinted)
+    //   absent + absent -> legacy flow, nothing to compare
+    const storedFingerprint = this.extractStoredRequestFingerprint(existing);
+    const fingerprintMatches = storedFingerprint
+      ? input.requestFingerprint === storedFingerprint
+      : !input.requestFingerprint;
+
+    if (!amountMatches || !currencyMatches || !typeMatches || !refMatches
+      || !methodMatches || !userMatches || !fingerprintMatches) {
+      throw new ConflictError(
+        'Idempotency key was already used with a different payment payload',
+      );
+    }
+  }
+
+  /** B38-R2 — read the operation fingerprint persisted on the reservation row. */
+  private extractStoredRequestFingerprint(existing: any): string | null {
+    const raw = existing?.gateway_response;
+    if (!raw) return null;
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return typeof parsed?.requestFingerprint === 'string' ? parsed.requestFingerprint : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -442,7 +757,15 @@ export class PaymentService {
     // webhook's merchant_order_id). This is the root-cause fix for the
     // "payment stays pending after Paymob success" production defect.
     if (!preCheck) {
-      preCheck = await paymentRepository.findByWebhookCorrelation(possibleRefs, merchantOrderId);
+      const correlation = await paymentRepository.findByWebhookCorrelation(possibleRefs, merchantOrderId);
+      if (correlation?.ambiguous) {
+        log.error(
+          { possibleRefs, merchantOrderId, candidates: correlation.candidates },
+          'Webhook: ambiguous correlation — quarantined (no payment state change)',
+        );
+        return { received: true, note: 'ambiguous correlation', ambiguous: true };
+      }
+      preCheck = correlation?.match ?? null;
       if (preCheck) {
         // Use the webhook's REAL Accept order id if present, else keep the row's
         // stored intention order id — either way the row is now resolved.
@@ -457,7 +780,15 @@ export class PaymentService {
       const refId = Number(parts[parts.length - 2]);
       if (refId > 0) {
         const refType = parts.slice(0, parts.length - 2).join('_');
-        preCheck = await paymentRepository.findByReference(refType, refId);
+        const candidates = await paymentRepository.findByReferenceCandidates(refType, refId, 2);
+        if (candidates.length > 1) {
+          log.error(
+            { merchantOrderId, refType, refId, candidates: candidates.length },
+            'Webhook: ambiguous legacy reference — quarantined (no payment state change)',
+          );
+          return { received: true, note: 'ambiguous correlation', ambiguous: true };
+        }
+        preCheck = candidates[0] || null;
         if (preCheck) {
           resolvedGatewayRef = String(preCheck.gateway_reference || '');
           log.warn({ merchantOrderId, matchedId: (preCheck as any).id }, 'Webhook: matched via merchant_order_id');
@@ -497,7 +828,10 @@ export class PaymentService {
     // --- cancelled / expired → direct status update + cancel pending booking ---
     if (newStatus === 'cancelled' || newStatus === 'expired') {
       const result = await withTransaction(async (conn) => {
-        const transaction = await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn);
+        // B38-R3-C — a correlated row may have no stored reference; lock it by id.
+        const transaction = resolvedGatewayRef
+          ? await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn)
+          : await paymentRepository.lockById(preCheck.id, conn);
         if (!transaction) throw new NotFoundError('Payment transaction');
         const updateResult = await paymentStatusRepository.cancelPending(transaction.id, newStatus, conn);
         if (updateResult.affectedRows > 0) {
@@ -523,7 +857,10 @@ export class PaymentService {
     // --- paid / failed → full outcome processing ---
     log.info({ gatewayRef: resolvedGatewayRef, newStatus, traceId }, 'PAYMENT PATH = WEBHOOK');
     const paidResult = await withTransaction(async (conn) => {
-      const transaction = await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn);
+      // B38-R3-C — a correlated row may have no stored reference; lock it by id.
+      const transaction = resolvedGatewayRef
+        ? await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn)
+        : await paymentRepository.lockById(preCheck.id, conn);
       if (!transaction) throw new NotFoundError('Payment transaction');
       return this._processPaymentOutcome(
         conn, transaction, newStatus as 'paid' | 'failed',
@@ -551,15 +888,24 @@ export class PaymentService {
       try {
         const remoteStatus = await paymentGateway.getTransactionStatus(ptx.gateway_reference, ptx.order_id);
         const traceId = ptx.trace_id || '';
+        const outcome = classifyPaymentOutcome(remoteStatus);
+        // B38-R3-A — only a definitive provider outcome may change local state.
+        // Pending/unknown/timeout/auth/5xx results are skipped, never failed.
         const newStatus: 'paid' | 'failed' | null =
-          remoteStatus.status === 'paid' ? 'paid' :
-          remoteStatus.status === 'failed' ? 'failed' : null;
+          outcome === 'success' ? 'paid' :
+          outcome === 'failed' ? 'failed' : null;
 
         if (newStatus === 'failed') {
-          log.warn({ txnId: ptx.id, gatewayRef: ptx.gateway_reference, remoteStatus: remoteStatus.status }, 'Sync detected failed payment');
+          log.warn({ txnId: ptx.id, gatewayRef: ptx.gateway_reference, remoteStatus: remoteStatus.status }, 'Sync detected definitively failed payment');
         }
 
-        if (!newStatus) continue;
+        if (!newStatus) {
+          log.info(
+            { txnId: ptx.id, gatewayRef: ptx.gateway_reference, status: remoteStatus.status, errorMessage: remoteStatus.errorMessage },
+            'Sync outcome not definitive — payment left unchanged',
+          );
+          continue;
+        }
 
         log.info({ txnId: ptx.id, gatewayRef: ptx.gateway_reference, newStatus, traceId }, 'PAYMENT PATH = SYNC_JOB');
         await withTransaction(async (conn) => {
@@ -595,13 +941,20 @@ export class PaymentService {
     log.info({ traceId, gatewayRef: gatewayReference, initiatedBy }, 'Manual recovery initiated');
 
     const remoteStatus = await paymentGateway.getTransactionStatus(gatewayReference, (transaction as any).order_id);
-    const newStatus: 'paid' | 'failed' | null =
-      remoteStatus.status === 'paid' ? 'paid' :
-      remoteStatus.status === 'failed' ? 'failed' : null;
-
-    if (!newStatus) {
-      return { recovered: false, note: `Remote status is '${remoteStatus.status}' — no update needed` };
+    const outcome = classifyPaymentOutcome(remoteStatus);
+    // B38-R3-A — an unknown lookup must never be converted into a local failure.
+    if (outcome === 'unknown') {
+      log.warn(
+        { traceId, gatewayRef: gatewayReference, status: remoteStatus.status, errorMessage: remoteStatus.errorMessage },
+        'Manual recovery outcome unknown — no local state change',
+      );
+      return {
+        recovered: false,
+        note: 'Provider outcome unknown — no update performed; retry later or await webhook/reconciliation',
+        remoteStatus: remoteStatus.status,
+      };
     }
+    const newStatus: 'paid' | 'failed' = outcome === 'success' ? 'paid' : 'failed';
 
     let recovered = false;
     let idempotent = true;
@@ -771,115 +1124,121 @@ export class PaymentService {
 
     log.info({ ...meta, localStatus: transaction.payment_status }, 'Payment confirmation requested');
 
+    // B38-R3-A — never call a provider lookup without a real reference.
+    const gatewayRef = typeof transaction.gateway_reference === 'string'
+      ? transaction.gateway_reference.trim()
+      : '';
+    if (!gatewayRef) {
+      log.warn({ ...meta }, 'Payment confirmation skipped — no gateway reference to verify');
+      return {
+        confirmed: false,
+        paymentStatus: 'pending',
+        note: 'Payment has no gateway reference — awaiting webhook or reconciliation',
+      };
+    }
+
     // ── Verify with Paymob (retry up to 60s for pending → paid transition) ──
     const RETRY_MS = 60_000;
     const POLL_INTERVAL = 1_000;
     const verifyStart = Date.now();
-    let remoteStatus: any;
+    let remoteStatus: PaymentResult | undefined;
     let paymobError: string | undefined;
-
-    let _pollIteration = 0;
+    let definitive: 'paid' | 'failed' | null = null;
+    let lastRemoteStatus = 'unknown';
 
     while (Date.now() - verifyStart < RETRY_MS) {
-      _pollIteration++;
       paymobError = undefined;
       remoteStatus = undefined;
       try {
         remoteStatus = await paymentGateway.getTransactionStatus(
-          transaction.gateway_reference,
+          gatewayRef,
           (transaction as any).order_id,
         );
       } catch (err: unknown) {
         paymobError = err instanceof Error ? err.message : String(err);
       }
 
-      if (paymobError || !remoteStatus) {
-        log.error({ ...meta, error: paymobError, verificationDurationMs: Date.now() - verifyStart }, 'Paymob verification failed — will retry');
-        await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-        continue;
+      if (!paymobError && remoteStatus) {
+        lastRemoteStatus = remoteStatus.status || 'unknown';
+        const outcome = classifyPaymentOutcome(remoteStatus);
+        if (outcome === 'success') { definitive = 'paid'; break; }
+        if (outcome === 'failed') { definitive = 'failed'; break; }
+        // pending / unknown → keep polling. An unknown outcome MUST NOT end
+        // polling as a failure.
+      } else {
+        log.warn(
+          { ...meta, error: paymobError, verificationDurationMs: Date.now() - verifyStart },
+          'Paymob verification inconclusive — will retry',
+        );
       }
-
-      const s = remoteStatus.status || 'unknown';
-      if (s === 'paid' || s === 'failed') { break; }
 
       await new Promise((r) => setTimeout(r, POLL_INTERVAL));
     }
 
     const verificationDurationMs = Date.now() - verifyStart;
 
-    if (paymobError || !remoteStatus) {
-      log.error({ ...meta, error: paymobError, verificationDurationMs }, 'Paymob verification failed after retries');
-      return { confirmed: false, paymentStatus: 'pending', error: paymobError, note: 'Failed to verify with Paymob — will rely on webhook' };
-    }
-
-    const paymobStatus = remoteStatus.status || 'unknown';
-
-    if (paymobStatus === 'paid' || paymobStatus === 'failed') {
-      const newStatus = paymobStatus === 'paid' ? 'paid' as const : 'failed' as const;
-
-      let confirmed = false;
-      let idempotent = false;
-      let outcomeError: string | undefined;
-
-      try {
-        await withTransaction(async (conn) => {
-          const locked = await paymentRepository.lockById(paymentId, conn);
-          if (!locked) return;
-          const result = await this._processPaymentOutcome(
-            conn, locked, newStatus, transaction.gateway_reference, traceId, 'confirm',
-            paymobStatus, remoteStatus.success,
-          );
-          idempotent = result.idempotent;
-          if (!idempotent) confirmed = true;
-        });
-      } catch (err: unknown) {
-        outcomeError = err instanceof Error ? err.message : String(err);
-      }
-      // After confirming the booking, the payment_transaction now has a booking_id.
-      let bookingId: number | null = null;
-      if (confirmed && newStatus === 'paid') {
-        const updated = await paymentRepository.findById(paymentId);
-        bookingId = (updated as any)?.booking_id || null;
-      }
-
-      log.info({
-        ...meta,
-        paymobStatus,
-        localStatus: newStatus,
-        idempotent,
-        bookingId,
-        confirmationSource: 'confirm',
-        verificationDurationMs,
-        finalStatus: newStatus,
-        error: outcomeError || undefined,
-      }, 'Payment confirmation processed');
-
+    if (!definitive) {
+      // B38-R3-A — no conclusive provider outcome: leave the payment recoverable.
+      log.warn(
+        { ...meta, paymobError, lastRemoteStatus, verificationDurationMs },
+        'Paymob outcome unknown after retries — payment left recoverable',
+      );
       return {
-        confirmed,
-        idempotent,
-        paymentStatus: newStatus,
-        bookingId,
-        paymobStatus,
+        confirmed: false,
+        paymentStatus: 'pending',
+        error: paymobError,
+        note: 'Provider outcome unknown — payment remains recoverable; relying on webhook/reconciliation',
+        remoteStatus: lastRemoteStatus,
         verificationDurationMs,
-        error: outcomeError,
       };
     }
 
-    // Paymob returned pending/unpaid
+    const newStatus = definitive;
+    let confirmed = false;
+    let idempotent = false;
+    let outcomeError: string | undefined;
+
+    try {
+      await withTransaction(async (conn) => {
+        const locked = await paymentRepository.lockById(paymentId, conn);
+        if (!locked) return;
+        const result = await this._processPaymentOutcome(
+          conn, locked, newStatus, gatewayRef, traceId, 'confirm',
+          lastRemoteStatus, remoteStatus?.success,
+        );
+        idempotent = result.idempotent;
+        if (!idempotent) confirmed = true;
+      });
+    } catch (err: unknown) {
+      outcomeError = err instanceof Error ? err.message : String(err);
+    }
+    // After confirming the booking, the payment_transaction now has a booking_id.
+    let bookingId: number | null = null;
+    if (confirmed && newStatus === 'paid') {
+      const updated = await paymentRepository.findById(paymentId);
+      bookingId = (updated as any)?.booking_id || null;
+    }
+
     log.info({
       ...meta,
-      paymobStatus,
-      localStatus: transaction.payment_status,
-      idempotent: false,
+      paymobStatus: lastRemoteStatus,
+      localStatus: newStatus,
+      idempotent,
+      bookingId,
+      confirmationSource: 'confirm',
       verificationDurationMs,
-      finalStatus: transaction.payment_status,
-    }, 'Payment not yet confirmed by Paymob — pending');
+      finalStatus: newStatus,
+      error: outcomeError || undefined,
+    }, 'Payment confirmation processed');
 
     return {
-      confirmed: false,
-      paymentStatus: paymobStatus,
-      note: `Remote status is '${paymobStatus}' — not yet confirmed`,
+      confirmed,
+      idempotent,
+      paymentStatus: newStatus,
+      bookingId,
+      paymobStatus: lastRemoteStatus,
       verificationDurationMs,
+      error: outcomeError,
     };
   }
 
@@ -898,6 +1257,121 @@ export class PaymentService {
       orderId: (transaction as any).order_id,
       gatewayReference: (transaction as any).gateway_reference,
       updatedAt: (transaction as any).updated_at,
+    };
+  }
+
+  /**
+   * B38-R3-C — read-only operational report for payments whose provider outcome
+   * cannot be proven.
+   *
+   * SAFETY: no raw provider payloads, client secrets, tokens or credentials are
+   * returned. Only safe derived flags/identifiers are exposed. No state changes,
+   * no provider calls, no automatic reopening.
+   */
+  async getUnresolvedPayments(limit = 100) {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    const [openRows, legacyRows] = await Promise.all([
+      paymentRepository.findOpenPaymentsWithoutReference(safeLimit),
+      paymentRepository.findLegacyFailedCandidates(safeLimit, 30),
+    ]);
+
+    return {
+      generatedAt: new Date().toISOString(),
+      limits: { perCategory: safeLimit, legacySinceDays: 30 },
+      openWithoutReference: (openRows as any[]).map((row) => this.describeUnresolvedPayment(row)),
+      legacyFailedCandidates: (legacyRows as any[]).map((row) => this.describeLegacyFailedCandidate(row)),
+      limitations: [
+        'A missing gateway_reference does not prove the provider was never called.',
+        'Existing data cannot distinguish "gateway not attempted" from "provider outcome unknown"; both are reported as unknown and are never expired or failed automatically.',
+        'A provider payload is summarized from gateway_response without secrets; a row with no stored provider payload cannot be correlated automatically.',
+        'Legacy failed candidates are read-only and are never reopened automatically; existing data cannot prove a misclassification.',
+        'A gateway_reference on a failed row does not prove provider success; it only proves the provider assigned an identifier at some point.',
+        'A failed state does not prove a timeout, and a timeout cannot be proven from the stored fields.',
+        'Historical provider outcomes were not preserved; the report cannot distinguish an incorrect legacy failure from a genuine rejection and never verifies with the provider.',
+        'Recovery by special_reference requires a Paymob lookup capability that is not implemented in this integration.',
+      ],
+    };
+  }
+
+  private describeUnresolvedPayment(row: any) {
+    const provider = this.summarizeProviderPayload(row?.gateway_response);
+    return {
+      paymentId: Number(row.id),
+      userId: row.user_id != null ? Number(row.user_id) : null,
+      referenceType: row.reference_type ?? null,
+      referenceId: row.reference_id != null ? Number(row.reference_id) : null,
+      bookingId: row.booking_id != null ? Number(row.booking_id) : null,
+      orderId: row.order_id != null ? Number(row.order_id) : null,
+      paymentStatus: row.payment_status,
+      createdAt: row.created_at,
+      ageMinutes: row.age_minutes != null ? Number(row.age_minutes) : null,
+      idempotencyKey: row.idempotency_key ?? null,
+      hasGatewayReference: !!String(row.gateway_reference || '').trim(),
+      hasProviderPayload: provider.hasProviderPayload,
+      providerReference: provider.providerReference,
+      specialReference: provider.specialReference,
+      requestFingerprintPresent: provider.requestFingerprintPresent,
+      outcome: 'unknown' as const,
+      classification: provider.hasProviderPayload ? 'provider_payload_present' : 'unknown_outcome_no_reference',
+      recoverableAutomatically: false,
+    };
+  }
+
+  private describeLegacyFailedCandidate(row: any) {
+    const provider = this.summarizeProviderPayload(row?.gateway_response);
+    const hasGatewayReference = !!String(row?.gateway_reference || '').trim();
+    return {
+      paymentId: Number(row.id),
+      userId: row.user_id != null ? Number(row.user_id) : null,
+      referenceType: row.reference_type ?? null,
+      referenceId: row.reference_id != null ? Number(row.reference_id) : null,
+      paymentStatus: row.payment_status,
+      gatewayProvider: row.gateway_provider ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at ?? null,
+      ageMinutes: row.age_minutes != null ? Number(row.age_minutes) : null,
+      idempotencyKey: row.idempotency_key ?? null,
+      hasGatewayReference,
+      hasProviderPayload: provider.hasProviderPayload,
+      providerReference: provider.providerReference,
+      specialReference: provider.specialReference,
+      classification: hasGatewayReference
+        ? ('failed_with_gateway_reference' as const)
+        : ('failed_without_gateway_reference' as const),
+      candidateOnly: true as const,
+      inclusionReason: hasGatewayReference
+        ? 'Failed row with a stored gateway reference: the provider assigned a reference, but neither the failed state nor the reference proves success or a timeout. Manual investigation required.'
+        : 'Failed row with no stored gateway reference: the failure may be a definitive rejection or a path that never reached the provider. Manual investigation required.',
+      note: 'Review candidate only. Existing data cannot prove this failed row was a misclassified unknown outcome, and no provider verification is claimed. Never reopened automatically.',
+    };
+  }
+
+  /** Whitelisted summary of gateway_response — never returns secrets. */
+  private summarizeProviderPayload(raw: unknown) {
+    const empty = {
+      hasProviderPayload: false,
+      providerReference: null as string | null,
+      specialReference: null as string | null,
+      requestFingerprintPresent: false,
+    };
+    const parsed = typeof raw === 'string' ? safeJsonParse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+
+    const obj = parsed as Record<string, any>;
+    const provider = obj.provider && typeof obj.provider === 'object' && !Array.isArray(obj.provider)
+      ? obj.provider as Record<string, any>
+      : obj;
+    const candidate = provider?.intention_order_id
+      ?? provider?.order?.id
+      ?? provider?.id
+      ?? null;
+    const specialReference = typeof provider?.special_reference === 'string' ? provider.special_reference : null;
+
+    return {
+      hasProviderPayload: candidate != null || !!specialReference,
+      providerReference: candidate != null ? String(candidate) : null,
+      specialReference,
+      requestFingerprintPresent: typeof obj.requestFingerprint === 'string',
     };
   }
 
@@ -1618,8 +2092,9 @@ export class PaymentService {
         // order API resolves it to the same paid order (the intention order is
         // the charge order), so a paid card booking is recovered, not expired.
         const remoteStatus = await paymentGateway.getTransactionStatus(ptx.gateway_reference, ptx.order_id);
+        const outcome = classifyPaymentOutcome(remoteStatus);
 
-        if (remoteStatus.status === 'paid') {
+        if (outcome === 'success') {
           log.info({ txnId: ptx.id, gatewayRef: ptx.gateway_reference }, 'Expiry: Paymob confirms PAID — recovering payment');
           await withTransaction(async (conn) => {
             const locked = await paymentRepository.lockById(ptx.id, conn);
@@ -1634,17 +2109,33 @@ export class PaymentService {
           continue;
         }
 
-        // Paymob confirms NOT paid (failed/expired/cancelled) → safe to expire.
-        // Any other status (pending/unknown/unreachable) → skip; never
-        // race-cancel a possibly-paid booking.
-        if (remoteStatus.status === 'pending' || remoteStatus.status === 'refunded' || remoteStatus.errorMessage) {
-          log.info({ txnId: ptx.id, gatewayRef: ptx.gateway_reference, remoteStatus: remoteStatus.status, error: remoteStatus.errorMessage }, 'Expiry: Paymob not confirmed failed — skipping expiry (pending/unknown)');
+        // B38-R3-A — expire ONLY on a definitive provider failure. Pending,
+        // unknown, timeout, auth and 5xx outcomes must never cancel a payment.
+        if (outcome !== 'failed') {
+          log.info(
+            { txnId: ptx.id, gatewayRef: ptx.gateway_reference, remoteStatus: remoteStatus.status, error: remoteStatus.errorMessage },
+            'Expiry: provider outcome not definitive — skipping expiry',
+          );
           continue;
         }
 
-        // Paymob confirms NOT paid → safe to expire locally.
+        // Paymob definitively confirms the payment is not paid → safe to expire locally.
+        // F1-01 — emit the expiry event and count the expiry ONLY when the
+        // conditional UPDATE actually transitioned the row. A concurrent paid
+        // webhook wins the conditional gate; it must never be followed by an
+        // expiry event that cancels the already-confirmed booking.
+        let transitioned = false;
         await withTransaction(async (conn) => {
-          await paymentStatusRepository.expireConfirmed(ptx.id, conn);
+          const affected = await paymentStatusRepository.expireConfirmed(ptx.id, conn);
+          // Fail-closed: anything other than a positive affected-row count means
+          // we have no proof of the transition, so no event may be emitted.
+          if (typeof affected !== 'number' || affected <= 0) {
+            log.info(
+              { txnId: ptx.id, gatewayRef: ptx.gateway_reference },
+              'Expiry: payment already final — no expiry event emitted',
+            );
+            return;
+          }
           const refId = ptx.reference_id || ptx.order_id || ptx.booking_id || null;
           await eventBusV2.emit('payment:expired-event', {
             paymentId: ptx.id,
@@ -1656,9 +2147,12 @@ export class PaymentService {
               paymentMethod: ptx.payment_method,
             },
           }, undefined, conn);
+          transitioned = true;
+        });
+        if (transitioned) {
           expired++;
           log.info({ txnId: ptx.id, gatewayRef: ptx.gateway_reference, created: ptx.created_at, remoteStatus: remoteStatus.status }, 'Payment expired (Paymob confirmed not paid)');
-        });
+        }
       } catch (err) {
         log.error({ err, txnId: ptx.id }, 'Failed to expire payment');
       }
@@ -1717,53 +2211,13 @@ export class PaymentService {
         'Wallet is temporarily unavailable as a payment method. Please use Card or Cash.',
       );
     }
-    const traceId = randomUUID();
-    const paymentResult = await paymentGateway.charge({
-      amount: input.amount,
-      currency: input.currency,
-      referenceId: input.referenceId,
-      referenceType: input.referenceType,
-      idempotencyKey: input.idempotencyKey,
-      returnUrl: input.returnUrl,
-      customerEmail: input.customerEmail,
-      customerPhone: input.customerPhone,
-      customerName: input.customerName,
-    });
-
-    if (!paymentResult.success) {
-      return {
-        success: false,
-        traceId,
-        paymentId: undefined,
-        clientSecret: null,
-        errorMessage: paymentResult.errorMessage,
-      };
+    if (!input.idempotencyKey) {
+      // B38-F1-04 — fail closed BEFORE the provider (see chargeByGateway).
+      throw new ValidationError(
+        'An idempotencyKey is required to create a payment intention. Retries of the same operation must reuse the same key.',
+      );
     }
-
-    const { id: paymentId } = await paymentRepository.create({
-      userId,
-      bookingId: input.referenceType === 'booking' ? input.referenceId : undefined,
-      orderId: input.referenceType === 'order' ? input.referenceId : undefined,
-      referenceId: input.referenceType !== 'booking' && input.referenceType !== 'order' ? input.referenceId : undefined,
-      referenceType: input.referenceType,
-      paymentMethod: input.paymentMethod,
-      gatewayProvider: paymentGateway.provider,
-      gatewayReference: paymentResult.gatewayReference || '',
-      amount: input.amount,
-      currency: input.currency || 'EGP',
-      status: 'pending',
-      gatewayResponse: sanitizeGatewayResponse(paymentResult.rawResponse),
-      traceId,
-      idempotencyKey: input.idempotencyKey,
-    });
-
-    return {
-      success: true,
-      paymentId,
-      traceId,
-      clientSecret: paymentResult.clientSecret || null,
-      intentionId: paymentResult.intentionId || null,
-    };
+    return this.initiateReservedGatewayOperation(userId, input, 'intention');
   }
 
   async getTransactions(

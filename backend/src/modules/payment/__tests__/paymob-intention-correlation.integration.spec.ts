@@ -324,7 +324,7 @@ describe('Paymob booking_prepare correlation + expiry safety', () => {
     const paymentId = await insertPreparePayment(bookingId, prepareId, intentionOrderId, intentionId);
 
     vi.spyOn(paymentGateway, 'getTransactionStatus').mockResolvedValue({
-      success: false, transactionId: '', gatewayReference: intentionOrderId, status: 'failed', rawResponse: {},
+      success: false, transactionId: '', gatewayReference: intentionOrderId, status: 'failed', outcome: 'failed', rawResponse: {},
     } as any);
 
     const { paymentService } = await import('../application/payment.service.js');

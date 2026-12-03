@@ -104,11 +104,19 @@ export const paymentStatusRepository = {
     return result;
   },
 
-  async expireConfirmed(id: number, conn: mysql.PoolConnection) {
+  /**
+   * B38-F1-01 — conditional expiry transition.
+   *
+   * Returns the number of rows actually transitioned by the conditional UPDATE.
+   * `0` means the payment was already final (e.g. a concurrent webhook marked it
+   * paid), so the caller MUST NOT emit an expiry event or count an expiry.
+   */
+  async expireConfirmed(id: number, conn: mysql.PoolConnection): Promise<number> {
     const db = resolveExecutor(conn);
-    await db.execute(
+    const [result] = await db.execute<mysql.ResultSetHeader>(
       `UPDATE payment_transactions SET payment_status = 'expired', expired_at = NOW(), updated_at = NOW() WHERE id = ? AND payment_status NOT IN ('paid', 'failed', 'cancelled', 'expired', 'refunded')`,
       [id],
     );
+    return result.affectedRows;
   },
 };

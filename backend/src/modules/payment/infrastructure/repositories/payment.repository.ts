@@ -72,6 +72,136 @@ export const paymentRepository = {
     return { id: result.insertId, traceId };
   },
 
+  /**
+   * B38 — atomic pre-gateway reservation.
+   *
+   * Inserts the payment row BEFORE any external gateway call, using the unique
+   * `idempotency_key` constraint as the concurrency gate. The row is created
+   * with `payment_status='created'` and `gateway_reference=NULL` (the unique
+   * gateway-reference index permits multiple NULLs). A concurrent request with
+   * the same key receives `created:false` plus the existing row, so the caller
+   * can validate the fingerprint and return the original/in-progress result
+   * without calling the gateway.
+   *
+   * Deliberately NOT wrapped in a long transaction: the reservation is a single
+   * committed INSERT, and the gateway call happens after it returns.
+   */
+  async reservePayment(data: {
+    userId: number;
+    idempotencyKey: string;
+    bookingId?: number | null;
+    orderId?: number | null;
+    referenceId?: number | null;
+    referenceType?: string | null;
+    paymentMethod: string;
+    gatewayProvider: string;
+    amount: number;
+    currency: string;
+    traceId: string;
+    requestFingerprint?: string;
+  }, conn?: mysql.PoolConnection): Promise<{ id: number; created: boolean; existing?: any }> {
+    const db = resolvePool(conn);
+    try {
+      const [result] = await db.execute<mysql.ResultSetHeader>(
+        `INSERT INTO payment_transactions
+            (user_id, booking_id, order_id, reference_id, idempotency_key, reference_type,
+             payment_method, gateway_provider, gateway_reference, amount, currency,
+             payment_status, gateway_response, trace_id, aggregate_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'created', ?, ?, 1)`,
+        [
+          data.userId,
+          data.bookingId ?? null,
+          data.orderId ?? null,
+          data.referenceId ?? null,
+          data.idempotencyKey,
+          data.referenceType ?? null,
+          data.paymentMethod,
+          data.gatewayProvider,
+          data.amount,
+          data.currency,
+          data.requestFingerprint ? JSON.stringify({ requestFingerprint: data.requestFingerprint }) : null,
+          data.traceId,
+        ],
+      );
+      return { id: result.insertId, created: true };
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        // B38-R3-B — inside a caller transaction this MUST be a locking read:
+        // a plain consistent read on the same connection could miss a row that
+        // committed after this transaction's read view was created.
+        const existing = await this.findByIdempotencyKey(data.idempotencyKey, conn, !!conn);
+        if (existing) return { id: (existing as any).id, created: false, existing };
+      }
+      throw err;
+    }
+  },
+
+  /**
+   * B38 — persist the provider result on a reserved row. Only a row still in
+   * `created`/`processing` may transition, so a duplicate/late caller cannot
+   * overwrite a final state.
+   */
+  async markGatewayInitiated(
+    id: number,
+    gatewayReference: string,
+    gatewayResponse: unknown,
+    status: 'pending' | 'processing' = 'pending',
+    requestFingerprint?: string,
+  ): Promise<boolean> {
+    const pool = getPool();
+    const storedResponse = requestFingerprint
+      ? { requestFingerprint, provider: gatewayResponse ?? null }
+      : gatewayResponse;
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      `UPDATE payment_transactions
+          SET gateway_reference = ?, gateway_response = ?, payment_status = ?, updated_at = NOW()
+        WHERE id = ? AND payment_status IN ('created', 'processing')`,
+      [gatewayReference, storedResponse ? JSON.stringify(storedResponse) : null, status, id],
+    );
+    return result.affectedRows > 0;
+  },
+
+  /**
+   * B38 — terminal local failure for a reserved row (provider explicitly failed).
+   *
+   * B38-R2R — the operation fingerprint is preserved on the row. Losing it on a
+   * definitive failure would make a same-key retry look like a key first used
+   * without a fingerprint, which must NOT silently bypass validation.
+   */
+  async markGatewayFailed(
+    id: number,
+    gatewayResponse?: unknown,
+    requestFingerprint?: string,
+  ): Promise<boolean> {
+    const pool = getPool();
+    const storedResponse = requestFingerprint
+      ? { requestFingerprint, provider: gatewayResponse ?? null }
+      : gatewayResponse;
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      `UPDATE payment_transactions
+          SET payment_status = 'failed', gateway_response = COALESCE(?, gateway_response), updated_at = NOW()
+        WHERE id = ? AND payment_status IN ('created', 'processing')`,
+      [storedResponse ? JSON.stringify(storedResponse) : null, id],
+    );
+    return result.affectedRows > 0;
+  },
+
+  /**
+   * B38 — record an uncertain gateway outcome (timeout/network throw) without
+   * declaring failure. The row keeps its reservation key, so a retry cannot
+   * start a second gateway initiation; reconciliation must resolve it.
+   */
+  async markGatewayUncertain(id: number): Promise<boolean> {
+    const pool = getPool();
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      `UPDATE payment_transactions
+          SET payment_status = 'processing', updated_at = NOW()
+        WHERE id = ? AND payment_status = 'created'`,
+      [id],
+    );
+    return result.affectedRows > 0;
+  },
+
   async findById(id: number, conn?: mysql.PoolConnection) {
     const db = resolvePool(conn);
     const [rows] = await db.execute<RowData>(
@@ -103,7 +233,24 @@ export const paymentRepository = {
    *  3. the stored special_reference == the webhook's merchant_order_id (Paymob
    *     echoes our special_reference back as the Accept order merchant_order_id).
    */
-  async findByWebhookCorrelation(possibleRefs: string[], merchantOrderId?: string | null): Promise<any | null> {
+  /**
+   * B38-R3-C — unambiguous webhook correlation.
+   *
+   * Resolution order:
+   *  1. exact `gateway_reference` (unique index → at most one);
+   *  2. exact `idempotency_key` from the webhook refs (unique → at most one);
+   *  3. exact `idempotency_key` derived from the legacy merchant-reference token;
+   *  4. `gateway_response` JSON match (intention id / intention_order_id /
+   *     special_reference). Multiple matching rows are AMBIGUOUS and are never
+   *     silently resolved to the newest row.
+   *
+   * `match` is null when nothing matched or the match is ambiguous. Callers MUST
+   * quarantine `ambiguous` results and never guess.
+   */
+  async findByWebhookCorrelation(
+    possibleRefs: string[],
+    merchantOrderId?: string | null,
+  ): Promise<{ match: any | null; ambiguous: boolean; candidates: number }> {
     const pool = getPool();
     const refs = [...new Set(possibleRefs.filter(Boolean))];
 
@@ -111,7 +258,7 @@ export const paymentRepository = {
     //    carry the intention order id, plus previously-correlated real order ids).
     for (const ref of refs) {
       const exact = await this.findByGatewayRef(ref);
-      if (exact) return exact;
+      if (exact) return { match: exact, ambiguous: false, candidates: 1 };
     }
 
     // 1b. Exact idempotency_key match — the booking_prepare prepareId UUID is
@@ -123,7 +270,7 @@ export const paymentRepository = {
         'SELECT * FROM payment_transactions WHERE idempotency_key = ? LIMIT 1',
         [ref],
       );
-      if ((byKey as any[]).length) return (byKey as any[])[0];
+      if ((byKey as any[]).length) return { match: (byKey as any[])[0], ambiguous: false, candidates: 1 };
     }
     if (merchantOrderId && typeof merchantOrderId === 'string') {
       const token = merchantOrderId.split('_').slice(-2, -1)[0];
@@ -132,7 +279,7 @@ export const paymentRepository = {
           'SELECT * FROM payment_transactions WHERE idempotency_key = ? LIMIT 1',
           [token],
         );
-        if ((byKey as any[]).length) return (byKey as any[])[0];
+        if ((byKey as any[]).length) return { match: (byKey as any[])[0], ambiguous: false, candidates: 1 };
       }
     }
 
@@ -148,17 +295,60 @@ export const paymentRepository = {
     if (merchantOrderId && typeof merchantOrderId === 'string') {
       patterns.push(`"special_reference":"${merchantOrderId.replace(/"/g, '')}"`);
     }
-    if (patterns.length === 0) return null;
+    if (patterns.length === 0) return { match: null, ambiguous: false, candidates: 0 };
 
     const likes = patterns.map(() => `gateway_response LIKE ?`).join(' OR ');
     const params = patterns.map((p) => `%${p}%`);
     const [rows] = await pool.execute<RowData>(
       `SELECT * FROM payment_transactions
        WHERE gateway_response IS NOT NULL AND (${likes})
-       ORDER BY id DESC LIMIT 1`,
+       ORDER BY id DESC LIMIT 2`,
       params,
     );
-    return rows[0] || null;
+    if (rows.length > 1) {
+      return { match: null, ambiguous: true, candidates: rows.length };
+    }
+    return { match: rows[0] || null, ambiguous: false, candidates: rows.length };
+  },
+
+  /**
+   * B38-R3-C — unambiguous legacy merchant-reference correlation.
+   * Returns every candidate so the caller can detect ambiguity; never picks the
+   * newest row silently.
+   */
+  async findByReferenceCandidates(referenceType: string, referenceId: number, limit = 2) {
+    const pool = getPool();
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 2, 1), 10);
+    const [rows] = await pool.execute<RowData>(
+      `SELECT * FROM payment_transactions
+       WHERE reference_type = ? AND (booking_id = ? OR order_id = ? OR reference_id = ?)
+       ORDER BY id DESC LIMIT ${safeLimit}`,
+      [referenceType, referenceId, referenceId, referenceId],
+    );
+    return rows as RowData;
+  },
+
+  /**
+   * B38-F1-05 — durable cross-key guard for `booking_prepare`.
+   *
+   * Returns every attempt recorded for the same derived operation identity
+   * (`reference_id` = the slot-selection hash). `forUpdate` MUST be used inside
+   * the serializing transaction: the guard must be a CURRENT read (never a stale
+   * REPEATABLE READ snapshot) so it sees a concurrently committed reservation.
+   */
+  async findPrepareAttemptsByOperation(
+    operationRef: number,
+    conn: mysql.PoolConnection,
+    forUpdate = true,
+  ) {
+    const [rows] = await conn.execute<RowData>(
+      `SELECT id, payment_status, gateway_reference, idempotency_key, created_at
+         FROM payment_transactions
+        WHERE reference_type = 'booking_prepare' AND reference_id = ?
+        ORDER BY id ASC${forUpdate ? ' FOR UPDATE' : ''}`,
+      [operationRef],
+    );
+    return rows;
   },
 
   /** Persist the REAL Accept transaction order id onto the local row so the
@@ -168,7 +358,8 @@ export const paymentRepository = {
     if (!gatewayReference) return false;
     const db = resolvePool(conn);
     const [result] = await db.execute<mysql.ResultSetHeader>(
-      `UPDATE payment_transactions SET gateway_reference = ? WHERE id = ? AND gateway_reference <> ?`,
+      `UPDATE payment_transactions SET gateway_reference = ?
+        WHERE id = ? AND (gateway_reference IS NULL OR gateway_reference <> ?)`,
       [gatewayReference, id, gatewayReference],
     );
     return result.affectedRows > 0;
@@ -190,10 +381,10 @@ export const paymentRepository = {
     return rows[0] || null;
   },
 
-  async findByIdempotencyKey(key: string) {
-    const pool = getPool();
-    const [rows] = await pool.execute<RowData>(
-      'SELECT * FROM payment_transactions WHERE idempotency_key = ?',
+  async findByIdempotencyKey(key: string, conn?: mysql.PoolConnection, forUpdate = false) {
+    const db = resolvePool(conn);
+    const [rows] = await db.execute<RowData>(
+      `SELECT * FROM payment_transactions WHERE idempotency_key = ?${forUpdate ? ' FOR UPDATE' : ''}`,
       [key]
     );
     return rows[0] || null;
@@ -501,6 +692,103 @@ export const paymentRepository = {
       [olderThanMinutes]
     );
     return rows;
+  },
+
+  /**
+   * B38-R3-C — read-only visibility for open payments with no usable gateway
+   * reference. Never includes raw provider payloads; only safe columns.
+   */
+  async findOpenPaymentsWithoutReference(limit = 100) {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    const pool = getPool();
+    const [rows] = await pool.query<RowData>(
+      `SELECT id, user_id, reference_type, reference_id, booking_id, order_id,
+              payment_status, idempotency_key, gateway_reference, gateway_response,
+              created_at, TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age_minutes
+         FROM payment_transactions
+        WHERE payment_status IN ('created', 'pending', 'processing')
+          AND (gateway_reference IS NULL OR TRIM(gateway_reference) = '')
+        ORDER BY created_at ASC
+        LIMIT ${safeLimit}`,
+    );
+    return rows as RowData;
+  },
+
+  /**
+   * B38-R3-C / B38-F1-02 — read-only candidates for legacy failed payments.
+   *
+   * Includes BOTH categories so a pre-R3-A timeout that was incorrectly marked
+   * `failed` AFTER the provider had assigned a reference is no longer invisible:
+   *   - failed rows with no gateway reference (unattempted vs unknown);
+   *   - failed rows WITH a non-empty gateway reference (ambiguous).
+   *
+   * A failed row is NOT proof of misclassification, and a reference does NOT
+   * prove provider success. This list is for manual review only; nothing here is
+   * ever reopened, retried, expired or verified with the provider.
+   *
+   * The reference predicate was deliberately removed so the query stays a single
+   * SELECT over the existing `idx_pt_status_created (payment_status, created_at)`
+   * index — no UNION, no duplicates, both categories provably share the same
+   * bounded window and limit.
+   */
+  async findLegacyFailedCandidates(limit = 100, sinceDays = 30) {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    const safeDays = Math.min(Math.max(Math.trunc(sinceDays) || 30, 1), 365);
+    const pool = getPool();
+    const [rows] = await pool.query<RowData>(
+      `SELECT id, user_id, reference_type, reference_id, payment_status, gateway_provider,
+              idempotency_key, gateway_reference, gateway_response, created_at, updated_at,
+              TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS age_minutes
+         FROM payment_transactions
+        WHERE payment_status = 'failed'
+          AND created_at >= NOW() - INTERVAL ${safeDays} DAY
+        ORDER BY created_at DESC
+        LIMIT ${safeLimit}`,
+    );
+    return rows as RowData;
+  },
+
+  /**
+   * B38-R2R — detect an already-open wallet top-up for the same economic
+   * payload and user.
+   *
+   * A page reload during an uncertain top-up loses the client key (in-memory
+   * only) and therefore the reservation identity. This read-only guard lets the
+   * service refuse to create a SECOND provider intention while an earlier one is
+   * still open. The window is bounded so a stale row that never reached the
+   * gateway (see the B38-R3 recovery gap) cannot block top-ups forever.
+   *
+   * Uses the existing `idx_user` / `idx_pt_status_created` indexes; no schema
+   * change. The query is a pre-check, not a concurrency primitive — two
+   * simultaneous processes can still both miss it (documented residual risk).
+   */
+  async findOpenWalletTopup(
+    userId: number,
+    amount: number,
+    currency: string,
+    paymentMethod: string,
+    withinMinutes: number,
+    conn?: mysql.PoolConnection,
+    forUpdate = false,
+  ) {
+    const db = resolvePool(conn);
+    const [rows] = await db.execute<RowData>(
+      `SELECT id, idempotency_key, payment_status, gateway_reference, created_at
+         FROM payment_transactions
+        WHERE user_id = ?
+          AND reference_type = 'wallet_topup'
+          AND payment_status IN ('created', 'pending', 'processing')
+          AND payment_method = ?
+          AND amount = ?
+          AND currency = ?
+          AND created_at >= NOW() - INTERVAL ? MINUTE
+        ORDER BY id DESC
+        LIMIT 1${forUpdate ? ' FOR UPDATE' : ''}`,
+      [userId, paymentMethod, amount, currency, withinMinutes],
+    );
+    // Defensive: a driver/mock returning a non-array row-set must be treated as
+    // "no open row", never as a crash inside the caller's guard.
+    return Array.isArray(rows) ? (rows as any[])[0] || null : null;
   },
 
   async createJournalEntry(data: {

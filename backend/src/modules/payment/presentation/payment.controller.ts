@@ -2,7 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { paymentService } from '../application/payment.service.js';
 import { reconciliationService } from '../application/reconciliation.service.js';
 import { recordAudit } from '../../audit-log/index.js';
-import { ChargeSchema, RefundPaymentSchema, ConfirmPaymentSchema } from './payment.dto.js';
+import { ChargeRequestSchema, RefundPaymentSchema, ConfirmPaymentSchema } from './payment.dto.js';
 import { NotFoundError, ForbiddenError, ValidationError, ConflictError } from '../../../shared/errors/app-error.js';
 import { getAppVersion, getExpectedMigration, getGitCommit } from '../../../shared/utils/build-info.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
@@ -18,7 +18,9 @@ const log = createModuleLogger('payment-controller');
 
 export async function chargeHandler(request: FastifyRequest, reply: FastifyReply) {
   const userId = (request as any).userId;
-  const body = ChargeSchema.parse(request.body);
+  // B38-F1-04 — idempotencyKey is required at the API boundary (400 before any
+  // reservation or provider contact).
+  const body = ChargeRequestSchema.parse(request.body);
   const result = await paymentService.charge(userId, body);
   recordAudit({
     actorId: (request as any).userId ?? null,
@@ -195,6 +197,25 @@ export async function webhookHandler(request: FastifyRequest, reply: FastifyRepl
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'],
     });
+    // B38-R3-C — an authenticated webhook that matched multiple local payments is
+    // quarantined audibly; no payment state is changed and no fulfillment runs.
+    if ((result as any)?.ambiguous) {
+      recordAudit({
+        actorId: (request as any).userId ?? null,
+        action: 'PAYMENT.WEBHOOK.AMBIGUOUS',
+        entityType: 'payment',
+        afterState: {
+          gatewayRef,
+          merchantOrderId: data.obj?.order?.merchant_order_id ?? data.order?.merchant_order_id ?? null,
+          amountCents: data.obj?.amount_cents ?? data.order?.amount_cents ?? null,
+          success: data.obj?.success ?? null,
+          pending: data.obj?.pending ?? null,
+          reason: 'ambiguous correlation',
+        },
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
+    }
     return reply.send(result);
   } catch (err: any) {
     const msg = err?.message || String(err);
@@ -210,6 +231,24 @@ export async function webhookHandler(request: FastifyRequest, reply: FastifyRepl
     // Transaction not found → 200 (idempotent; gateway may retry, don't trigger error alert)
     if (err instanceof NotFoundError) {
       log.warn({ msg }, 'Webhook received for unknown transaction');
+      // B38-R3-C — an authenticated webhook must never be discarded silently.
+      // Record an auditable correlation failure (no sensitive payload data).
+      const data = (request.body as any) || {};
+      recordAudit({
+        actorId: (request as any).userId ?? null,
+        action: 'PAYMENT.WEBHOOK.UNMATCHED',
+        entityType: 'payment',
+        afterState: {
+          gatewayRef: data.obj?.intention_order_id || data.obj?.order?.id || data.order?.id || data.id || null,
+          merchantOrderId: data.obj?.order?.merchant_order_id ?? data.order?.merchant_order_id ?? null,
+          amountCents: data.obj?.amount_cents ?? data.order?.amount_cents ?? null,
+          success: data.obj?.success ?? null,
+          pending: data.obj?.pending ?? null,
+          reason: 'no local payment match',
+        },
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
       return reply.send({ received: true, note: 'transaction not found' });
     }
     log.error({ err: msg }, 'Webhook processing error');
@@ -253,6 +292,16 @@ export async function recoverHandler(request: FastifyRequest, reply: FastifyRepl
     userAgent: request.headers['user-agent'],
   });
   return reply.send(result);
+}
+
+export async function unresolvedPaymentsHandler(request: FastifyRequest, reply: FastifyReply) {
+  // B38-R3-C / F1-03 - platform-finance only (dedicated `financial.platform_reconcile`
+  // + global-scope guard; organisation accountants holding `financial.reconcile`
+  // are rejected before this handler runs).
+  // Read-only: no state change, no provider call, no raw provider payloads.
+  const limit = Math.min(Math.max(Number((request.query as any)?.limit) || 100, 1), 500);
+  const report = await paymentService.getUnresolvedPayments(limit);
+  return reply.send(report);
 }
 
 export async function healthHandler(_request: FastifyRequest, reply: FastifyReply) {

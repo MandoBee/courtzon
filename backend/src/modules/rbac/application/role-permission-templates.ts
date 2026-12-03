@@ -753,6 +753,16 @@ export function permissionMatchesTemplate(templateSlug: string, permissionKey: s
     return templateSlug === 'finance-manager' || templateSlug === 'master-admin';
   }
 
+  // F1-03 — platform-only payment-reconciliation access. `payment_transactions`
+  // has no organisation column, so this capability exposes platform-wide rows
+  // (user ids, idempotency keys) and must NEVER be inherited through the broad
+  // `^financial\.` patterns. An accountant holds `financial.reconcile` but must
+  // not receive this key. `super_admin` is handled above; only the platform
+  // finance-manager template holds it.
+  if (permissionKey === 'financial.platform_reconcile') {
+    return templateSlug === 'finance-manager';
+  }
+
   // Refund Engine — explicit grant only. Never inherited through broad
   // financial prefixes and never granted to player/coach/auditor templates.
   if (permissionKey.startsWith('refunds.')) {
