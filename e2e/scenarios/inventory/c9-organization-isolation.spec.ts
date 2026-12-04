@@ -8,7 +8,7 @@
  */
 import { test, expect, request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { guardedLogin } from '../../helpers/session-gate';
+import { assertSessionWriteAllowed, guardedLogin } from '../../helpers/session-gate';
 
 const ENV_PATH = process.env.C7_ENV_PATH || '.env.c7.local';
 const API = process.env.BACKEND_URL || 'http://localhost:3000';
@@ -119,6 +119,8 @@ test('C9 — cross-organisation API and UI isolation', async ({ browser }) => {
     });
     expect(login.status(), `browser login ${key}`).toBe(200);
     const state = await ctx.storageState();
+    // B-03: policy is evaluated before the SPA boot refresh can write.
+    assertSessionWriteAllowed('refresh');
     const browserContext = await browser.newContext({ baseURL: FRONT });
     await browserContext.addCookies(state.cookies);
     const page = await browserContext.newPage();

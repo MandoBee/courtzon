@@ -9,7 +9,7 @@
  */
 import { test, expect, request, type Browser } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { guardedLogin } from '../../helpers/session-gate';
+import { assertSessionWriteAllowed, guardedLogin } from '../../helpers/session-gate';
 import { fileURLToPath } from 'node:url';
 
 const ENV_PATH = process.env.C7_ENV_PATH || fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
@@ -85,6 +85,9 @@ async function session(browser: Browser, key: string, role: string) {
   expect(actorId, `authenticated actor id for ${role}`).toBe(expectedId);
 
   const state = await apiContext.storageState();
+  // B-03: the SPA rotates the session via POST /auth/refresh on boot with
+  // cookies. Evaluate the policy before the navigation that triggers it.
+  assertSessionWriteAllowed('refresh');
   const context = await browser.newContext({ baseURL: FRONT });
   await context.addCookies(state.cookies);
   // Suppress the post-login splash overlay; it is unrelated to C7 gating.

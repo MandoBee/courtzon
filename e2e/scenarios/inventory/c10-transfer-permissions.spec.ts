@@ -8,7 +8,7 @@
  */
 import { test, expect, request, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { guardedLogin } from '../../helpers/session-gate';
+import { assertSessionWriteAllowed, guardedLogin } from '../../helpers/session-gate';
 
 const ENV_PATH = process.env.C7_ENV_PATH || '.env.c7.local';
 const API = process.env.BACKEND_URL || 'http://localhost:3000';
@@ -46,6 +46,8 @@ async function sessionPage(browser: Browser, env: Record<string, string>, key: s
   const body = await login.json();
   expect(Number(body.user?.id ?? body.data?.user?.id), `actor id ${key}`).toBe(Number(env[`C7_${key}_ID`]));
   const state = await ctx.storageState();
+  // B-03: policy is evaluated before the SPA boot refresh can write.
+  assertSessionWriteAllowed('refresh');
   const browserContext = await browser.newContext({ baseURL: FRONT });
   await browserContext.addCookies(state.cookies);
   await browserContext.addInitScript(() => {

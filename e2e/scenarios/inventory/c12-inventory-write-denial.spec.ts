@@ -13,6 +13,8 @@
  */
 import { test, expect, request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { guardedLogin } from '../../helpers/session-gate';
+import { guardedWrite } from '../../helpers/write-transport';
 import { fileURLToPath } from 'node:url';
 import { query, close } from '../../helpers/database';
 
@@ -105,8 +107,11 @@ test('C12 — denied inventory writes leave the database and audit trail unchang
       const { role, key, kind } = ROLES[i];
       const ctx = await request.newContext({ baseURL: API });
       try {
-        const login = await ctx.post('/auth/login', {
-          data: { phoneNumber: env[`C7_${key}_PHONE`], password: env[`C7_${key}_PASSWORD`], countryCode: '+20' },
+        // B-03: session write is gated before the transport is invoked.
+        const login = await guardedLogin(ctx, {
+          phoneNumber: env[`C7_${key}_PHONE`],
+          password: env[`C7_${key}_PASSWORD`],
+          countryCode: '+20',
         });
         expect(login.status(), `login ${role}`).toBe(200);
         const loginBody = await login.json();
@@ -121,7 +126,8 @@ test('C12 — denied inventory writes leave the database and audit trail unchang
             '/admin/inventory/stock/transfer',
             '/admin/inventory/purchase-orders',
           ]) {
-            const res = await ctx.post(`${path}?orgId=${ORG_ID}`, { data: {} });
+            // B-03: gate before the write transport.
+            const res = await guardedWrite(ctx, 'POST', `${path}?orgId=${ORG_ID}`, { data: {} });
             expect(res.status(), `${role} validation control ${path}`).toBe(400);
             lines.push(`${path}=400(VALIDATION)`);
           }
@@ -139,7 +145,8 @@ test('C12 — denied inventory writes leave the database and audit trail unchang
             ? ORG_WRITES.filter((w) => w.label === 'supplier.create' || w.label === 'purchase-order.create')
             : ORG_WRITES;
           for (const w of denyOrg) {
-            const res = await ctx.post(w.path, { data: w.body });
+            // B-03: gate before the write transport.
+            const res = await guardedWrite(ctx, 'POST', w.path, { data: w.body });
             const body = await res.json().catch(() => ({}));
             expect(res.status(), `${role} ${w.label}`).toBe(403);
             expect(body.message, `${role} ${w.label} message`).toBe(orgMessage);
@@ -147,7 +154,8 @@ test('C12 — denied inventory writes leave the database and audit trail unchang
             lines.push(`org.${w.label}=403`);
           }
           for (const w of ADMIN_WRITES) {
-            const res = await ctx.post(w.path, { data: {} });
+            // B-03: gate before the write transport.
+            const res = await guardedWrite(ctx, 'POST', w.path, { data: {} });
             const body = await res.json().catch(() => ({}));
             expect(res.status(), `${role} ${w.label}`).toBe(403);
             expect(body.message, `${role} ${w.label} message`).toBe('Platform administrator access required');
