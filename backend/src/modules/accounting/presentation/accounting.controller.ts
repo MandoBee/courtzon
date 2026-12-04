@@ -10,6 +10,7 @@ import { coaValidator } from '../../financial/application/coa-validator.service.
 import { glProjectionService } from '../../financial/application/gl-projection.service.js';
 import { yearClosingService } from '../application/year-closing.service.js';
 import { calculateFiscalYearNetIncome } from '../application/year-close.netincome.js';
+import { accountingPeriodService } from '../application/accounting-period.service.js';
 
 interface CoaNode {
   id: number;
@@ -616,45 +617,53 @@ export async function listPeriodsHandler(request: FastifyRequest, reply: Fastify
 }
 
 export async function generatePeriodsHandler(request: FastifyRequest, reply: FastifyReply) {
-  const body = request.body as any;
-  const query = request.query as any;
+  const body = (request.body as any) ?? {};
+  const query = (request.query as any) ?? {};
   const userId = (request as any).userId;
-  const fiscalYear = body.fiscalYear || new Date().getFullYear();
+  const fiscalYear = body.fiscalYear != null ? body.fiscalYear : new Date().getFullYear();
   // Organisation-scoped generation: scopedRequest injects organisationId into
   // the query; the admin path leaves it null (platform periods).
   const organisationId = query.organisationId ? Number(query.organisationId)
     : body.organisationId ? Number(body.organisationId) : null;
 
-  const existing = await accountingPresentationRepository.findPeriodsForFiscalYear(fiscalYear, organisationId);
-  if (existing.length) {
-    return reply.status(409).send({ error: 'CONFLICT', message: `Periods already exist for fiscal year ${fiscalYear}` });
+  // The fiscal year is always 12 monthly periods (year-close requires exactly
+  // 12). `periodCount` is retained only for backwards compatibility: a value of
+  // 12 is accepted, any other value is rejected explicitly instead of being
+  // silently ignored (the old UI offered quarterly/semi-annual/annual options
+  // that the backend never implemented).
+  if (body.periodCount !== undefined && Number(body.periodCount) !== 12) {
+    throw new AppError(
+      'periodCount is not supported: accounting periods are 12 monthly periods derived from the fiscal year',
+      400,
+      'VALIDATION_ERROR',
+    );
   }
 
-  const periods: any[] = [];
-  for (let p = 1; p <= 12; p++) {
-    const startDate = new Date(fiscalYear, p - 1, 1);
-    const endDate = new Date(fiscalYear, p, 0);
-    periods.push([
-      organisationId,
-      fiscalYear, p,
-      startDate.toISOString().slice(0, 10),
-      endDate.toISOString().slice(0, 10),
-    ]);
-  }
-
-  await accountingPresentationRepository.createAccountingPeriods(periods);
+  const summary = await accountingPeriodService.generateMissingPeriods({
+    fiscalYear,
+    organisationId,
+  });
 
   recordAudit({
     actorId: userId,
     action: 'ACCOUNTING.PERIODS.GENERATE',
     entityType: 'accounting_periods',
-    entityId: fiscalYear,
-    afterState: { fiscalYear, organisationId, periodsGenerated: 12 },
+    entityId: summary.fiscalYear,
+    afterState: {
+      fiscalYear: summary.fiscalYear,
+      organisationId: summary.organisationId,
+      periodsCreated: summary.created,
+      periodsExisting: summary.existing,
+    },
     ipAddress: request.ip,
     userAgent: request.headers['user-agent'],
   });
 
-  return reply.status(201).send({ data: { fiscalYear, organisationId, periodsGenerated: 12 } });
+  // 201 when at least one period was created (backwards compatible with the
+  // previous response); 200 for an idempotent no-op.
+  return reply
+    .status(summary.created > 0 ? 201 : 200)
+    .send({ data: summary });
 }
 
 export async function closePeriodHandler(request: FastifyRequest, reply: FastifyReply) {

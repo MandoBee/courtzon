@@ -351,33 +351,114 @@ export const accountingPresentationRepository = {
     return rows;
   },
 
-  async findPeriodsForFiscalYear(fiscalYear: any, organisationId: number | null): Promise<RowData> {
-    const pool = getPool();
+  /**
+   * Exact-scope fiscal-year periods. `organisation_id IS NULL` is the platform
+   * scope; an organisation id is that organisation's book. The two are never
+   * mixed (a platform generation must not read/overwrite an org period).
+   */
+  async findPeriodsForFiscalYear(
+    fiscalYear: any,
+    organisationId: number | null,
+    conn?: PoolConnection,
+  ): Promise<RowData> {
+    const db: any = conn ?? getPool();
     const orgWhere = organisationId != null ? 'organisation_id = ?' : 'organisation_id IS NULL';
     const orgParams: any[] = organisationId != null ? [organisationId] : [];
-    const [rows] = await pool.execute<RowData>(
-      `SELECT id FROM accounting_periods WHERE fiscal_year = ? AND ${orgWhere}`, [fiscalYear, ...orgParams],
+    const [rows] = await db.execute(
+      `SELECT * FROM accounting_periods WHERE fiscal_year = ? AND ${orgWhere} ORDER BY period_number ASC`,
+      [fiscalYear, ...orgParams],
     );
     return rows;
   },
 
-  async createAccountingPeriods(periods: any[][]): Promise<void> {
+  /**
+   * ALL periods for one exact scope (any fiscal year) — used for overlap
+   * validation. `<=>` is MySQL's NULL-safe equality so the platform scope
+   * (`organisation_id IS NULL`) is matched precisely.
+   */
+  async listPeriodsForScope(
+    organisationId: number | null,
+    conn?: PoolConnection,
+  ): Promise<RowData> {
+    const db: any = conn ?? getPool();
+    const [rows] = await db.execute(
+      `SELECT * FROM accounting_periods WHERE organisation_id <=> ? ORDER BY fiscal_year ASC, period_number ASC`,
+      [organisationId],
+    );
+    return rows;
+  },
+
+  /**
+   * Serialises period generation per (scope, fiscal year) with a MySQL advisory
+   * lock held on ONE connection for the whole check→insert transaction.
+   * The `accounting_periods` unique key cannot protect the platform scope
+   * (organisation_id NULL is distinct in MySQL unique indexes), so the lock is
+   * the concurrency guard there.
+   */
+  async withPeriodLock<T>(
+    lockName: string,
+    work: (conn: PoolConnection) => Promise<T>,
+  ): Promise<T> {
     const pool = getPool();
     const conn = await pool.getConnection();
+    let locked = false;
     try {
+      const [rows] = await conn.query<RowData>('SELECT GET_LOCK(?, 10) AS acquired', [lockName]);
+      const acquired = Number((rows as any[])[0]?.acquired ?? 0);
+      if (acquired !== 1) {
+        const err: any = new Error('Timed out waiting for the accounting period generation lock');
+        err.code = 'ACCOUNTING_PERIOD_LOCK_TIMEOUT';
+        throw err;
+      }
+      locked = true;
       await conn.beginTransaction();
+      const result = await work(conn);
+      await conn.commit();
+      return result;
+    } catch (err) {
+      try { await conn.rollback(); } catch { /* preserve the original error */ }
+      throw err;
+    } finally {
+      if (locked) {
+        try { await conn.query('SELECT RELEASE_LOCK(?) AS released', [lockName]); } catch { /* connection release below */ }
+      }
+      conn.release();
+    }
+  },
+
+  /**
+   * Inserts the supplied period rows (as `[scope, fiscalYear, periodNumber,
+   * startDate, endDate]`), returning the inserted ids in order. When a
+   * connection is supplied the caller owns the transaction; otherwise this
+   * opens its own atomic transaction.
+   */
+  async createAccountingPeriods(periods: any[][], conn?: PoolConnection): Promise<number[]> {
+    const insertAll = async (db: any): Promise<number[]> => {
+      const ids: number[] = [];
       for (const period of periods) {
-        await conn.execute(
+        const [result] = await db.execute(
           `INSERT INTO accounting_periods (organisation_id, fiscal_year, period_number, start_date, end_date) VALUES (?, ?, ?, ?, ?)`,
           period,
         );
+        ids.push(Number((result as any).insertId));
       }
-      await conn.commit();
+      return ids;
+    };
+
+    if (conn) return insertAll(conn);
+
+    const pool = getPool();
+    const local = await pool.getConnection();
+    try {
+      await local.beginTransaction();
+      const ids = await insertAll(local);
+      await local.commit();
+      return ids;
     } catch (err) {
-      await conn.rollback();
+      try { await local.rollback(); } catch { /* preserve the original error */ }
       throw err;
     } finally {
-      conn.release();
+      local.release();
     }
   },
 

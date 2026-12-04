@@ -36,7 +36,6 @@ export default function AccountingPeriodsPage() {
   const { showToast } = useToast();
   const [showGenerate, setShowGenerate] = useState(false);
   const [fiscalYear, setFiscalYear] = useState(new Date().getFullYear());
-  const [periodCount, setPeriodCount] = useState(12);
   const [actionTarget, setActionTarget] = useState<{ id: number; action: 'close' | 'open' } | null>(null);
 
   // Year Close state
@@ -70,8 +69,17 @@ export default function AccountingPeriodsPage() {
   });
 
   const generateMutation = useMutation({
-    mutationFn: () => api.post('/admin/accounting/periods/generate', { fiscalYear, periodCount }),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['accounting', 'periods'] }); setShowGenerate(false); showToast('Periods generated!'); },
+    mutationFn: () => api.post('/admin/accounting/periods/generate', { fiscalYear }),
+    onSuccess: (r: any) => {
+      const d = r.data?.data ?? {};
+      queryClient.invalidateQueries({ queryKey: ['accounting', 'periods'] });
+      setShowGenerate(false);
+      if (d.created > 0) {
+        showToast(`Periods generated: ${d.created} created, ${d.existing} already existing.`);
+      } else {
+        showToast(`No periods created — ${d.existing} periods already exist.`, 'info');
+      }
+    },
     onError: (err: any) => showToast(getErrorMessage(err), 'error'),
   });
 
@@ -148,16 +156,9 @@ export default function AccountingPeriodsPage() {
               <input type="number" value={fiscalYear} onChange={e => setFiscalYear(Number(e.target.value))}
                 className="px-3 py-2 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-sm w-28" />
             </div>
-            <div>
-              <label className="block text-xs text-[var(--color-text-muted)] mb-1">Periods</label>
-              <select value={periodCount} onChange={e => setPeriodCount(Number(e.target.value))}
-                className="px-3 py-2 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-sm">
-                <option value={12}>12 (Monthly)</option>
-                <option value={4}>4 (Quarterly)</option>
-                <option value={2}>2 (Semi-Annual)</option>
-                <option value={1}>1 (Annual)</option>
-              </select>
-            </div>
+            <p className="text-xs text-[var(--color-text-muted)] pb-2">
+              Missing months only — existing periods are preserved.
+            </p>
             <Button onClick={() => generateMutation.mutate()} loading={generateMutation.isPending}>Generate</Button>
             <Button variant="ghost" onClick={() => setShowGenerate(false)}>Cancel</Button>
           </div>
