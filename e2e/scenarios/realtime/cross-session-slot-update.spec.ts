@@ -1,4 +1,5 @@
 import { test, expect } from '../../fixtures/auth.fixture';
+import { guardedNodeFetch } from '../../helpers/write-transport';
 import { BookingPage } from '../../pages/BookingPage';
 import {
   testCourts,
@@ -63,7 +64,7 @@ interface CapturedSocketEvent {
 }
 
 async function loginAs(phoneNumber: string, password: string): Promise<ApiSession> {
-  const res = await fetch(`${BACKEND_URL}/auth/login`, {
+  const res = await guardedNodeFetch(`${BACKEND_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phoneNumber, password, countryCode: '+20' }),
@@ -225,7 +226,7 @@ test.describe('F1 - cross-session realtime slot update', () => {
     const sessionB = await loginAs(user.phoneNumber, user.password);
 
     const createStartedAt = Date.now();
-    const createRes = await fetch(`${BACKEND_URL}/bookings`, {
+    const createRes = await guardedNodeFetch(`${BACKEND_URL}/bookings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: sessionB.cookie },
       body: JSON.stringify({
@@ -254,7 +255,7 @@ test.describe('F1 - cross-session realtime slot update', () => {
 
     // ── B: cancel; a 409 or any non-2xx fails the test (no policy change) ───
     const cancelStartedAt = Date.now();
-    const cancelRes = await fetch(`${BACKEND_URL}/bookings/${bookingId}/cancel`, {
+    const cancelRes = await guardedNodeFetch(`${BACKEND_URL}/bookings/${bookingId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: sessionB.cookie },
       body: JSON.stringify({ reason: 'F1 realtime slot update check' }),

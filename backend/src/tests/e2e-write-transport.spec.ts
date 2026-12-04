@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import { APPROVED_TEST_DATABASE } from '../../../e2e/helpers/cleanup-guard.js';
 import {
@@ -6,7 +6,7 @@ import {
   registerWritePolicy,
   resetWritePolicy,
 } from '../../../e2e/helpers/write-policy.js';
-import { guardedWrite } from '../../../e2e/helpers/write-transport.js';
+import { guardedNodeFetch, guardedWrite } from '../../../e2e/helpers/write-transport.js';
 import { assertSessionWriteAllowed } from '../../../e2e/helpers/session-gate.js';
 
 /**
@@ -111,5 +111,62 @@ describe('browser boot refresh gate', () => {
   it('allows refresh under an approved policy', () => {
     registerWritePolicy(approved);
     expect(() => assertSessionWriteAllowed('refresh')).not.toThrow();
+  });
+});
+
+describe('direct Node fetch transport (B-05)', () => {
+  let fetchSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.fn(async () => ({ status: 200, headers: { get: () => null } }));
+    vi.stubGlobal('fetch', fetchSpy);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'] as const)(
+    'blocks %s before Node fetch when no policy is registered',
+    async (method) => {
+      await expect(
+        guardedNodeFetch('http://localhost:3000/bookings', {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+      ).rejects.toThrow(/no write policy registered/i);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('blocks a write under the explicit deny policy', async () => {
+    registerWritePolicy({ ...approved, mode: 'deny-writes', campaign: 'b05-deny' });
+
+    await expect(
+      guardedNodeFetch('http://localhost:3000/auth/login', { method: 'POST', body: '{}' }),
+    ).rejects.toThrow(/zero-write mode denies/i);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a read-only Node fetch without a policy', async () => {
+    await guardedNodeFetch('http://localhost:3000/health', { method: 'GET' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('performs exactly one approved write', async () => {
+    registerWritePolicy(approved);
+    const init = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"a":1}',
+    };
+
+    await guardedNodeFetch('http://localhost:3000/bookings', init);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:3000/bookings', init);
   });
 });

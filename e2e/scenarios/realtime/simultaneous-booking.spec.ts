@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { guardedNodeFetch } from '../../helpers/write-transport';
 import {
   insertUser,
   insertOrganisation,
@@ -62,7 +63,7 @@ interface ApiSession {
  * 11-digit `phoneNumber`, a `password`, and the optional `countryCode`.
  */
 async function loginAs(phoneNumber: string, password: string): Promise<ApiSession> {
-  const res = await fetch(`${BACKEND_URL}/auth/login`, {
+  const res = await guardedNodeFetch(`${BACKEND_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phoneNumber, password, countryCode: '+20' }),
@@ -94,7 +95,7 @@ async function postBooking(
   cookie: string,
   payload: Record<string, unknown>,
 ): Promise<{ status: number; body: any }> {
-  const res = await fetch(`${BACKEND_URL}/bookings`, {
+  const res = await guardedNodeFetch(`${BACKEND_URL}/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify(payload),

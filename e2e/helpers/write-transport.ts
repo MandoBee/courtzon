@@ -10,7 +10,7 @@
  * when the policy denies, is missing, or is invalid.
  */
 import type { APIRequestContext, APIResponse } from '@playwright/test';
-import { assertWriteAllowed } from './write-policy';
+import { assertWriteAllowed, requiresWritePolicy } from './write-policy';
 
 export type WriteMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -35,4 +35,29 @@ export async function guardedWrite(
     data: options.data === undefined ? {} : options.data,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+/**
+ * Guarded Node.js global `fetch` (B-05).
+ *
+ * Several suites call the backend directly with global `fetch` instead of the
+ * shared `api` helper. This wrapper evaluates the write policy before the
+ * transport for every write-capable method; GET/HEAD/OPTIONS are unchanged.
+ */
+export async function guardedNodeFetch(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<Awaited<ReturnType<typeof fetch>>> {
+  const method = String(init.method || 'GET').toUpperCase();
+  if (requiresWritePolicy(method)) {
+    let label = '<url>';
+    try {
+      const parsed = new URL(url);
+      label = `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      /* keep the generic label; never echo the raw URL */
+    }
+    assertWriteAllowed(`${method} ${label}`);
+  }
+  return fetch(url, init);
 }

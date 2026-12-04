@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test, expect } from '../../fixtures/auth.fixture';
+import { guardedNodeFetch } from '../../helpers/write-transport';
 import {
   testCourts,
   organisationPayload,
@@ -105,7 +106,7 @@ async function grantPlayerRole(userId: number): Promise<void> {
 }
 
 async function loginAs(phoneNumber: string, password: string): Promise<ApiSession> {
-  const res = await fetch(`${BACKEND_URL}/auth/login`, {
+  const res = await guardedNodeFetch(`${BACKEND_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phoneNumber, password, countryCode: '+20' }),
@@ -245,7 +246,7 @@ test.describe('F3 - reconnect and duplicate-event control', () => {
     });
 
     const createPublicMatch = async (session: ApiSession, resourceId: number): Promise<number> => {
-      const res = await fetch(`${BACKEND_URL}/bookings`, {
+      const res = await guardedNodeFetch(`${BACKEND_URL}/bookings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: session.cookie },
         body: JSON.stringify({

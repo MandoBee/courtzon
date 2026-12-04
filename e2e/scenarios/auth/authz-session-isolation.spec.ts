@@ -8,12 +8,19 @@ import {
   insertResource,
 } from '../../helpers/database';
 import { testUsers } from '../../data/users';
+import { assertWriteAllowed } from '../../helpers/write-policy';
 import {
   testCourts,
   organisationPayload,
   branchPayload,
   bookingPayload,
 } from '../../data/courts';
+
+// B-05: this suite issues session and business writes through the Playwright
+// `request` fixture. Fail closed before any test body can issue one.
+test.beforeEach(() => {
+  assertWriteAllowed('authz-session-isolation writes');
+});
 
 /**
  * P6-04 — A6 / A7 / A8 (auth, session lifecycle, tenant isolation).
