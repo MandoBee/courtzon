@@ -19,24 +19,69 @@ interface OrgOption {
   name: string;
 }
 
+/**
+ * D-02-A: safe percentage for the 7d/30d KPI delta.
+ * Returns '0%' for zero/negative/non-finite denominators so the UI can never
+ * render "NaN%" or "Infinity%".
+ */
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function formatKpiDelta(last7d: unknown, last30d: unknown): string {
+  const current = toFiniteNumber(last7d) ?? 0;
+  const base = toFiniteNumber(last30d);
+  if (base === null || base <= 0) return '0%';
+  return `${((current / base) * 100).toFixed(0)}%`;
+}
+
+/**
+ * D-02-C: axis label from an API date string without parsing into a local Date
+ * (avoids timezone shifts). ISO timestamps and date-only strings both yield the
+ * calendar `MM-DD`; month keys yield `MM`. Null/invalid values never throw.
+ */
+function formatAxisLabel(value: unknown, isMonth: boolean): string {
+  if (typeof value !== 'string') return '';
+  const raw = value.trim();
+  if (!raw) return '';
+  if (isMonth) {
+    const month = /^(\d{4})-(\d{2})/.exec(raw);
+    return month ? month[2] : raw.slice(-2);
+  }
+  const date = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (date) return `${date[2]}-${date[3]}`;
+  return raw.length > 5 ? raw.slice(5, 10) : raw;
+}
+
 function BarChart({ data, xKey, yKey, height = 200 }: { data: any[]; xKey: string; yKey: string; height?: number }) {
   if (!data || data.length === 0) return <div className="text-sm text-[var(--color-text-muted)]">No data</div>;
   const maxVal = Math.max(...data.map((d) => Number(d[yKey])));
+  const safeMax = Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 0;
   const barWidth = Math.max(4, Math.min(24, Math.floor(600 / data.length)));
 
   return (
     <div className="flex items-end gap-1" style={{ height }}>
       {data.map((d, i) => {
         const val = Number(d[yKey]);
-        const pct = maxVal > 0 ? (val / maxVal) * 100 : 0;
+        const safeVal = Number.isFinite(val) && val > 0 ? val : 0;
+        const pct = safeMax > 0 ? (safeVal / safeMax) * 100 : 0;
         return (
-          <div key={i} className="flex flex-col items-center flex-1" title={`${d[xKey]}: ${val}`}>
-            <div
-              className="w-full rounded-t bg-[var(--color-primary)]/70 hover:bg-[var(--color-primary)] transition-colors"
-              style={{ height: `${pct}%`, minHeight: val > 0 ? 4 : 0, maxWidth: barWidth }}
-            />
+          <div key={i} className="flex h-full min-w-0 flex-1 flex-col items-center" title={`${d[xKey]}: ${val}`}>
+            {/* D-02-B: definite-height plot area so percentage bar heights scale. */}
+            <div className="flex w-full flex-1 items-end" data-testid="bi-bar-track">
+              <div
+                data-testid="bi-bar"
+                className="mx-auto w-full rounded-t bg-[var(--color-primary)]/70 hover:bg-[var(--color-primary)] transition-colors"
+                style={{ height: `${pct}%`, minHeight: safeVal > 0 ? 4 : 0, maxWidth: barWidth }}
+              />
+            </div>
             <span className="text-[10px] text-[var(--color-text-muted)] mt-1 truncate w-full text-center">
-              {xKey === 'month' ? d[xKey].slice(-2) : d[xKey]?.slice(5) ?? ''}
+              {formatAxisLabel(d[xKey], xKey === 'month')}
             </span>
           </div>
         );
@@ -123,7 +168,7 @@ export default function BIDashboardPage() {
         {dashboardData && (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <KpiCard label="Revenue (30d)" value={rev?.last30d ?? 0} sub={`7d: ${((rev?.last7d ?? 0) / (rev?.last30d ?? 1) * 100).toFixed(0)}%`} />
+              <KpiCard label="Revenue (30d)" value={rev?.last30d ?? 0} sub={`7d: ${formatKpiDelta(rev?.last7d, rev?.last30d)}`} />
               <KpiCard label="Bookings (30d)" value={bks?.last30d ?? 0} sub={`Today: ${bks?.today ?? 0}`} />
               <KpiCard label="Active Users" value={dashboardData.activeUsers ?? 0} />
               {!selectedOrg && <KpiCard label="Active Orgs" value={dashboardData.activeOrganisations ?? 0} />}
