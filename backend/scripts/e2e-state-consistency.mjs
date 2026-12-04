@@ -34,7 +34,7 @@ function hashPassword(password) {
   return `$pbkdf2-sha512$${toB64url(Buffer.concat([v, it, kl, salt, hash]))}`;
 }
 
-const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3' });
 
 async function api(method, path, { token, body, cookies } = {}) {
   const res = await fetch(API + path, {

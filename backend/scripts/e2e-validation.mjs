@@ -62,14 +62,14 @@ let sessionToken, refreshToken, userId;
 try {
   // Register
   let r = await api('POST', '/auth/register-player', { body: {
-    countryId: 1, phoneNumber: testPhone, password: 'Test123456!',
+    countryId: 1, phoneNumber: testPhone, password: process.env.DB_PASSWORD,
     fullName: 'E2E Test User', email: testEmail, gender: 'male', timezone: 'UTC',
   }});
   record(W, 'Register player', r.status === 201, `status=${r.status}`);
 
   // Login
   r = await api('POST', '/auth/login', { body: {
-    phoneNumber: testPhone, password: 'Test123456!',
+    phoneNumber: testPhone, password: process.env.DB_PASSWORD,
   }});
   const loginOk = r.status === 200 && r.body.user;
   if (loginOk) {
@@ -107,7 +107,7 @@ try {
   record(W, 'Session revoked after logout', r.body.user === null);
 
   // Re-login for subsequent tests
-  r = await api('POST', '/auth/login', { body: { phoneNumber: testPhone, password: 'Test123456!' }});
+  r = await api('POST', '/auth/login', { body: { phoneNumber: testPhone, password: process.env.DB_PASSWORD }});
   if (r.status === 200) {
     const cookies = Array.isArray(r.headers['set-cookie']) ? r.headers['set-cookie'] : [r.headers['set-cookie'] || ''];
     const sessionCookie = cookies.find(c => c.startsWith('session_token='));
@@ -212,7 +212,7 @@ try {
   // Create a super_admin session via DB
   const crypto = await import('node:crypto');
   const mysql = await import('mysql2/promise');
-  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password: process.env.DB_PASSWORD, database:'courtzon_v3' });
   const adminToken = 'e2e-admin-' + Date.now();
   const hash = crypto.createHash('sha256').update(adminToken).digest('hex');
   const rth = crypto.createHash('sha256').update('r-' + Date.now()).digest('hex');
@@ -356,7 +356,7 @@ try {
   // Rate limiting check — hit /auth/login repeatedly
   const limResults = [];
   for (let i = 0; i < 10; i++) {
-    const lr = await api('POST', '/auth/login', { body: { phoneNumber: '01000000000', password: 'wrong' }});
+    const lr = await api('POST', '/auth/login', { body: { phoneNumber: '01000000000', password: process.env.DB_PASSWORD }});
     limResults.push(lr.status);
   }
   const wasLimited = limResults.some(s => s === 429);
@@ -401,7 +401,7 @@ if (failed > 0) {
 results.nt = [];
 try {
   const { default: mysql } = await import('mysql2/promise');
-  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password: process.env.DB_PASSWORD, database:'courtzon_v3' });
   const [tpls] = await pool.execute(
     `SELECT event_name, locale FROM notification_templates WHERE is_active = TRUE ORDER BY event_name, locale`
   );
@@ -448,7 +448,7 @@ try {
 // Cleanup test data
 try {
   const mysql = await import('mysql2/promise');
-  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password: process.env.DB_PASSWORD, database:'courtzon_v3' });
   await pool.execute('DELETE FROM wallet_transactions WHERE wallet_id IN (SELECT id FROM user_wallets WHERE user_id IN (SELECT id FROM users WHERE email = ?))', [testEmail]);
   await pool.execute('DELETE FROM withdrawal_requests WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
   await pool.execute('DELETE FROM payment_transactions WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);

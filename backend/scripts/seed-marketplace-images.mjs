@@ -18,7 +18,7 @@ const DB = {
   host: process.env.DB_HOST || 'mysql',
   port: parseInt(process.env.DB_PORT || '3306'),
   user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || 'courtzon2026',
+  password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME || 'courtzon_v3',
 };
 

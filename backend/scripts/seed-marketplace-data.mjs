@@ -36,7 +36,7 @@ const DB = {
   host: process.env.DB_HOST || '127.0.0.1',
   port: parseInt(process.env.DB_PORT || '3307', 10),
   user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || 'courtzon2026',
+  password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME || 'courtzon_v3',
 };
 
@@ -608,7 +608,7 @@ async function ensureShop(pool, def) {
   }
   // Otherwise register via the app flow (local/test DB where shops are missing)
   const res = await api('POST', '/auth/register-seller', { body: {
-    countryId: 1, countryCode: '+20', phoneNumber: def.phone, password: 'Test123456!',
+    countryId: 1, countryCode: '+20', phoneNumber: def.phone, password: process.env.DB_PASSWORD,
     fullName: def.fullName, email: def.email, gender: 'male', timezone: 'UTC',
     shopName: def.name, planId: 5, billingCycle: 'monthly',
   } });

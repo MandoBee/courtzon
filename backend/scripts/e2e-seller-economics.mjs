@@ -20,7 +20,7 @@ registerManualWritePolicy({
 installGuardedFetch();
 
 const API = 'http://localhost:3000';
-const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3' });
 
 function toBase64url(buffer) {
   return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');

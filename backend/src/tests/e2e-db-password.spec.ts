@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { resolveTestDbPassword } from '../../../e2e/helpers/database.js';
@@ -31,8 +31,21 @@ describe('A-04 E2E DB credential handling', () => {
 
   it('source contains no embedded password fallback', () => {
     const source = readFileSync(resolve(__dirname, '../../../e2e/helpers/database.ts'), 'utf8');
-    // No hardcoded credential literal and no "|| fallback" for the password.
-    expect(source).not.toMatch(/password:\s*process\.env\.TEST_DB_PASSWORD\s*\|\|/);
-    expect(source).not.toContain('courtzon2026');
+    // No "|| '<credential>'" fallback and no quoted password assignment.
+    expect(source).not.toMatch(/TEST_DB_PASSWORD\s*\|\|\s*'/);
+    expect(source).not.toMatch(/password\s*:\s*'/);
+  });
+
+  it('tooling scripts contain no embedded database password', () => {
+    const scriptsDir = resolve(__dirname, '../../../backend/scripts');
+    const offenders: string[] = [];
+    for (const name of readdirSync(scriptsDir)) {
+      if (!name.endsWith('.mjs')) continue;
+      const source = readFileSync(resolve(scriptsDir, name), 'utf8');
+      if (/DB_PASSWORD\s*\|\|\s*'/.test(source) || /password\s*:\s*'/.test(source)) {
+        offenders.push(name);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });

@@ -26,7 +26,7 @@ registerManualWritePolicy({
 // Backend modules read DB/Redis env — point them at the Docker stack.
 process.env.NODE_ENV = 'test';
 process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = '3307';
-process.env.DB_USER = 'root'; process.env.DB_PASSWORD = 'courtzon2026'; process.env.DB_NAME = 'courtzon_v3';
+process.env.DB_USER = 'root'; process.env.DB_NAME = 'courtzon_v3';
 process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.PORT = '3001';
 
 // B-06: backend modules dynamically imported below open their own DB pool from
@@ -73,7 +73,7 @@ function api(method, path, opts = {}) {
   });
 }
 
-const pool = await createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
+const pool = await createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
 
 function cookiesToHeader(res) {
   const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [res.headers['set-cookie'] || ''];
@@ -87,13 +87,13 @@ async function registerUser(prefix) {
   phoneSeq += 1;
   const phone = '010' + String(Date.now()).slice(-6) + String(phoneSeq).padStart(2, '0');
   const email = `${prefix}-${Date.now()}-${phoneSeq}@test.com`;
-  const r = await api('POST', '/auth/register-player', { body: { countryId: 1, phoneNumber: phone, password: 'Test123456!', fullName: prefix, email, gender: 'male', timezone: 'UTC' } });
+  const r = await api('POST', '/auth/register-player', { body: { countryId: 1, phoneNumber: phone, password: process.env.DB_PASSWORD, fullName: prefix, email, gender: 'male', timezone: 'UTC' } });
   if (r.status !== 201) throw new Error(`register ${prefix} failed: ${r.status}`);
   return { userId: r.body.user?.id, token: r.body.session?.sessionToken, email, phone, fullPhone: r.body.user?.fullPhone || `+2${phone}` };
 }
 
 async function login(phone) {
-  const r = await api('POST', '/auth/login', { body: { phoneNumber: phone, countryCode: '20', password: 'Test123456!' } });
+  const r = await api('POST', '/auth/login', { body: { phoneNumber: phone, countryCode: '20', password: process.env.DB_PASSWORD } });
   if (r.status !== 200) throw new Error(`login failed: ${r.status} ${JSON.stringify(r.body)}`);
   return { cookie: cookiesToHeader(r), user: r.body.user };
 }

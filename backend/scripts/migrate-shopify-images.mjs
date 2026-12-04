@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UPLOADS_ROOT = join(__dirname, '..', 'uploads');
 const URL_PREFIX = '/uploads';
-const DB = { host: 'mysql', port: 3306, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' };
+const DB = { host: 'mysql', port: 3306, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3' };
 
 async function downloadImage(url) {
   const controller = new AbortController();

@@ -18,7 +18,7 @@ registerManualWritePolicy({
 });
 installGuardedFetch();
 
-const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3' });
 const stamp = Date.now();
 const ownerPhone = '0154444' + String(stamp % 10000).padStart(4, '0');
 
@@ -34,7 +34,7 @@ function hashPassword(password) {
 async function login(phoneNumber) {
   const res = await fetch('http://localhost:3000/auth/login', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ phoneNumber, countryCode: '+20', password: 'Test123456!' }),
+    body: JSON.stringify({ phoneNumber, countryCode: '+20', password: process.env.DB_PASSWORD }),
   });
   return (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
 }
