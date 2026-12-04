@@ -8,6 +8,7 @@
  */
 import { test, expect, request, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { guardedLogin } from '../../helpers/session-gate';
 
 const ENV_PATH = process.env.C7_ENV_PATH || '.env.c7.local';
 const API = process.env.BACKEND_URL || 'http://localhost:3000';
@@ -35,8 +36,11 @@ function credentials(): Record<string, string> {
 
 async function sessionPage(browser: Browser, env: Record<string, string>, key: string) {
   const ctx = await request.newContext({ baseURL: API });
-  const login = await ctx.post('/auth/login', {
-    data: { phoneNumber: env[`C7_${key}_PHONE`], password: env[`C7_${key}_PASSWORD`], countryCode: '+20' },
+  // B-02: gate the session write before the transport is invoked.
+  const login = await guardedLogin(ctx, {
+    phoneNumber: env[`C7_${key}_PHONE`],
+    password: env[`C7_${key}_PASSWORD`],
+    countryCode: '+20',
   });
   expect(login.status(), `login ${key}`).toBe(200);
   const body = await login.json();

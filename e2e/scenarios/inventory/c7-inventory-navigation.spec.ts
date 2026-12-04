@@ -9,6 +9,7 @@
  */
 import { test, expect, request, type Browser } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { guardedLogin } from '../../helpers/session-gate';
 import { fileURLToPath } from 'node:url';
 
 const ENV_PATH = process.env.C7_ENV_PATH || fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
@@ -76,9 +77,8 @@ async function session(browser: Browser, key: string, role: string) {
   expect(password, `credential config for ${role}`).toBeTruthy();
 
   const apiContext = await request.newContext({ baseURL: API });
-  const login = await apiContext.post('/auth/login', {
-    data: { phoneNumber: phone, password, countryCode: '+20' },
-  });
+  // B-02: gate the session write before the transport is invoked.
+  const login = await guardedLogin(apiContext, { phoneNumber: phone, password, countryCode: '+20' });
   expect(login.status(), `login status for ${role}`).toBe(200);
   const body = await login.json();
   const actorId = Number(body.user?.id ?? body.data?.user?.id);

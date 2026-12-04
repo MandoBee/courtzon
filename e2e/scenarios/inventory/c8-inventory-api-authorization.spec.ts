@@ -12,6 +12,7 @@
 import { test, expect, request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { guardedLogin } from '../../helpers/session-gate';
 
 const ENV_PATH = process.env.C7_ENV_PATH || fileURLToPath(new URL('../../../.env.c7.local', import.meta.url));
 const API = process.env.BACKEND_URL || 'http://localhost:3000';
@@ -120,9 +121,8 @@ test('C8 — Inventory API authorization matrix (7 roles x 13 GET endpoints)', a
 
     const ctx = await request.newContext({ baseURL: API });
     try {
-      const login = await ctx.post('/auth/login', {
-        data: { phoneNumber: phone, password, countryCode: '+20' },
-      });
+      // B-02: gate the session write before the transport is invoked.
+      const login = await guardedLogin(ctx, { phoneNumber: phone, password, countryCode: '+20' });
       expect(login.status(), `login status for ${role}`).toBe(200);
       const loginBody = await login.json();
       const actorId = Number(loginBody.user?.id ?? loginBody.data?.user?.id);
