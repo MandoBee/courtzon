@@ -62,14 +62,14 @@ let sessionToken, refreshToken, userId;
 try {
   // Register
   let r = await api('POST', '/auth/register-player', { body: {
-    countryId: 1, phoneNumber: testPhone, password: process.env.DB_PASSWORD,
+    countryId: 1, phoneNumber: testPhone, password: 'Test123456!',
     fullName: 'E2E Test User', email: testEmail, gender: 'male', timezone: 'UTC',
   }});
   record(W, 'Register player', r.status === 201, `status=${r.status}`);
 
   // Login
   r = await api('POST', '/auth/login', { body: {
-    phoneNumber: testPhone, password: process.env.DB_PASSWORD,
+    phoneNumber: testPhone, password: 'Test123456!',
   }});
   const loginOk = r.status === 200 && r.body.user;
   if (loginOk) {
@@ -107,7 +107,7 @@ try {
   record(W, 'Session revoked after logout', r.body.user === null);
 
   // Re-login for subsequent tests
-  r = await api('POST', '/auth/login', { body: { phoneNumber: testPhone, password: process.env.DB_PASSWORD }});
+  r = await api('POST', '/auth/login', { body: { phoneNumber: testPhone, password: 'Test123456!' }});
   if (r.status === 200) {
     const cookies = Array.isArray(r.headers['set-cookie']) ? r.headers['set-cookie'] : [r.headers['set-cookie'] || ''];
     const sessionCookie = cookies.find(c => c.startsWith('session_token='));
@@ -356,7 +356,7 @@ try {
   // Rate limiting check — hit /auth/login repeatedly
   const limResults = [];
   for (let i = 0; i < 10; i++) {
-    const lr = await api('POST', '/auth/login', { body: { phoneNumber: '01000000000', password: process.env.DB_PASSWORD }});
+    const lr = await api('POST', '/auth/login', { body: { phoneNumber: '01000000000', password: 'wrong' }});
     limResults.push(lr.status);
   }
   const wasLimited = limResults.some(s => s === 429);

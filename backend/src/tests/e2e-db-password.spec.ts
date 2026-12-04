@@ -42,9 +42,17 @@ describe('A-04 E2E DB credential handling', () => {
     for (const name of readdirSync(scriptsDir)) {
       if (!name.endsWith('.mjs')) continue;
       const source = readFileSync(resolve(scriptsDir, name), 'utf8');
-      if (/DB_PASSWORD\s*\|\|\s*'/.test(source) || /password\s*:\s*'/.test(source)) {
-        offenders.push(name);
-      }
+      const quotedDbPassword =
+        /DB_PASSWORD\s*\|\|\s*'/.test(source) ||
+        /process\.env\.DB_PASSWORD\s*=\s*'/.test(source) ||
+        source
+          .split('\n')
+          .some(
+            (line) =>
+              /createGuardedPool\(|const DB\s*=\s*\{/.test(line) &&
+              /password\s*:\s*'/.test(line),
+          );
+      if (quotedDbPassword) offenders.push(name);
     }
     expect(offenders).toEqual([]);
   });

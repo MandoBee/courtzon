@@ -87,13 +87,13 @@ async function registerUser(prefix) {
   phoneSeq += 1;
   const phone = '010' + String(Date.now()).slice(-6) + String(phoneSeq).padStart(2, '0');
   const email = `${prefix}-${Date.now()}-${phoneSeq}@test.com`;
-  const r = await api('POST', '/auth/register-player', { body: { countryId: 1, phoneNumber: phone, password: process.env.DB_PASSWORD, fullName: prefix, email, gender: 'male', timezone: 'UTC' } });
+  const r = await api('POST', '/auth/register-player', { body: { countryId: 1, phoneNumber: phone, password: 'Test123456!', fullName: prefix, email, gender: 'male', timezone: 'UTC' } });
   if (r.status !== 201) throw new Error(`register ${prefix} failed: ${r.status}`);
   return { userId: r.body.user?.id, token: r.body.session?.sessionToken, email, phone, fullPhone: r.body.user?.fullPhone || `+2${phone}` };
 }
 
 async function login(phone) {
-  const r = await api('POST', '/auth/login', { body: { phoneNumber: phone, countryCode: '20', password: process.env.DB_PASSWORD } });
+  const r = await api('POST', '/auth/login', { body: { phoneNumber: phone, countryCode: '20', password: 'Test123456!' } });
   if (r.status !== 200) throw new Error(`login failed: ${r.status} ${JSON.stringify(r.body)}`);
   return { cookie: cookiesToHeader(r), user: r.body.user };
 }

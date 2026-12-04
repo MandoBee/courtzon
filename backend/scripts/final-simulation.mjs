@@ -633,7 +633,7 @@ async function phaseA() {
   rec(A, 'A-01', 'Valid login returns session cookie', ok.status === 200 && !!ok.cookie ? 'PASS' : 'FAIL', `status=${ok.status}`);
 
   // invalid password
-  const bad = await api('POST', '/auth/login', null, { phoneNumber: ADMIN_PHONE, countryCode: '+20', password: process.env.DB_PASSWORD });
+  const bad = await api('POST', '/auth/login', null, { phoneNumber: ADMIN_PHONE, countryCode: '+20', password: 'WrongPassword!1' });
   rec(A, 'A-02', 'Invalid password rejected', bad.status === 401 ? 'PASS' : 'FAIL', `status=${bad.status}`);
 
   // unauthenticated access (the public /auth/me bootstrap endpoint must never leak a user)
@@ -696,13 +696,13 @@ async function phaseA() {
   // registration validation: duplicate phone / weak password
   const dup = await api('POST', '/auth/register-player', null, {
     countryId: 1, phoneNumber: state.created.players[0].phone.replace(/\D/g, '').slice(-11),
-    password: process.env.DB_PASSWORD, fullName: 'SIM Duplicate', email: `sim.dup.${Date.now()}@courtzon.test`, gender: 'male', timezone: 'UTC',
+    password: 'ValidPass#2026', fullName: 'SIM Duplicate', email: `sim.dup.${Date.now()}@courtzon.test`, gender: 'male', timezone: 'UTC',
   });
   rec(A, 'A-12', 'Duplicate phone registration rejected', [400, 409, 422].includes(dup.status) ? 'PASS' : 'FAIL', `status=${dup.status}`);
 
   const weak = await api('POST', '/auth/register-player', null, {
     countryId: 1, phoneNumber: `0109999${String(Date.now()).slice(-4)}`,
-    password: process.env.DB_PASSWORD, fullName: 'SIM Weak', email: `sim.weak.${Date.now()}@courtzon.test`, gender: 'male', timezone: 'UTC',
+    password: '123', fullName: 'SIM Weak', email: `sim.weak.${Date.now()}@courtzon.test`, gender: 'male', timezone: 'UTC',
   });
   rec(A, 'A-13', 'Weak password rejected by validation', [400, 422].includes(weak.status) ? 'PASS' : 'FAIL', `status=${weak.status}`);
 
@@ -727,7 +727,7 @@ async function phaseA() {
   const sellerPhone = `0109998${String(Date.now()).slice(-4)}`;
   const sellerEmail = `sim.pending.seller.${Date.now()}@courtzon.test`;
   const regSeller = await api('POST', '/auth/register-seller', null, {
-    countryId: 1, phoneNumber: sellerPhone, password: process.env.DB_PASSWORD, fullName: 'SIM Pending Seller',
+    countryId: 1, phoneNumber: sellerPhone, password: 'SellerPass#2026', fullName: 'SIM Pending Seller',
     email: sellerEmail, gender: 'male', timezone: 'UTC', shopName: `SIM Pending Shop ${Date.now()}`,
   });
   rec(A, 'A-16', 'Seller self-registration accepted', [200, 201].includes(regSeller.status) ? 'PASS' : 'FAIL', `status=${regSeller.status}`);
@@ -1532,7 +1532,7 @@ async function phaseH() {
   const invalid = [
     await api('POST', '/bookings', pl.cookie, { branchId: -1, resourceId: -1, bookingDate: 'not-a-date', startTime: '99:99', endTime: '00:00' }),
     await api('POST', '/marketplace/cart', pl.cookie, { productId: -5, quantity: -2 }),
-    await api('POST', '/auth/login', null, { phoneNumber: '1', password: process.env.DB_PASSWORD }),
+    await api('POST', '/auth/login', null, { phoneNumber: '1', password: 'x' }),
   ];
   rec(H, 'H-03', 'Malformed payloads rejected with 4xx', invalid.every((r) => r.status >= 400 && r.status < 500) ? 'PASS' : 'FAIL', invalid.map((r) => r.status).join(','));
 

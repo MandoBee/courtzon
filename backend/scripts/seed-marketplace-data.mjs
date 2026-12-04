@@ -608,7 +608,7 @@ async function ensureShop(pool, def) {
   }
   // Otherwise register via the app flow (local/test DB where shops are missing)
   const res = await api('POST', '/auth/register-seller', { body: {
-    countryId: 1, countryCode: '+20', phoneNumber: def.phone, password: process.env.DB_PASSWORD,
+    countryId: 1, countryCode: '+20', phoneNumber: def.phone, password: 'Test123456!',
     fullName: def.fullName, email: def.email, gender: 'male', timezone: 'UTC',
     shopName: def.name, planId: 5, billingCycle: 'monthly',
   } });
