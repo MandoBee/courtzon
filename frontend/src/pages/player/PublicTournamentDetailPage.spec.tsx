@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import PublicTournamentDetailPage from './PublicTournamentDetailPage';
@@ -31,8 +31,12 @@ const PUBLIC_TOURNAMENT = {
   venue: null,
 };
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(
+  qc: QueryClient = new QueryClient({
+    // Mirrors the query's own policy: one zero-delay transient retry.
+    defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+  }),
+) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/tournaments/public/1']}>
@@ -62,7 +66,11 @@ describe('PublicTournamentDetailPage — F-02 error handling (UX-15B)', () => {
   });
 
   it('recovers via Retry (successful refetch renders the detail)', async () => {
-    __state.getMock.mockRejectedValueOnce(new Error('Network Error'));
+    // The query retries once automatically; fail both attempts, then succeed
+    // when the user presses Retry.
+    __state.getMock
+      .mockRejectedValueOnce(new Error('Network Error'))
+      .mockRejectedValueOnce(new Error('Network Error'));
     renderPage();
 
     expect(await screen.findByText('Unable to load this tournament. Please try again.')).toBeTruthy();
@@ -79,6 +87,35 @@ describe('PublicTournamentDetailPage — F-02 error handling (UX-15B)', () => {
     expect(await screen.findByText('This tournament is unavailable or not public.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('Unable to load this tournament. Please try again.')).toBeNull();
+  });
+
+  it('D-01: HTTP 404 is not retried even when the default policy retries once', async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    __state.getMock.mockRejectedValue({ response: { status: 404 } });
+    renderPage(qc);
+
+    // Terminal state renders without waiting for a retry cycle.
+    expect(await screen.findByText('This tournament is unavailable or not public.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    await waitFor(() => expect(__state.getMock).toHaveBeenCalledTimes(1));
+    // Give any (unexpected) retry a chance to fire, then re-assert.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(__state.getMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('D-01: transient failures keep the one-retry budget before the Retry state', async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    __state.getMock.mockRejectedValue(new Error('Network Error'));
+    renderPage(qc);
+
+    expect(await screen.findByText('Unable to load this tournament. Please try again.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(__state.getMock).toHaveBeenCalledTimes(2);
   });
 
   it('success with no tournament data: keeps the unavailable state (no Retry)', async () => {

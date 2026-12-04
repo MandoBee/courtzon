@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { publicTournamentApi } from '../../services/tournament';
+import { retryUnlessNotFound } from '../../lib/queryClient';
 import { Card, Spinner, Button } from '../../components/ui';
 import { useTranslation } from '../../i18n';
 import { TournamentBracket } from '../../components/tournaments/TournamentBracket';
@@ -38,6 +39,9 @@ export default function PublicTournamentDetailPage() {
     queryKey: ['public-tournament', tid],
     queryFn: () => publicTournamentApi.get(tid),
     enabled: Number.isFinite(tid),
+    // D-01: a 404 is a terminal "not found/not public" answer and must render
+    // immediately; transient failures keep the default one-retry budget.
+    retry: retryUnlessNotFound,
   });
 
   if (isLoading || !Number.isFinite(tid)) {
