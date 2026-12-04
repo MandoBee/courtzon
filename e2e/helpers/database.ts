@@ -12,11 +12,26 @@ const DB_CONFIG = {
   host: process.env.TEST_DB_HOST || '127.0.0.1',
   port: Number(process.env.TEST_DB_PORT) || 3307,
   user: process.env.TEST_DB_USER || 'root',
-  password: process.env.TEST_DB_PASSWORD || 'courtzon2026',
   database: process.env.TEST_DB_NAME || 'courtzon_v3',
   charset: 'utf8mb4',
   timezone: '+00:00',
 };
+
+/**
+ * A-04: no database credential is embedded in source. The E2E helper requires
+ * the caller/environment to provide TEST_DB_PASSWORD and fails closed when it
+ * is missing. (The policy gate above still rejects every E2E target, so this is
+ * defensive only.)
+ */
+export function resolveTestDbPassword(): string {
+  const password = process.env.TEST_DB_PASSWORD;
+  if (typeof password !== 'string' || password.trim().length === 0) {
+    throw new Error(
+      'TEST_DB_PASSWORD is required for E2E database access; no default credential is embedded.',
+    );
+  }
+  return password;
+}
 
 let pool: mysql.Pool | null = null;
 
@@ -27,6 +42,7 @@ export async function connect(): Promise<mysql.Pool> {
   if (pool) return pool;
   pool = mysql.createPool({
     ...DB_CONFIG,
+    password: resolveTestDbPassword(),
     connectionLimit: 5,
     waitForConnections: true,
   });
