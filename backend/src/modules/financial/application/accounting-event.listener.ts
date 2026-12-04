@@ -2309,6 +2309,11 @@ async function postPrizeRefundAccounting(awardId: number): Promise<void> {
   }
 }
 
+// D-06: every accounting handler below MUST propagate posting failures to the
+// durable replay worker (throw) instead of only logging them. A swallowed
+// error made the subscriber record the event as processed and permanently
+// lose the journal (Booking #39 / Settlement #4 investigation). ER_DUP_ENTRY
+// remains an idempotent success (the posting already exists).
 export function registerAccountingEventListeners(): void {
   // Idempotent: registering twice would duplicate every in-memory handler and
   // fire each domain event multiple times (the event bus does not await
@@ -2457,6 +2462,7 @@ export function registerAccountingEventListeners(): void {
         return;
       }
       log.error({ err, eventType: data.referenceType }, 'Accounting event failed');
+      throw err;
     }
   });
 
@@ -2584,6 +2590,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Accounting refund event failed');
+      throw err;
     }
   });
 
@@ -2662,6 +2669,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate allocation refund entry — idempotent skip'); return; }
       log.error({ err }, 'Allocation refund accounting failed');
+      throw err;
     }
   });
 
@@ -2699,6 +2707,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Marketplace start-processing (cash) accounting failed');
+      throw err;
     }
   });
 
@@ -2739,6 +2748,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Marketplace refund accounting failed');
+      throw err;
     }
   });
 
@@ -2759,6 +2769,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Marketplace cancel accounting failed');
+      throw err;
     }
   });
 
@@ -2780,6 +2791,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Withdrawal request accounting failed');
+      throw err;
     }
   });
 
@@ -2799,6 +2811,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Withdrawal completion accounting failed');
+      throw err;
     }
   });
 
@@ -2822,6 +2835,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Payment gateway settlement accounting failed');
+      throw err;
     }
   });
 
@@ -2841,6 +2855,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err }, 'Payment gateway settlement reversal accounting failed');
+      throw err;
     }
   });
 
@@ -2951,6 +2966,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err, bookingId: data.bookingId }, 'Booking paid accounting failed');
+      throw err;
     }
   });
 
@@ -2964,6 +2980,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err, bookingId: data.bookingId }, 'Booking refund accounting failed');
+      throw err;
     }
   });
 
@@ -2981,6 +2998,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err, awardId: data.awardId }, 'Prize award accounting failed');
+      throw err;
     }
   });
 
@@ -2992,6 +3010,7 @@ export function registerAccountingEventListeners(): void {
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') { log.info({ err: err.message }, 'Duplicate — skip'); return; }
       log.error({ err, awardId: data.awardId }, 'Prize refund accounting failed');
+      throw err;
     }
   });
 

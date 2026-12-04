@@ -138,6 +138,7 @@ import { postAccountingEvent, registerAccountingEventListeners, registerAccounti
 import { registerRefundAccountingListeners } from '../application/refund-accounting.listener.js';
 import { glProjectionService } from '../application/gl-projection.service.js';
 import { accountingEngineService } from '../application/accounting-engine.service.js';
+import { bookingAccounting } from '../application/booking-accounting.service.js';
 
 const BASE_ARGS = [
   'booking_card_payment',
@@ -161,6 +162,8 @@ function reset(clearHandlers = false) {
   state.failNextWith = null;
   if (clearHandlers) state.handlers = {};
   vi.clearAllMocks();
+  // Default economics: no booking payload resolves unless a test opts in.
+  vi.mocked(bookingAccounting.resolveBookingEconomics).mockResolvedValue(null);
 }
 
 describe('P5-07 postAccountingEvent — concurrent duplicate race', () => {
@@ -479,6 +482,105 @@ describe('Refund Engine accounting replay — institution-scoped liability/payou
 
     expect(state.subscriptions).toContain('refund:case-approved');
     expect(state.subscriptions).toContain('refund:payout-confirmed');
+  });
+});
+
+describe('D-06 accounting posting failures propagate to the durable replay', () => {
+  beforeAll(() => {
+    registerAccountingEventListeners();
+    registerRefundAccountingListeners();
+  });
+  beforeEach(() => reset());
+
+  const economics = {
+    bookingId: 39,
+    organisationId: 39,
+    grossAmount: 100,
+    taxAmount: 0,
+    commissionAmount: 20,
+    coachAmount: 0,
+    orgAmount: 80,
+    paymentMethod: 'card',
+    seriesId: null,
+  } as any;
+
+  const paymentSucceededPayload = {
+    paymentId: 9001,
+    referenceType: 'booking',
+    referenceId: 39,
+    amount: 100,
+    metadata: { paymentMethod: 'card', currency: 'EGP' },
+  };
+
+  it('payment:succeeded rejects when the booking posting fails; the retry posts both legs once', async () => {
+    vi.mocked(bookingAccounting.resolveBookingEconomics).mockResolvedValue(economics);
+    const handler = state.handlers['payment:succeeded'];
+    state.failNextWith = new Error('No accounting period found for date 2026-12-02');
+
+    await expect(handler(paymentSucceededPayload)).rejects.toThrow('No accounting period found for date 2026-12-02');
+    expect(state.writes).toEqual([]);
+    expect(state.posted.size).toBe(0);
+
+    // The durable replay retries the same event after the period is opened.
+    await expect(handler(paymentSucceededPayload)).resolves.toBeUndefined();
+    expect(state.writes).toEqual(['booking_card_payment', 'booking_org_receivable']);
+    expect(state.posted.size).toBe(2);
+  });
+
+  it('duplicate delivery after a successful booking payment posts nothing twice', async () => {
+    vi.mocked(bookingAccounting.resolveBookingEconomics).mockResolvedValue(economics);
+    const handler = state.handlers['payment:succeeded'];
+
+    await handler(paymentSucceededPayload);
+    const writesAfterFirst = [...state.writes];
+    await handler(paymentSucceededPayload);
+
+    expect(writesAfterFirst).toEqual(['booking_card_payment', 'booking_org_receivable']);
+    expect(state.writes).toEqual(writesAfterFirst);
+  });
+
+  it('booking:paid rejects on a posting failure and succeeds on retry', async () => {
+    vi.mocked(bookingAccounting.resolveBookingEconomics).mockResolvedValue({ ...economics, bookingId: 77 });
+    const handler = state.handlers['booking:paid'];
+    state.failNextWith = new Error('GL unavailable');
+
+    await expect(handler({ bookingId: 77, paymentMethod: 'card', currency: 'EGP' })).rejects.toThrow('GL unavailable');
+    expect(state.writes).toEqual([]);
+
+    await handler({ bookingId: 77, paymentMethod: 'card', currency: 'EGP' });
+    expect(state.writes).toEqual(['booking_card_payment', 'booking_org_receivable']);
+  });
+
+  it('wallet:withdrawal-completed rejects on a posting failure and succeeds on retry', async () => {
+    const handler = state.handlers['wallet:withdrawal-completed'];
+    const payload = { withdrawalId: 501, amount: 100, currency: 'EGP' };
+    state.failNextWith = new Error('GL unavailable');
+
+    await expect(handler(payload)).rejects.toThrow('GL unavailable');
+    expect(state.writes).toEqual([]);
+
+    await handler(payload);
+    expect(state.writes).toEqual(['withdrawal_completion']);
+  });
+
+  it('payment:gateway-settled rejects on a posting failure and succeeds on retry', async () => {
+    const handler = state.handlers['payment:gateway-settled'];
+    const payload = { settlementId: 601, gross: 300, net: 290, fee: 10, currency: 'EGP' };
+    state.failNextWith = new Error('GL unavailable');
+
+    await expect(handler(payload)).rejects.toThrow('GL unavailable');
+    expect(state.writes).toEqual([]);
+
+    await handler(payload);
+    expect(state.writes).toEqual(['payment_gateway_settlement']);
+  });
+
+  it('non-accounting handlers keep their non-throwing behavior (payment:failed-event)', async () => {
+    const handler = state.handlers['payment:failed-event'];
+
+    await expect(handler({ paymentId: 1, referenceType: 'booking', reason: 'declined' }))
+      .resolves.toBeUndefined();
+    expect(state.writes).toEqual([]);
   });
 });
 

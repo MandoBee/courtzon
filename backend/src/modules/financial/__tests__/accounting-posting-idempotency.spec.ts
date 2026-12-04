@@ -307,15 +307,17 @@ describe('P4-08 B35 residuals — posting identity and failure recovery', () => 
     expect(state.createdEvents).toEqual(['booking_refund']);
   });
 
-  it('a hard database failure aborts the refund journal and the handler swallows it (no automatic retry)', async () => {
+  it('a hard database failure aborts the refund journal and propagates so the durable replay can retry', async () => {
     vi.mocked(ledgerRepository.createEntries).mockRejectedValueOnce(new Error('database unavailable'));
 
     await expect(
       state.handlers['booking:refunded']({ bookingId: 601, refundAmount: 50, currency: 'EGP' }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow('database unavailable');
 
     // The first posting failed, so the remaining refund postings were never
-    // attempted; the handler logged and completed (B35: no DLQ/replay for it).
+    // attempted. D-06: the handler now rethrows instead of completing, so the
+    // replay worker marks the job failed and does NOT record the event as
+    // processed.
     expect(state.createdEvents).toEqual([]);
     expect(state.emitted).toEqual([]);
     expect(state.updates).toEqual([]);
@@ -324,7 +326,9 @@ describe('P4-08 B35 residuals — posting identity and failure recovery', () => 
 
   it('a manual re-delivery after the failure posts every leg and advances recovery exactly once', async () => {
     vi.mocked(ledgerRepository.createEntries).mockRejectedValueOnce(new Error('database unavailable'));
-    await state.handlers['booking:refunded']({ bookingId: 602, refundAmount: 50, currency: 'EGP' });
+    await expect(
+      state.handlers['booking:refunded']({ bookingId: 602, refundAmount: 50, currency: 'EGP' }),
+    ).rejects.toThrow('database unavailable');
 
     await state.handlers['booking:refunded']({ bookingId: 602, refundAmount: 50, currency: 'EGP' });
 
