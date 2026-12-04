@@ -1,3 +1,18 @@
+import {
+  assertWriteAllowed,
+  installLocalZeroWritePolicy,
+  isWritePolicyRegistered,
+  requiresWritePolicy,
+} from './write-policy';
+
+// B-04: this module is a direct Node `fetch` transport. All consumers are local
+// E2E suites, so the local zero-write policy is installed once unless a caller
+// already registered one explicitly. Any write-capable request then fails
+// closed before `fetch` is invoked.
+if (!isWritePolicyRegistered()) {
+  installLocalZeroWritePolicy('NODE-FETCH-CONSUMERS');
+}
+
 const BASE_URL = process.env.BACKEND_URL || 'http://localhost:3000';
 
 interface CookieJar {
@@ -22,6 +37,12 @@ async function request<T = unknown>(
   body?: unknown,
   cookie?: string,
 ): Promise<{ status: number; headers: Headers; data: T }> {
+  // B-04: evaluate the write policy BEFORE the Node fetch transport. The label
+  // is sanitized (no query string, no body, no headers).
+  if (requiresWritePolicy(method)) {
+    assertWriteAllowed(`${String(method).toUpperCase()} ${path.split('?')[0]}`);
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
