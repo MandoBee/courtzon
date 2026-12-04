@@ -1,5 +1,20 @@
 import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import mysql from 'mysql2/promise';
+import {
+  MANUAL_WRITE_POLICY_TOKEN,
+  registerManualWritePolicy,
+  createGuardedPool,
+  installGuardedFetch,
+} from './lib/manual-write-policy.mjs';
+
+registerManualWritePolicy({
+  mode: 'approved-local',
+  token: MANUAL_WRITE_POLICY_TOKEN,
+  campaign: 'e2e-state-consistency',
+  http: { host: 'localhost', port: 3000 },
+  database: { host: '127.0.0.1', port: 3307, database: 'courtzon_v3' },
+});
+installGuardedFetch();
 
 const API = 'http://localhost:3000';
 const results = [];
@@ -19,7 +34,7 @@ function hashPassword(password) {
   return `$pbkdf2-sha512$${toB64url(Buffer.concat([v, it, kl, salt, hash]))}`;
 }
 
-const pool = mysql.createPool({ host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
 
 async function api(method, path, { token, body, cookies } = {}) {
   const res = await fetch(API + path, {

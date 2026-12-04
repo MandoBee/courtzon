@@ -3,9 +3,24 @@
  */
 import mysql from 'mysql2/promise';
 import { pbkdf2Sync, randomBytes } from 'crypto';
+import {
+  MANUAL_WRITE_POLICY_TOKEN,
+  registerManualWritePolicy,
+  createGuardedPool,
+  installGuardedFetch,
+} from './lib/manual-write-policy.mjs';
+
+registerManualWritePolicy({
+  mode: 'approved-local',
+  token: MANUAL_WRITE_POLICY_TOKEN,
+  campaign: 'e2e-seller-economics',
+  http: { host: 'localhost', port: 3000 },
+  database: { host: '127.0.0.1', port: 3307, database: 'courtzon_v3' },
+});
+installGuardedFetch();
 
 const API = 'http://localhost:3000';
-const pool = mysql.createPool({ host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
 
 function toBase64url(buffer) {
   return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');

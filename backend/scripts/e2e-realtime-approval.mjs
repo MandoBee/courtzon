@@ -2,8 +2,23 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { io } = require('../../frontend/node_modules/socket.io-client/build/cjs/index.js');
 import mysql from 'mysql2/promise';
+import {
+  MANUAL_WRITE_POLICY_TOKEN,
+  registerManualWritePolicy,
+  createGuardedPool,
+  installGuardedFetch,
+} from './lib/manual-write-policy.mjs';
 
-const pool = mysql.createPool({ host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
+registerManualWritePolicy({
+  mode: 'approved-local',
+  token: MANUAL_WRITE_POLICY_TOKEN,
+  campaign: 'e2e-realtime-approval',
+  http: { host: 'localhost', port: 3000 },
+  database: { host: '127.0.0.1', port: 3307, database: 'courtzon_v3' },
+});
+installGuardedFetch();
+
+const pool = createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3' });
 const stamp = Date.now();
 const ownerPhone = '0154444' + String(stamp % 10000).padStart(4, '0');
 

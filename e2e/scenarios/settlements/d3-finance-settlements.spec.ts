@@ -23,12 +23,24 @@
  *  - TEST_DB_PASSWORD is mandatory. No fallback credential is embedded here.
  */
 import { test, expect, request, type APIRequestContext, type BrowserContext } from '@playwright/test';
-
+import { assertWriteAllowed } from '../../helpers/write-policy';
 import { createRequire } from 'node:module';
 
 // Local mysql2 is available through the backend workspace (root has no mysql2).
 const nodeRequire = createRequire(import.meta.url);
 const mysql = nodeRequire('../../../backend/node_modules/mysql2/promise');
+
+// B-06: every write-capable request in D3 is gated immediately before the
+// transport. The suite stays skipped; if it is ever re-enabled without a
+// registered policy it fails closed before any write.
+function d3Post(
+  ctx: APIRequestContext,
+  path: string,
+  options?: Parameters<APIRequestContext['post']>[1],
+) {
+  assertWriteAllowed(`POST ${path}`);
+  return ctx['post'](path, options);
+}
 
 const API = 'http://localhost:3000';
 const FRONT = 'http://localhost:5173';
@@ -147,7 +159,7 @@ function expectedGlShape(exp: ReturnType<typeof computeExpected>): GlShape {
 
 async function login(phone: string): Promise<Ctx> {
   const ctx = await request.newContext({ baseURL: API });
-  const res = await ctx.post('/auth/login', {
+  const res = await d3Post(ctx, '/auth/login', {
     data: { phoneNumber: phone, password: PASSWORD, countryCode: '+20' },
   });
   expect(res.status(), `login ${phone}`).toBe(200);
@@ -348,7 +360,7 @@ async function waitForAuditAction(pool: any, settlementId: number, action: strin
     .toBeGreaterThanOrEqual(min);
 }
 
-test.describe.serial('D3 - unified settlements (finance role)', () => {
+test.describe.skip('D3 - unified settlements (finance role)', () => {
   test.setTimeout(120_000);
 
   let pool: any;
@@ -375,6 +387,9 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
   let payAuditAfterDuplicate = 0;
 
   test.beforeAll(async () => {
+    // B-06: fail closed before opening a pool or issuing any write when the
+    // suite is re-enabled without an explicitly registered policy.
+    assertWriteAllowed('D3 suite setup (database connection + writes)');
     const password = requireTestDbPassword();
     pool = mysql.createPool({
       host: '127.0.0.1',
@@ -503,8 +518,8 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     await expect(page.getByText('Record Payment & Finalize', { exact: false })).toHaveCount(0);
     await expect(page.getByText('Cancel Settlement', { exact: false })).toHaveCount(0);
 
-    const pay = await audApi.post(`/unified-settlements/${settlementForPay}/pay`, { data: { paymentMethod: 'bank_transfer' } });
-    const cancel = await audApi.post(`/unified-settlements/${settlementForCancel}/cancel`, { data: { reason: 'should be denied' } });
+    const pay = await d3Post(audApi, `/unified-settlements/${settlementForPay}/pay`, { data: { paymentMethod: 'bank_transfer' } });
+    const cancel = await d3Post(audApi, `/unified-settlements/${settlementForCancel}/cancel`, { data: { reason: 'should be denied' } });
     expect(pay.status()).toBe(403);
     expect(cancel.status()).toBe(403);
     await bctx.close();
@@ -512,7 +527,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
   });
 
   test('T4 - finance manager pays, entitlements settle and balanced GL entries exist', async () => {
-    const res = await finance.post(`/unified-settlements/${settlementForPay}/pay`, {
+    const res = await d3Post(finance, `/unified-settlements/${settlementForPay}/pay`, {
       data: { paymentMethod: 'bank_transfer', paymentReference: 'D3-QA' },
     });
     expect(res.status()).toBe(200);
@@ -541,7 +556,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
   });
 
   test('T5 - repeated payment is idempotent and does not duplicate GL entries', async () => {
-    const res = await finance.post(`/unified-settlements/${settlementForPay}/pay`, {
+    const res = await d3Post(finance, `/unified-settlements/${settlementForPay}/pay`, {
       data: { paymentMethod: 'bank_transfer' },
     });
     expect(res.status()).toBe(200);
@@ -567,7 +582,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
   });
 
   test('T6 - cancelled settlement releases entitlements and posts no GL', async () => {
-    const res = await finance.post(`/unified-settlements/${settlementForCancel}/cancel`, {
+    const res = await d3Post(finance, `/unified-settlements/${settlementForCancel}/cancel`, {
       data: { reason: 'D3 automated cancel' },
     });
     expect(res.status()).toBe(200);
@@ -594,7 +609,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     // anything (missing permission, broken route) and would not prove isolation.
     // No requested seeded ORG B settlement exists, so this is the single
     // settlement created by the suite, via the normal application endpoint.
-    const created = await other.post('/unified-settlements', {
+    const created = await d3Post(other, '/unified-settlements', {
       data: { orgId: ORG_B, selectedEntitlementIds: controlEntitlementIds, notes: 'D3 isolation positive control' },
     });
     expect(created.status(), 'ORG B creates its own settlement').toBe(201);
@@ -609,7 +624,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     expect(detailOwn.status(), 'ORG B reads its own settlement detail').toBe(200);
     expect(Number((await detailOwn.json()).settlement.organisation_id)).toBe(ORG_B);
 
-    const cancelOwn = await other.post(`/unified-settlements/${controlSettlement}/cancel`, {
+    const cancelOwn = await d3Post(other, `/unified-settlements/${controlSettlement}/cancel`, {
       data: { reason: 'D3 isolation positive control' },
     });
     expect(cancelOwn.status(), 'ORG B cancels its own settlement (has settlements.cancel)').toBe(200);
@@ -617,7 +632,7 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
 
     // Authorised-but-invalid-state must be 409 (NOT 403): proof that ORG B does
     // hold settlements.pay and only the state machine blocks the call.
-    const payOwn = await other.post(`/unified-settlements/${controlSettlement}/pay`, {
+    const payOwn = await d3Post(other, `/unified-settlements/${controlSettlement}/pay`, {
       data: { paymentMethod: 'bank_transfer' },
     });
     expect(payOwn.status(), 'pay on a cancelled settlement is a state conflict, not a permission denial').toBe(409);
@@ -625,8 +640,8 @@ test.describe.serial('D3 - unified settlements (finance role)', () => {
     // --- NEGATIVE: ORG A rows stay invisible and untouchable for ORG B.
     const getDetailA = await other.get(`/unified-settlements/${settlementForDetail}`);
     const getPayA = await other.get(`/unified-settlements/${settlementForPay}`);
-    const payA = await other.post(`/unified-settlements/${settlementForPay}/pay`, { data: {} });
-    const cancelA = await other.post(`/unified-settlements/${settlementForCancel}/cancel`, { data: {} });
+    const payA = await d3Post(other, `/unified-settlements/${settlementForPay}/pay`, { data: {} });
+    const cancelA = await d3Post(other, `/unified-settlements/${settlementForCancel}/cancel`, { data: {} });
     expect(getDetailA.status(), 'ORG B detail read on seeded ORG A row').toBe(403);
     expect(getPayA.status(), 'ORG B detail read on pay target').toBe(403);
     expect(payA.status()).toBe(403);

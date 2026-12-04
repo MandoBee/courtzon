@@ -1,6 +1,20 @@
 // CourtZon Production E2E Validation
 // Tests every major business workflow via HTTP API against the running Docker backend.
 import http from 'node:http';
+import {
+  MANUAL_WRITE_POLICY_TOKEN,
+  registerManualWritePolicy,
+  createGuardedPool,
+  assertHttpRequestAllowed,
+} from './lib/manual-write-policy.mjs';
+
+registerManualWritePolicy({
+  mode: 'approved-local',
+  token: MANUAL_WRITE_POLICY_TOKEN,
+  campaign: 'e2e-validation',
+  http: { host: '127.0.0.1', port: 3000 },
+  database: { host: '127.0.0.1', port: 3307, database: 'courtzon_v3' },
+});
 
 const BASE = 'http://127.0.0.1:3000';
 const PASS = '✅';
@@ -16,6 +30,7 @@ function record(workflow, step, pass, detail = '') {
 
 async function api(method, path, opts = {}) {
   const url = new URL(BASE + path);
+  assertHttpRequestAllowed(method, url);
   if (opts.qs) for (const [k, v] of Object.entries(opts.qs)) url.searchParams.set(k, v);
   const headers = { 'Content-Type': 'application/json', ...opts.headers };
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
@@ -197,7 +212,7 @@ try {
   // Create a super_admin session via DB
   const crypto = await import('node:crypto');
   const mysql = await import('mysql2/promise');
-  const pool = mysql.createPool({ host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
   const adminToken = 'e2e-admin-' + Date.now();
   const hash = crypto.createHash('sha256').update(adminToken).digest('hex');
   const rth = crypto.createHash('sha256').update('r-' + Date.now()).digest('hex');
@@ -386,7 +401,7 @@ if (failed > 0) {
 results.nt = [];
 try {
   const { default: mysql } = await import('mysql2/promise');
-  const pool = mysql.createPool({ host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
   const [tpls] = await pool.execute(
     `SELECT event_name, locale FROM notification_templates WHERE is_active = TRUE ORDER BY event_name, locale`
   );
@@ -433,7 +448,7 @@ try {
 // Cleanup test data
 try {
   const mysql = await import('mysql2/promise');
-  const pool = mysql.createPool({ host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
+  const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password:'courtzon2026', database:'courtzon_v3' });
   await pool.execute('DELETE FROM wallet_transactions WHERE wallet_id IN (SELECT id FROM user_wallets WHERE user_id IN (SELECT id FROM users WHERE email = ?))', [testEmail]);
   await pool.execute('DELETE FROM withdrawal_requests WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
   await pool.execute('DELETE FROM payment_transactions WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);

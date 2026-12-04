@@ -6,12 +6,36 @@
 import http from 'node:http';
 import mysql from 'mysql2/promise';
 import { pathToFileURL } from 'node:url';
+import {
+  MANUAL_WRITE_POLICY_TOKEN,
+  registerManualWritePolicy,
+  createGuardedPool,
+  assertHttpRequestAllowed,
+  assertManualWriteAllowed,
+  assertManualDatabaseTarget,
+} from './lib/manual-write-policy.mjs';
+
+registerManualWritePolicy({
+  mode: 'approved-local',
+  token: MANUAL_WRITE_POLICY_TOKEN,
+  campaign: 'e2e-year-end-sim',
+  http: { host: '127.0.0.1', port: 3000 },
+  database: { host: '127.0.0.1', port: 3307, database: 'courtzon_v3' },
+});
 
 // Backend modules read DB/Redis env — point them at the Docker stack.
 process.env.NODE_ENV = 'test';
 process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = '3307';
 process.env.DB_USER = 'root'; process.env.DB_PASSWORD = 'courtzon2026'; process.env.DB_NAME = 'courtzon_v3';
 process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.PORT = '3001';
+
+// B-06: backend modules dynamically imported below open their own DB pool from
+// these env values. Validate the target before any import can connect/write.
+assertManualDatabaseTarget({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT),
+  database: process.env.DB_NAME,
+});
 
 const BASE = 'http://127.0.0.1:3000';
 const PASS = '✅';
@@ -27,6 +51,7 @@ function record(workflow, step, pass, detail = '') {
 
 function api(method, path, opts = {}) {
   const url = new URL(BASE + path);
+  assertHttpRequestAllowed(method, url);
   if (opts.qs) for (const [k, v] of Object.entries(opts.qs)) url.searchParams.set(k, v);
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
@@ -48,7 +73,7 @@ function api(method, path, opts = {}) {
   });
 }
 
-const pool = await mysql.createPool({ host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
+const pool = await createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
 
 function cookiesToHeader(res) {
   const cookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [res.headers['set-cookie'] || ''];
@@ -210,6 +235,8 @@ record('Pre', 'P1–P12 exist with expected dates/status', periods.length === 12
 
 // 1.2 Automatic transaction (canonical automatic pipeline, org-scoped)
 const { postAccountingEvent } = await import('../src/modules/financial/application/accounting-event.listener.js');
+// B-06: this module writes journal rows through its own pool; gate it first.
+assertManualWriteAllowed('accounting event write (postAccountingEvent)');
 await postAccountingEvent('marketplace_org_receivable', 'marketplace', 90001, orgAId, { marketplace_receivable: 1050, commission_expense: 50, sales_revenue: 1000, shipping_liability: 100 }, 'EGP', 'E2E auto org receivable');
 const autoGl = await q(`SELECT COUNT(*) AS c FROM general_ledger WHERE organisation_id = ?`, [orgAId]);
 record('Pre', 'automatic posting created canonical GL rows (org-scoped)', Number(autoGl[0]?.c ?? 0) >= 4, `gl_lines=${autoGl[0]?.c}`);
