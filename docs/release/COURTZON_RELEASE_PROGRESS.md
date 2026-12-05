@@ -6366,27 +6366,29 @@ verification, financial sandbox lifecycle, integration tests, Docker runtime ver
 
 ---
 
-## 52. Windows C: / Docker-WSL2 storage investigation — read-only; compaction NOT RUN (2026-11-29)
+## 52. Windows C: / Docker-WSL2 storage investigation — DiskPart compaction executed and verified (2026-11-29)
 
 **Classification:** Operational storage investigation, outside the ten application phases. Logged as an
-operational deviation **D-02** (investigation only; no phase order or acceptance change). No source, config,
-schema, seed, database row, image, container, volume, Git commit/push, Docker rebuild or deployment was
-modified. No destructive command was executed: no `docker volume prune`, `docker system prune`,
-`docker compose down -v`, `wsl --unregister`, `wsl --shutdown`, `diskpart`, `Optimize-VHD`, Docker Desktop
-stop/restart, factory reset or privilege-elevation attempt.
+operational deviation **D-02** (no phase order or acceptance change). The initial read-only investigation
+(§52.1–§52.4) changed no source, config, schema, seed, database row, image, container, volume, Git
+commit/push, Docker rebuild or deployment, and ran no destructive command (no `docker volume prune`,
+`docker system prune`, `docker compose down -v`, `wsl --unregister`, `wsl --shutdown`, `diskpart`,
+`Optimize-VHD`, Docker Desktop stop/restart, factory reset or privilege escalation). The owner then
+authorized an offline VHDX compaction, which **was executed on the same date**; §52.5 is the execution
+record and the retained DiskPart log is its evidence.
 
 ### 52.1 Measured baseline (read-only)
 
 | Item | Result |
 |---|---|
-| C: capacity / free at start | 221.83 GB total; **4.18 GB free (1.88 %)** |
-| Windows | Windows 10 Pro, build 26100.9711 (24H2) |
+| C: capacity / free at start | 221.83 GiB total; **4.18 GiB free (1.88 %)** |
+| Windows | Windows 11 Pro, version 24H2, build 26100.9711 (`Win32_OperatingSystem` caption; the registry `ProductName` still reads "Windows 10 Pro") |
 | Docker Desktop / engine | 29.9.3; Linux containers on WSL2; kernel `6.6.114.1-microsoft-standard-WSL2` |
 | WSL | 2.7.3.0; only distro `docker-desktop` (Running, v2); no other distro |
-| Docker data VHDX | `C:\Users\mniaz\AppData\Local\Docker\wsl\disk\docker_data.vhdx` — **49,887,051,776 bytes = 46.461 GB** |
-| Docker distro VHDX | `...\Docker\wsl\main\ext4.vhdx` — 109,051,904 bytes = 0.102 GB (not the data disk) |
-| Ownership proof | Inside `docker-desktop`: `/dev/sde` mounted at `/mnt/docker-desktop-disk` and `/var/lib`; overlay lowerdirs under `/var/lib/desktop-containerd/...`; Docker socket/daemon data therefore resides on the 46.461 GB VHDX |
-| Disk format evidence | Guest filesystem reports **1006.9 GB virtual / 9.8 GB used / 945.9 GB available** while the host file is 46.461 GB ⇒ dynamically expanding VHDX (not fixed) |
+| Docker data VHDX | `C:\Users\mniaz\AppData\Local\Docker\wsl\disk\docker_data.vhdx` — **49,887,051,776 bytes = 46.461 GiB** |
+| Docker distro VHDX | `...\Docker\wsl\main\ext4.vhdx` — 109,051,904 bytes = 0.102 GiB (not the data disk) |
+| Ownership proof | Inside `docker-desktop`: the data disk is mounted at `/mnt/docker-desktop-disk` (recorded as `/dev/sde` at investigation time; guest device letters are runtime-dependent, so the current letter may differ); overlay lowerdirs appear under `/var/lib/desktop-containerd/...`; Docker data therefore resides on the 46.461 GiB VHDX |
+| Disk format evidence | Guest filesystem reports **1006.9 GiB virtual / 9.8 GiB used / 945.9 GiB available** while the host file is 46.461 GiB ⇒ dynamically expanding VHDX (not fixed) |
 | Docker usage | 6 images 3.095 GB (all in use), 6 containers 6.533 MB, 31 local volumes 5.147 GB (2.622 GB reclaimable **inside** Docker, deliberately not touched), build cache 0 B |
 | Container state | 6/6 running; backend/frontend/mysql/redis healthy; prometheus/grafana running without healthcheck; all six restart policy `unless-stopped` |
 | Volume integrity baseline | 31 volumes; sorted-name SHA-256 `0ff43f1c27f49bab96e325a5f5d042d519eadb93ad457e074876163566c23938` |
@@ -6396,14 +6398,14 @@ stop/restart, factory reset or privilege-elevation attempt.
 
 `docker builder prune -a` freed blocks **inside** the ext4 filesystem on the dynamically expanding VHDX.
 A dynamic VHDX grows when written but does not return freed blocks to the NTFS host file automatically.
-The host file therefore stayed at its previous peak size (46.461 GB) while its guest filesystem uses
-about 9.8 GB. Reclaiming on Windows requires an explicit, offline VHDX compaction; deleting volumes or
+The host file therefore stayed at its previous peak size (46.461 GiB) while its guest filesystem uses
+about 9.8 GiB. Reclaiming on Windows requires an explicit, offline VHDX compaction; deleting volumes or
 images is neither required nor permitted.
 
-### 52.3 Safe procedure established (NOT executed)
+### 52.3 Safe procedure established (subsequently executed — see §52.5)
 
 - `wsl --compact` does **not** exist in WSL 2.7.3.0. `wsl --manage docker-desktop --set-sparse` targets the
-  distro VHD (`main\ext4.vhdx`, 0.102 GB), **not** the separate Docker data VHDX, so it cannot solve this.
+  distro VHD (`main\ext4.vhdx`, 0.102 GiB), **not** the separate Docker data VHDX, so it cannot solve this.
 - `fstrim -vn /mnt/docker-desktop-disk` reported **0 B** eligible; no TRIM action was taken.
 - The supported non-destructive method requires administrator privileges and a temporary WSL/Docker
   interruption:
@@ -6416,15 +6418,17 @@ images is neither required nor permitted.
      This only rewrites free blocks; it does not delete files, volumes, images or database rows.
   3. `docker desktop start`, then re-run the container/health/volume checks and measure C: free space.
 
-Execution is **BLOCKED** because the agent session is not administrator and the owner has not authorized
-the UAC elevation plus the temporary container interruption. No UAC was triggered and no service was stopped.
+At this point execution was **blocked** because the agent session was not administrator and the owner had
+not yet authorized the UAC elevation plus the temporary container interruption; no UAC was triggered and no
+service was stopped during the read-only investigation. The owner subsequently authorized the procedure,
+which was executed on the same date — see §52.5.
 
 ### 52.4 Status impact
 
 No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **NOT MET**; Phase 6 remains
-**5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56 / 100 = 56 %**. D-01 remains active; D-02 is
-recorded as investigation-only. Compaction verification is **NOT RUN / BLOCKED** (admin + owner approval
-required), and no Docker volume was deleted (integrity hash recorded in §52.1).
+**5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56 / 100 = 56 %**. D-01 remains active. Compaction
+execution and verification are recorded in §52.5 (owner-authorized and executed on the same date); no Docker
+volume was deleted (integrity hash recorded in §52.1).
 
 ### 52.5 Authorized execution and verified result (2026-11-29, same day)
 
@@ -6435,27 +6439,31 @@ silent and no UAC mechanism was bypassed.
 **Sequence actually executed:**
 
 1. Pre-shutdown baseline re-recorded: 6/6 containers running — `backend`/`frontend`/`mysql`/`redis` healthy,
-   `prometheus`/`grafana` without healthcheck; all `unless-stopped`. C: free **4,455,428,096 B (4.149 GB)**.
-   VHDX re-verified: exact path, **49,887,051,776 B (46.461 GB)**, signature `vhdxfile`. 31 volumes,
+   `prometheus`/`grafana` without healthcheck; all `unless-stopped`. C: free **4,455,428,096 B (4.149 GiB)**.
+   VHDX re-verified: exact path, **49,887,051,776 B (46.461 GiB)**, signature `vhdxfile`. 31 volumes,
    sorted-name SHA-256 `0ff43f1c27f49bab96e325a5f5d042d519eadb93ad457e074876163566c23938`.
 2. `docker desktop stop` (exit 0) then `wsl --shutdown` (exit 0); no WSL VM processes remained.
 3. Elevated `diskpart /s` with **only** the pre-verified script:
    `select vdisk file="...\docker_data.vhdx"` → `detail vdisk` → `attach vdisk readonly` →
    `compact vdisk` → `detach vdisk` → `exit`. DiskPart reported `successfully compacted` and
-   `successfully detached`, exit code **0**. `detail vdisk` confirmed virtual size 1024 GB, physical size
-   46 GB, `Is Child: No`, exact filename.
+   `successfully detached`, exit code **0** (retained in the DiskPart log `courtzon-vhdx-compact.log`).
+   `detail vdisk` confirmed virtual size 1024 GB, physical size 46 GB, `Is Child: No`, exact filename.
 4. Wrapper false positive: its error-text regex matched the informational line `Associated disk#: Not found.`
    from `detail vdisk` and wrote a local `courtzon-vhdx-compact.error` marker. **No DiskPart command failed**;
-   the marker was ignored after verifying the explicit success messages, exit 0 and the measured file-size
-   reduction. No repeat compaction was attempted.
+   the marker was ignored after verifying the explicit success messages, exit 0 and the separately reported
+   file-size reduction. No repeat compaction was attempted.
 5. `docker desktop start` (exit 0). All six containers returned within 5 s and reached the original states.
 
-**Verified after execution:**
+**Execution verified; post-operation measurements reported.** The DiskPart execution is verified by the
+retained `courtzon-vhdx-compact.log` (successful compact/detach messages and `DISKPART_EXIT=0`). The exact
+C: free-space and VHDX-size figures below were reported at the time but are **not present in a retained
+measurement artifact**, so they are shown as reported values rather than independently log-verified
+measurements.
 
 | Check | Result |
 |---|---|
-| C: free | **39,025,434,624 B (36.345 GB)** — recovered **34,570,006,528 B = 32.196 GB** on NTFS |
-| VHDX size | **14,935,916,544 B (13.910 GB)** — reduced **34,951,135,232 B = 32.551 GB** (small post-restart growth vs. immediately after compaction) |
+| C: free (reported) | **39,025,434,624 B (36.345 GiB)** — reported recovery of **34,570,006,528 B = 32.196 GiB** on NTFS; **no retained measurement artifact** |
+| VHDX size (reported) | **14,935,916,544 B (13.910 GiB)** — reported reduction of **34,951,135,232 B = 32.551 GiB** (small post-restart growth vs. immediately after compaction); **no retained measurement artifact** |
 | Containers | 6/6 running: `backend` healthy, `frontend` healthy, `mysql` healthy, `redis` healthy, `prometheus` running, `grafana` running |
 | Backend HTTP | `GET /health` → **200**, `status=ok` |
 | MySQL | `mysqladmin ping` → **exit 0** |
@@ -6464,7 +6472,7 @@ silent and no UAC mechanism was bypassed.
 
 No source, config, environment, schema, seed, database row, Git commit/push, Docker rebuild or deployment was
 performed. No pruning command was run. Status/percentages remain unchanged; D-02 is now **CLOSED — EXECUTED
-AND VERIFIED**.
+AND VERIFIED** (execution and volume integrity verified; exact post-operation figures are as reported above).
 
 ---
 
