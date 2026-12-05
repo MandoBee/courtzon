@@ -6363,3 +6363,215 @@ No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **N
 **5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56/100 = 56 %**. Manual UAT, Android/iPhone
 verification, financial sandbox lifecycle, integration tests, Docker runtime verification and Live UAT are
 **NOT RUN** for this source/static wave; this section does not close any phase item.
+
+---
+
+## 52. Windows C: / Docker-WSL2 storage investigation — read-only; compaction NOT RUN (2026-11-29)
+
+**Classification:** Operational storage investigation, outside the ten application phases. Logged as an
+operational deviation **D-02** (investigation only; no phase order or acceptance change). No source, config,
+schema, seed, database row, image, container, volume, Git commit/push, Docker rebuild or deployment was
+modified. No destructive command was executed: no `docker volume prune`, `docker system prune`,
+`docker compose down -v`, `wsl --unregister`, `wsl --shutdown`, `diskpart`, `Optimize-VHD`, Docker Desktop
+stop/restart, factory reset or privilege-elevation attempt.
+
+### 52.1 Measured baseline (read-only)
+
+| Item | Result |
+|---|---|
+| C: capacity / free at start | 221.83 GB total; **4.18 GB free (1.88 %)** |
+| Windows | Windows 10 Pro, build 26100.9711 (24H2) |
+| Docker Desktop / engine | 29.9.3; Linux containers on WSL2; kernel `6.6.114.1-microsoft-standard-WSL2` |
+| WSL | 2.7.3.0; only distro `docker-desktop` (Running, v2); no other distro |
+| Docker data VHDX | `C:\Users\mniaz\AppData\Local\Docker\wsl\disk\docker_data.vhdx` — **49,887,051,776 bytes = 46.461 GB** |
+| Docker distro VHDX | `...\Docker\wsl\main\ext4.vhdx` — 109,051,904 bytes = 0.102 GB (not the data disk) |
+| Ownership proof | Inside `docker-desktop`: `/dev/sde` mounted at `/mnt/docker-desktop-disk` and `/var/lib`; overlay lowerdirs under `/var/lib/desktop-containerd/...`; Docker socket/daemon data therefore resides on the 46.461 GB VHDX |
+| Disk format evidence | Guest filesystem reports **1006.9 GB virtual / 9.8 GB used / 945.9 GB available** while the host file is 46.461 GB ⇒ dynamically expanding VHDX (not fixed) |
+| Docker usage | 6 images 3.095 GB (all in use), 6 containers 6.533 MB, 31 local volumes 5.147 GB (2.622 GB reclaimable **inside** Docker, deliberately not touched), build cache 0 B |
+| Container state | 6/6 running; backend/frontend/mysql/redis healthy; prometheus/grafana running without healthcheck; all six restart policy `unless-stopped` |
+| Volume integrity baseline | 31 volumes; sorted-name SHA-256 `0ff43f1c27f49bab96e325a5f5d042d519eadb93ad457e074876163566c23938` |
+| Permissions | Current process `Admin=False`; `Get-VHD` refused: “You do not have the required permission” |
+
+### 52.2 Root cause of the unchanged Windows free space
+
+`docker builder prune -a` freed blocks **inside** the ext4 filesystem on the dynamically expanding VHDX.
+A dynamic VHDX grows when written but does not return freed blocks to the NTFS host file automatically.
+The host file therefore stayed at its previous peak size (46.461 GB) while its guest filesystem uses
+about 9.8 GB. Reclaiming on Windows requires an explicit, offline VHDX compaction; deleting volumes or
+images is neither required nor permitted.
+
+### 52.3 Safe procedure established (NOT executed)
+
+- `wsl --compact` does **not** exist in WSL 2.7.3.0. `wsl --manage docker-desktop --set-sparse` targets the
+  distro VHD (`main\ext4.vhdx`, 0.102 GB), **not** the separate Docker data VHDX, so it cannot solve this.
+- `fstrim -vn /mnt/docker-desktop-disk` reported **0 B** eligible; no TRIM action was taken.
+- The supported non-destructive method requires administrator privileges and a temporary WSL/Docker
+  interruption:
+  1. `wsl --shutdown` — stops every WSL workload, so the Docker engine and **all six** CourtZon containers
+     (backend, frontend, mysql, redis, prometheus, grafana) stop temporarily. All have `unless-stopped`,
+     so they are expected to return when the daemon restarts, but this must be verified.
+  2. In an **elevated** CMD/PowerShell:
+     `diskpart` → `select vdisk file="C:\Users\mniaz\AppData\Local\Docker\wsl\disk\docker_data.vhdx"` →
+     `detail vdisk` → `attach vdisk readonly` → `compact vdisk` → `detach vdisk` → `exit`.
+     This only rewrites free blocks; it does not delete files, volumes, images or database rows.
+  3. `docker desktop start`, then re-run the container/health/volume checks and measure C: free space.
+
+Execution is **BLOCKED** because the agent session is not administrator and the owner has not authorized
+the UAC elevation plus the temporary container interruption. No UAC was triggered and no service was stopped.
+
+### 52.4 Status impact
+
+No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **NOT MET**; Phase 6 remains
+**5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56 / 100 = 56 %**. D-01 remains active; D-02 is
+recorded as investigation-only. Compaction verification is **NOT RUN / BLOCKED** (admin + owner approval
+required), and no Docker volume was deleted (integrity hash recorded in §52.1).
+
+### 52.5 Authorized execution and verified result (2026-11-29, same day)
+
+**Authorization:** owner explicitly approved the temporary interruption of all six containers solely for
+VHDX compaction. UAC was requested through the normal Windows consent prompt and approved; no elevation was
+silent and no UAC mechanism was bypassed.
+
+**Sequence actually executed:**
+
+1. Pre-shutdown baseline re-recorded: 6/6 containers running — `backend`/`frontend`/`mysql`/`redis` healthy,
+   `prometheus`/`grafana` without healthcheck; all `unless-stopped`. C: free **4,455,428,096 B (4.149 GB)**.
+   VHDX re-verified: exact path, **49,887,051,776 B (46.461 GB)**, signature `vhdxfile`. 31 volumes,
+   sorted-name SHA-256 `0ff43f1c27f49bab96e325a5f5d042d519eadb93ad457e074876163566c23938`.
+2. `docker desktop stop` (exit 0) then `wsl --shutdown` (exit 0); no WSL VM processes remained.
+3. Elevated `diskpart /s` with **only** the pre-verified script:
+   `select vdisk file="...\docker_data.vhdx"` → `detail vdisk` → `attach vdisk readonly` →
+   `compact vdisk` → `detach vdisk` → `exit`. DiskPart reported `successfully compacted` and
+   `successfully detached`, exit code **0**. `detail vdisk` confirmed virtual size 1024 GB, physical size
+   46 GB, `Is Child: No`, exact filename.
+4. Wrapper false positive: its error-text regex matched the informational line `Associated disk#: Not found.`
+   from `detail vdisk` and wrote a local `courtzon-vhdx-compact.error` marker. **No DiskPart command failed**;
+   the marker was ignored after verifying the explicit success messages, exit 0 and the measured file-size
+   reduction. No repeat compaction was attempted.
+5. `docker desktop start` (exit 0). All six containers returned within 5 s and reached the original states.
+
+**Verified after execution:**
+
+| Check | Result |
+|---|---|
+| C: free | **39,025,434,624 B (36.345 GB)** — recovered **34,570,006,528 B = 32.196 GB** on NTFS |
+| VHDX size | **14,935,916,544 B (13.910 GB)** — reduced **34,951,135,232 B = 32.551 GB** (small post-restart growth vs. immediately after compaction) |
+| Containers | 6/6 running: `backend` healthy, `frontend` healthy, `mysql` healthy, `redis` healthy, `prometheus` running, `grafana` running |
+| Backend HTTP | `GET /health` → **200**, `status=ok` |
+| MySQL | `mysqladmin ping` → **exit 0** |
+| Volumes | **31** volumes; hash unchanged `0ff43f...23938` — **no volume deleted or renamed** |
+| Docker usage | images 3.095 GB (0 reclaimable), containers 6.533 MB, volumes 5.148 GB (2.622 GB internal reclaimable, untouched), build cache 0 B |
+
+No source, config, environment, schema, seed, database row, Git commit/push, Docker rebuild or deployment was
+performed. No pruning command was run. Status/percentages remain unchanged; D-02 is now **CLOSED — EXECUTED
+AND VERIFIED**.
+
+---
+
+## 53. D-06 — Live Booking #39 accounting backfill closure (2026-12-05)
+
+**Classification:** Live financial recovery verification. This section records the verified closure of **D-06**
+(the Live Booking #39 accounting backfill tracked by commits `ff524d35`, `40defd4e` and `06879620`). It is
+**documentation only**: no source, config, schema, seed, database row, financial record, Docker image, Git
+deployment or phase percentage was changed here. The Live read-only verification it records was executed before
+this documentation update; that verification performed no INSERT/UPDATE/DELETE, no reversal, no event or job
+replay and no extra journal.
+
+### 53.1 Closure status
+
+| Item | Result |
+|---|---|
+| D-06 status | **CLOSED — VERIFIED (Live)** |
+| Live commit verified | `06879620` (backend/frontend images tagged `…:068796200207f6869558bd08ded2d5e3fbe1ff84`), all containers healthy; Live `/health` = **200** |
+| Verification mode | Read-only SELECT verification plus the official reconciliation service behind `GET /admin/accounting/reconciliation/organisations/:organisationId` (`reconciliationService.reconcileOrganisation(39)`) |
+| Financial writes in this documentation step | **None** |
+
+**Provenance:** the D-06 identifier was used by commits `ff524d35`, `40defd4e` and `06879620`; this document had
+no earlier D-06 row, so this section is the D-06 record.
+
+### 53.2 Posting evidence
+
+- **Booking #39:** `organisation_id=39`, `card`, `paid`, `completed`, `total=100.00`, club share `80.00`, commission `20.00`, tax `0.00`, coach share `0.00`, `series_id=NULL`.
+- **Payment #82:** `booking_id=39`, `card`, `EGP`, `paid`, `100.00`, `paid_at=2026-12-02 06:53:02`; it is the only paid payment for Booking #39.
+
+| Ledger | Transaction | Event | Side | Amount | Org | Period | Account | GL row |
+|---:|---|---|---|---:|---:|---:|---|---:|
+| 328 | `acct_booking_card_payment_booking_39_mx9z2od2` | `booking_card_payment` | credit | 80.00 | — | 5 | 2202 Merchant Payable | 294 |
+| 329 | same | `booking_card_payment` | credit | 20.00 | — | 5 | 4100 Court Rental Revenue | 295 |
+| 330 | same | `booking_card_payment` | debit | 100.00 | — | 5 | 1100 Payment Clearing | 296 |
+| 331 | `acct_booking_org_receivable_booking_39_mx9z2ogh` | `booking_org_receivable` | debit | 80.00 | 39 | 5 | 1161 Marketplace Receivable | 297 |
+| 332 | same | `booking_org_receivable` | debit | 20.00 | 39 | 5 | MKT-COMM-EXP | 298 |
+| 333 | same | `booking_org_receivable` | credit | 100.00 | 39 | 5 | MKT-COURT-REN | 299 |
+
+- Exactly **two** posting groups: one platform group (`booking_card_payment`, 3 lines) and one organisation group (`booking_org_receivable`, 3 lines).
+- Each group balances at **Dr 100.00 / Cr 100.00**.
+- Exactly **one** distinct transaction exists per event type; no duplicate posting group was found.
+- All six entries have **exactly one** `general_ledger` row (294–299).
+- Period `5` = FY2026 period 12, `2026-12-01` to `2026-12-31`, status `open`; `entry_date=2026-12-05`. The organisation rows posted to the same active period 5; no separate organisation-specific period was created.
+
+### 53.3 Settlement preservation
+
+Settlement #4 is unchanged: `completed`, `unified`, commission `20.00`, net `80.00`, final `80.00`, direction
+`courtzon_to_org`, with exactly its original **four** ledger rows:
+
+| Ledger | Account | Side | Amount |
+|---:|---|---|---:|
+| 324 | 2202 Merchant Payable | debit | 80.00 |
+| 325 | 1120 Cash / Bank | credit | 80.00 |
+| 326 | 1161 Marketplace Receivable | credit | 80.00 |
+| 327 | ORG-CASH | debit | 80.00 |
+
+### 53.4 Official reconciliation — Organisation 39
+
+The official reconciliation service returned:
+
+```json
+{
+  "organisationId": 39,
+  "entitlements": { "payableToOrg": 0, "receivableFromOrg": 0, "net": 0, "openCount": 0 },
+  "gl": {
+    "accounts": [
+      { "code": "2202", "accountId": 51,  "debits": 0,  "credits": 0,  "signedBalance": 0 },
+      { "code": "1161", "accountId": 48,  "debits": 0,  "credits": 0,  "signedBalance": 0 },
+      { "code": "2200", "accountId": 27,  "debits": 0,  "credits": 0,  "signedBalance": 0 },
+      { "code": "1160", "accountId": 36,  "debits": 0,  "credits": 0,  "signedBalance": 0 },
+      { "code": "1161", "accountId": 137, "debits": 80, "credits": 80, "signedBalance": 0 }
+    ],
+    "payableToOrg": 0, "receivableFromOrg": 0, "net": 0
+  },
+  "difference": 0,
+  "direction": "SETTLED_UP",
+  "reconciled": true,
+  "sources": []
+}
+```
+
+| Metric | Value |
+|---|---|
+| `reconciled` | **true** |
+| `difference` | **0.00** |
+| GL net | **0.00** |
+| `payableToOrg` | **0.00** |
+| `receivableFromOrg` | **0.00** |
+| `openCount` | **0** |
+
+The organisation-scoped 1161 account (id 137) holds **Dr 80.00 / Cr 80.00 = 0.00**: recognition entry 331 was
+cleared by settlement entry 326. The zero difference is therefore explained by the normal settlement/clearing
+lifecycle, not by residual drift.
+
+### 53.5 Duplicate and unexpected-entry checks
+
+| Check | Result |
+|---|---|
+| Posting groups for Booking #39 | **2** (one platform, one organisation), one distinct transaction each |
+| `ledger_entries` total | **10** (6 Booking #39 + 4 Settlement #4) |
+| `general_ledger` total | **10** (all six Booking #39 entries projected) |
+| `financial_journal_entries` total | **0** (no legacy or unexpected journal) |
+| Additional Booking #39 / Settlement #4 entries | **None** |
+
+### 53.6 Status impact
+
+No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **NOT MET**; Phase 6 remains
+**5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56/100 = 56 %**. `P5-05` remains **IN_PROGRESS**,
+`P6-06` remains **IN_PROGRESS**, and deviation **D-01** remains active. This record closes **D-06** only; it
+does not close Phase 5, P5-05, P6-06 or any other issue.
