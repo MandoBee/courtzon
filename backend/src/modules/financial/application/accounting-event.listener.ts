@@ -980,6 +980,28 @@ async function postBookingPaymentAccounting(bookingId: number, paymentMethod: st
   return runEntityExclusive(key, () => postBookingPaymentAccountingInner(bookingId, paymentMethod, currency));
 }
 
+/**
+ * D-06 — narrowly scoped, one-off backfill entry point for a SINGLE booking's
+ * payment recognition.
+ *
+ * This delegates to the canonical `postBookingPaymentAccounting` implementation
+ * verbatim, so mappings, transaction boundaries, the per-organisation advisory
+ * lock and the idempotency guards are EXACTLY those of the production
+ * `payment:succeeded` / `booking:paid` handlers. It adds NO accounting logic.
+ *
+ * It exists only for the dry-run-by-default, ID-restricted runner at
+ * `backend/scripts/backfill-booking-39-accounting.mjs` (D-06 recovery), which
+ * refuses to run unless an explicit `--execute --confirm-booking-39` pair is
+ * supplied. Nothing else should call it.
+ */
+export async function postBookingPaymentAccountingForBackfill(bookingId: number): Promise<void> {
+  const econ = await bookingAccounting.resolveBookingEconomics(bookingId);
+  if (!econ) {
+    throw new Error(`Booking #${bookingId} economics not found`);
+  }
+  return postBookingPaymentAccounting(bookingId, econ.paymentMethod, econ.currency);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // R5-C2 — recurring SERIES card payment accounting (ONE recognition).
 //
