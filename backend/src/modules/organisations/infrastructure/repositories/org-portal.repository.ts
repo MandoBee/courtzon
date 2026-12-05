@@ -323,9 +323,41 @@ export async function assertUserBranchAccess(userId: number, branchId: number, o
 }
 
 /**
- * Remove a user from an org: drop every org-scoped scope they hold on this org
- * (across assignable org roles), and deactivate any user_role left with no
- * remaining scopes so it stops granting access.
+ * Predicate matching every scope row that belongs to one organisation.
+ *
+ * `user_role_scopes.scope_id` is polymorphic: it references organisations for
+ * organisation scopes, branches for branch scopes and resources for resource
+ * scopes. It must never be compared to an organisation id directly. The only
+ * verified relationships are:
+ *   branches.organisation_id -> organisations.id
+ *   resources.branch_id      -> branches.id
+ *
+ * `urs` must alias `user_role_scopes`. The SELECT and DELETE in
+ * `removeStaffFromOrg` share this predicate so the assignments evaluated for
+ * lifecycle changes are exactly the assignments whose scopes are removed.
+ */
+const ORG_SCOPE_PREDICATE = `
+  (
+    (urs.scope_type = 'organisation' AND urs.scope_id = ?)
+    OR (urs.scope_type = 'branch' AND urs.scope_id IN (
+      SELECT b.id FROM branches b WHERE b.organisation_id = ?
+    ))
+    OR (urs.scope_type = 'resource' AND urs.scope_id IN (
+      SELECT r.id FROM resources r
+      JOIN branches b ON b.id = r.branch_id
+      WHERE b.organisation_id = ?
+    ))
+  )`;
+
+/**
+ * Remove a user from an org: drop the organisation scope plus every branch and
+ * resource scope that belongs to that same organisation, then deactivate any
+ * user_role left with no remaining scopes so it stops granting access.
+ *
+ * Scopes belonging to other organisations are preserved by resolving
+ * `scope_id` through the schema relationships above. A user_role that still
+ * holds another organisation's scope stays active. Repeated calls are no-ops
+ * once the target scopes are gone.
  */
 export async function removeStaffFromOrg(userId: number, orgId: number) {
   const pool = getPool();
@@ -333,19 +365,41 @@ export async function removeStaffFromOrg(userId: number, orgId: number) {
   try {
     await conn.beginTransaction();
 
+    // Serialize with addStaffScope/assignRole, which lock the same user_roles
+    // row(s) before touching user_role_scopes. Taking the user_roles lock first
+    // establishes one lock order (user_roles -> user_role_scopes), prevents a
+    // concurrent scope insert from landing between the COUNT and deactivation,
+    // and removes the opposite-order deadlock path.
+    //
+    // The range lock on the uk_user_role(user_id, role_id) prefix also blocks a
+    // concurrent INSERT for the same user under REPEATABLE READ. FORCE INDEX
+    // keeps the plan on that unique key so the lock is the intended range lock.
+    await conn.execute<RowData>(
+      `SELECT id FROM user_roles FORCE INDEX (uk_user_role)
+        WHERE user_id = ? FOR UPDATE`,
+      [userId]
+    );
+
+    // Only assignments that actually hold a scope in this organisation may have
+    // their lifecycle touched. Branch-only/resource-only assignments are
+    // included even when they have no organisation scope.
     const [urRows] = await conn.execute<RowData>(
       `SELECT DISTINCT ur.id
          FROM user_roles ur
          JOIN user_role_scopes urs ON urs.user_role_id = ur.id
-        WHERE ur.user_id = ? AND urs.scope_type = 'organisation' AND urs.scope_id = ?`,
-      [userId, orgId]
+        WHERE ur.user_id = ? AND ${ORG_SCOPE_PREDICATE}`,
+      [userId, orgId, orgId, orgId]
     );
 
+    // Delete the target organisation's organisation/branch/resource scopes for
+    // this user only. Other organisations' scopes are untouched because the
+    // predicate resolves scope_id through the schema relationships above.
     await conn.execute(
-      `DELETE urs FROM user_role_scopes urs
+      `DELETE urs
+         FROM user_role_scopes urs
          JOIN user_roles ur ON ur.id = urs.user_role_id
-        WHERE ur.user_id = ? AND urs.scope_type = 'organisation' AND urs.scope_id = ?`,
-      [userId, orgId]
+        WHERE ur.user_id = ? AND ${ORG_SCOPE_PREDICATE}`,
+      [userId, orgId, orgId, orgId]
     );
 
     for (const row of urRows) {
