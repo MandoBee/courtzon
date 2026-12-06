@@ -1,12 +1,280 @@
 import type mysql from 'mysql2/promise';
-import { randomUUID } from 'node:crypto';
-import { getPool } from '../../../../database/mysql.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { acquireConnection, getPool } from '../../../../database/mysql.js';
 import { ConflictError } from '../../../../shared/errors/app-error.js';
+import { ErrorCodes } from '../../../../shared/errors/error-codes.js';
 
 type RowData = mysql.RowDataPacket[];
+type Executor = mysql.Pool | mysql.PoolConnection;
 
 function resolvePool(conn?: mysql.PoolConnection): mysql.Pool | mysql.PoolConnection {
   return conn ?? getPool();
+}
+
+/**
+ * B38-R2-F2 — identity of ONE business reference that may own at most one
+ * active payment intention.
+ *
+ * `uk_idempotency_key` only protects a single key; two DIFFERENT keys for the
+ * same reference are distinct rows and `idx_reference` is non-unique, so the
+ * reference identity needs its own serialisation point (a MySQL advisory lock,
+ * the same mechanism already used by accounting period generation).
+ *
+ * `wallet_topup` is deliberately excluded: a top-up has no business entity and
+ * its own economic-payload guard (user + amount + currency + method inside a
+ * bounded window) intentionally allows an independent different-amount top-up.
+ */
+interface ReferencePaymentIdentity {
+  referenceType: string;
+  keyColumn: 'booking_id' | 'order_id' | 'reference_id';
+  value: number;
+  lockName: string;
+}
+
+function referencePaymentIdentity(data: {
+  referenceType?: string | null;
+  bookingId?: number | null;
+  orderId?: number | null;
+  referenceId?: number | null;
+}): ReferencePaymentIdentity | null {
+  const referenceType = String(data.referenceType || '').trim();
+  if (!referenceType) return null;
+  if (referenceType === 'wallet_topup') return null;
+
+  let keyColumn: ReferencePaymentIdentity['keyColumn'];
+  let rawValue: number | null | undefined;
+  if (referenceType === 'booking') {
+    keyColumn = 'booking_id';
+    rawValue = data.bookingId;
+  } else if (referenceType === 'order') {
+    keyColumn = 'order_id';
+    rawValue = data.orderId;
+  } else {
+    keyColumn = 'reference_id';
+    rawValue = data.referenceId;
+  }
+
+  if (rawValue == null || !Number.isFinite(Number(rawValue))) return null;
+  const value = Number(rawValue);
+
+  // Bounded 64-char named lock (MySQL limit), deterministic per reference.
+  const lockName = `czpay:${createHash('sha256')
+    .update(`${referenceType}:${keyColumn}:${value}`)
+    .digest('hex')
+    .slice(0, 40)}`;
+
+  return { referenceType, keyColumn, value, lockName };
+}
+
+/** B38-R2-F2 — the reservation data that carries the reference identity. */
+export interface ReservePaymentData {
+  userId: number;
+  idempotencyKey: string;
+  bookingId?: number | null;
+  orderId?: number | null;
+  referenceId?: number | null;
+  referenceType?: string | null;
+  paymentMethod: string;
+  gatewayProvider: string;
+  amount: number;
+  currency: string;
+  traceId: string;
+  requestFingerprint?: string;
+}
+
+const REFERENCE_LOCK_TIMEOUT_SECONDS = 10;
+
+function referenceDuplicateError(): ConflictError {
+  // Deliberately generic: no amount, customer, gateway reference or status is
+  // exposed to the caller.
+  return new ConflictError(
+    'A payment for this reference is already in progress or has been completed. Please use the existing payment session or check your records.',
+    ErrorCodes.PAYMENT_LOCKED,
+  );
+}
+
+/**
+ * B38-R2-F2/H1 — release the advisory lock and validate the ACTUAL MySQL
+ * result. Only `1` proves this session released it; `0` (not owner) and `NULL`
+ * (error) are failures. A thrown query error is also a failure, never a silent
+ * success, and is never allowed to mask the main operation error.
+ */
+async function releaseReferenceLock(db: Executor, lockName: string): Promise<boolean> {
+  try {
+    const [rows] = await db.query('SELECT RELEASE_LOCK(?) AS released', [lockName]);
+    return Number((rows as any[])[0]?.released ?? 0) === 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * B38-R2-F2/H2 — hold a MySQL advisory lock on ONE connection for the whole
+ * guard→insert window (the same pattern as accounting period generation).
+ * Without it, two different idempotency keys for the same reference can both
+ * read "no existing payment" and both insert. The row-level unique key cannot
+ * help because the keys differ and `idx_reference` is non-unique.
+ *
+ * The owned connection is acquired through `acquireConnection()`, which has a
+ * bounded acquisition timeout instead of queueing forever on an exhausted pool.
+ *
+ * When `conn` is supplied by a caller-owned transaction the lock is taken on
+ * that connection and the connection is NOT destroyed or released here; the
+ * caller's commit makes the reservation visible while the next request's
+ * locking guard read waits on the (then committed) row.
+ */
+async function withReferenceLock<T>(
+  lockName: string,
+  work: (db: Executor) => Promise<T>,
+  conn?: mysql.PoolConnection,
+): Promise<T> {
+  const owned = !conn;
+  const db: Executor = conn ?? await acquireConnection();
+  let locked = false;
+  let result: T | undefined;
+  let operationFailed = false;
+  let primaryError: unknown;
+  let releaseFailed = false;
+
+  try {
+    const [rows] = await db.query('SELECT GET_LOCK(?, ?) AS acquired', [
+      lockName,
+      REFERENCE_LOCK_TIMEOUT_SECONDS,
+    ]);
+    locked = Number((rows as any[])[0]?.acquired ?? 0) === 1;
+    if (!locked) {
+      throw new ConflictError(
+        'A payment for this reference is currently being processed. Please wait a moment and try again.',
+        ErrorCodes.PAYMENT_LOCKED,
+      );
+    }
+    result = await work(db);
+  } catch (err) {
+    operationFailed = true;
+    primaryError = err;
+  } finally {
+    if (locked) {
+      releaseFailed = !(await releaseReferenceLock(db, lockName));
+    }
+
+    if (owned) {
+      const pooled = db as mysql.PoolConnection;
+      try {
+        // A failed release may leave the advisory lock on the session, so a
+        // repository-owned connection is destroyed (ending the session and the
+        // lock) instead of being returned to the pool.
+        if (releaseFailed) pooled.destroy();
+        else pooled.release();
+      } catch {
+        // Cleanup must never replace the primary error or the release outcome.
+      }
+    }
+  }
+
+  // Preserve the main operation error even when release also failed.
+  if (operationFailed) throw primaryError;
+
+  if (releaseFailed && !owned) {
+    // The caller owns the connection; destroying it would break their
+    // transaction. Fail closed so they roll back the uncommitted reservation,
+    // and keep the release failure explicit.
+    throw new ConflictError(
+      'The payment lock could not be released safely. The operation was not confirmed — please retry.',
+      ErrorCodes.PAYMENT_LOCKED,
+    );
+  }
+
+  // Owned + failed release: the connection (and its lock) was destroyed; the
+  // operation itself already committed, so its result is safe to return.
+  return result as T;
+}
+
+/**
+ * B38-R2-F2 — every row that must block a NEW intention for this reference.
+ *
+ * State rules (per reference type, all share the gateway-intention lifecycle):
+ *  - created / pending / processing → in flight or unknown provider outcome → BLOCK;
+ *  - paid                          → already settled → BLOCK;
+ *  - cancelled / expired           → a provider intention may still be live → BLOCK;
+ *  - failed                        → allow ONLY without a provider reference
+ *                                    (an explicit rejection created nothing);
+ *  - failed WITH a provider ref    → ambiguous/legacy → BLOCK;
+ *  - refunded                      → explicit terminal + money returned → allow.
+ *
+ * Same-key retries are NOT decided here: the caller defers to the existing
+ * unique-key path when a returned row carries the same idempotency key.
+ */
+async function findReferenceAttemptsForUpdate(
+  identity: ReferencePaymentIdentity,
+  db: Executor,
+): Promise<any[]> {
+  // `keyColumn` is chosen from a closed union, never from user input.
+  const [rows] = await db.execute(
+    `SELECT id, payment_status, gateway_reference, idempotency_key
+       FROM payment_transactions
+      WHERE reference_type = ?
+        AND ${identity.keyColumn} = ?
+        AND (
+          payment_status IN ('created', 'pending', 'processing', 'paid', 'cancelled', 'expired')
+          OR (payment_status = 'failed' AND gateway_reference IS NOT NULL AND TRIM(gateway_reference) <> '')
+        )
+      ORDER BY id ASC
+      FOR UPDATE`,
+    [identity.referenceType, identity.value],
+  );
+  return rows as any[];
+}
+
+async function findByIdempotencyKeyOn(
+  db: Executor,
+  key: string,
+  forUpdate: boolean,
+): Promise<any | null> {
+  const [rows] = await db.execute(
+    `SELECT * FROM payment_transactions WHERE idempotency_key = ?${forUpdate ? ' FOR UPDATE' : ''}`,
+    [key],
+  );
+  return (rows as any[])[0] || null;
+}
+
+async function insertReservation(
+  data: ReservePaymentData,
+  db: Executor,
+  forUpdate: boolean,
+): Promise<{ id: number; created: boolean; existing?: any }> {
+  try {
+    const [result] = await db.execute(
+      `INSERT INTO payment_transactions
+          (user_id, booking_id, order_id, reference_id, idempotency_key, reference_type,
+           payment_method, gateway_provider, gateway_reference, amount, currency,
+           payment_status, gateway_response, trace_id, aggregate_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'created', ?, ?, 1)`,
+      [
+        data.userId,
+        data.bookingId ?? null,
+        data.orderId ?? null,
+        data.referenceId ?? null,
+        data.idempotencyKey,
+        data.referenceType ?? null,
+        data.paymentMethod,
+        data.gatewayProvider,
+        data.amount,
+        data.currency,
+        data.requestFingerprint ? JSON.stringify({ requestFingerprint: data.requestFingerprint }) : null,
+        data.traceId,
+      ],
+    );
+    return { id: (result as mysql.ResultSetHeader).insertId, created: true };
+  } catch (err: any) {
+    if (err?.code === 'ER_DUP_ENTRY') {
+      // B38-R3-B — inside a caller transaction this MUST be a locking read:
+      // a plain consistent read on the same connection could miss a row that
+      // committed after this transaction's read view was created.
+      const existing = await findByIdempotencyKeyOn(db, data.idempotencyKey, forUpdate);
+      if (existing) return { id: existing.id, created: false, existing };
+    }
+    throw err;
+  }
 }
 
 /**
@@ -76,64 +344,43 @@ export const paymentRepository = {
    * B38 — atomic pre-gateway reservation.
    *
    * Inserts the payment row BEFORE any external gateway call, using the unique
-   * `idempotency_key` constraint as the concurrency gate. The row is created
-   * with `payment_status='created'` and `gateway_reference=NULL` (the unique
-   * gateway-reference index permits multiple NULLs). A concurrent request with
-   * the same key receives `created:false` plus the existing row, so the caller
-   * can validate the fingerprint and return the original/in-progress result
-   * without calling the gateway.
+   * `idempotency_key` constraint as the same-key concurrency gate. The row is
+   * created with `payment_status='created'` and `gateway_reference=NULL` (the
+   * unique gateway-reference index permits multiple NULLs).
    *
-   * Deliberately NOT wrapped in a long transaction: the reservation is a single
-   * committed INSERT, and the gateway call happens after it returns.
+   * B38-R2-F2 — a DIFFERENT key must not create a second intention for the same
+   * business reference. The reference guard runs under a MySQL advisory lock
+   * (held across the guard read, the INSERT and, for a caller transaction, until
+   * the next request's locking guard read confirms the committed row). The
+   * guard never runs for `wallet_topup` (its own economic-payload rule) and is
+   * skipped when the incoming key already owns a row, so same-key retries keep
+   * their exact existing behaviour.
+   *
+   * Deliberately NOT wrapped in a long transaction: owned reservations are a
+   * single committed INSERT, and the gateway call happens after it returns.
    */
-  async reservePayment(data: {
-    userId: number;
-    idempotencyKey: string;
-    bookingId?: number | null;
-    orderId?: number | null;
-    referenceId?: number | null;
-    referenceType?: string | null;
-    paymentMethod: string;
-    gatewayProvider: string;
-    amount: number;
-    currency: string;
-    traceId: string;
-    requestFingerprint?: string;
-  }, conn?: mysql.PoolConnection): Promise<{ id: number; created: boolean; existing?: any }> {
-    const db = resolvePool(conn);
-    try {
-      const [result] = await db.execute<mysql.ResultSetHeader>(
-        `INSERT INTO payment_transactions
-            (user_id, booking_id, order_id, reference_id, idempotency_key, reference_type,
-             payment_method, gateway_provider, gateway_reference, amount, currency,
-             payment_status, gateway_response, trace_id, aggregate_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'created', ?, ?, 1)`,
-        [
-          data.userId,
-          data.bookingId ?? null,
-          data.orderId ?? null,
-          data.referenceId ?? null,
-          data.idempotencyKey,
-          data.referenceType ?? null,
-          data.paymentMethod,
-          data.gatewayProvider,
-          data.amount,
-          data.currency,
-          data.requestFingerprint ? JSON.stringify({ requestFingerprint: data.requestFingerprint }) : null,
-          data.traceId,
-        ],
-      );
-      return { id: result.insertId, created: true };
-    } catch (err: any) {
-      if (err?.code === 'ER_DUP_ENTRY') {
-        // B38-R3-B — inside a caller transaction this MUST be a locking read:
-        // a plain consistent read on the same connection could miss a row that
-        // committed after this transaction's read view was created.
-        const existing = await this.findByIdempotencyKey(data.idempotencyKey, conn, !!conn);
-        if (existing) return { id: (existing as any).id, created: false, existing };
-      }
-      throw err;
+  async reservePayment(
+    data: ReservePaymentData,
+    conn?: mysql.PoolConnection,
+  ): Promise<{ id: number; created: boolean; existing?: any }> {
+    const identity = referencePaymentIdentity(data);
+
+    if (!identity) {
+      return insertReservation(data, resolvePool(conn), !!conn);
     }
+
+    return withReferenceLock(
+      identity.lockName,
+      async (db) => {
+        const attempts = await findReferenceAttemptsForUpdate(identity, db);
+        const sameKey = attempts.some(
+          (row) => String(row?.idempotency_key ?? '') === String(data.idempotencyKey),
+        );
+        if (!sameKey && attempts.length > 0) throw referenceDuplicateError();
+        return insertReservation(data, db, !!conn);
+      },
+      conn,
+    );
   },
 
   /**
