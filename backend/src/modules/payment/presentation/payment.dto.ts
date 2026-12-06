@@ -37,6 +37,13 @@ export const ChargeSchema = z.object({
  */
 export const ChargeRequestSchema = ChargeSchema.extend({
   idempotencyKey: z.string().min(1).max(64),
+}).refine((body) => body.paymentMethod !== 'bank_transfer', {
+  // B38-R2-F1 — POST /payments/charge is the gateway-backed CARD initiation
+  // endpoint. A bank transfer cannot be verified here, so an accepted request
+  // must never be recorded as a successful payment. Offline/manual transfers are
+  // finalised by their dedicated approval/payout flows, not by this route.
+  message: 'Bank transfer is not supported by this payment endpoint. Bank transfers must be recorded through the dedicated approval or payout flow.',
+  path: ['paymentMethod'],
 });
 
 export const ConfirmPaymentSchema = z.object({

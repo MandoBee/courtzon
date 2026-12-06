@@ -142,6 +142,17 @@ export class PaymentService {
       );
     }
 
+    // B38-R2-F1 — this service is also called directly by internal modules, so
+    // the API-boundary rejection must be mirrored here (defense in depth). A bank
+    // transfer has no provider verification on this path: accepting it would
+    // route to the immediate-paid V2 pipeline, record a successful payment, and
+    // emit payment:succeeded/payment:completed without anything being settled.
+    if ((input.paymentMethod as string) === 'bank_transfer') {
+      throw new ValidationError(
+        'Bank transfer is not supported by this payment endpoint. Bank transfers must be recorded through the dedicated approval or payout flow.',
+      );
+    }
+
     // Card / online payments need the real gateway to produce a clientSecret
     // or paymentUrl for the frontend card widget. chargeV2 skips the gateway
     // entirely (CQRS pipeline only) and never returns these fields.
