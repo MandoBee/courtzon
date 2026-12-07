@@ -6583,3 +6583,238 @@ No status or percentage changed. Phase 5 remains **9/10 = 90 %**, acceptance **N
 **5/10 = 50 %**, `IN_PROGRESS`; overall progress remains **56/100 = 56 %**. `P5-05` remains **IN_PROGRESS**,
 `P6-06` remains **IN_PROGRESS**, and deviation **D-01** remains active. This record closes **D-06** only; it
 does not close Phase 5, P5-05, P6-06 or any other issue.
+
+---
+
+## 54. CZ-005 - Inventory Live failure read-only preflight and evidence reconciliation (2026-12-07)
+
+**Scope:** read-only. No database connection, SQL, data change, code/config/schema/migration change, test run, Docker action, Git write, deployment or Live runtime change. No canonical issue status was changed.
+
+### 54.1 Execution identity
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 10:32:53 +02:00 (2026-12-07T08:32:53Z) |
+| Repository | `C:\Users\mniaz\Desktop\CourtZon-V2` |
+| Branch | `fix/courtzon-live-phase1` |
+| HEAD | `fd3045f7d5065f96631003c9aeda105305bae796` |
+| Working tree baseline | 36 entries: 3 modified, 33 untracked (all pre-existing unrelated work) |
+| Inventory-specific pre-existing changes | None found |
+| Live image | `fd3045f7d5065f96631003c9aeda105305bae796` |
+| Live containers | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T081316` and matching frontend, healthy |
+| Node runtime | `v22.23.5` |
+| Config names (safe states only) | `DB_HOST` SET, `DB_PORT` SET, `DB_NAME` SET, `DB_USER` SET, `DB_PASSWORD` SET, `REDIS_HOST` SET, `REDIS_PORT` SET, `REDIS_URL` MISSING, `REDIS_PASSWORD` MISSING, `NODE_ENV` SET |
+| Secret handling | No secret value was read, printed or recorded. |
+
+### 54.2 Canonical status and references
+
+- Canonical charter row: **CZ-005 / W1-F-007**, S2, Inventory / Org, status **OPEN**.
+- Historical finding: entire Inventory module returned 404 at `/admin/inventory/{stock,warehouses,suppliers,purchase-orders}`; W1 evidence body `Route . not found`; fix class recorded as `code (routes missing)`.
+- Source records inspected:
+  - `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md` CZ-005 row.
+  - `docs/release/W1_READONLY_DISCOVERY_REPORT_2026-11-14.md` W1-F-007.
+  - `docs/release/COURTZON_LIVE_C7_C12_AUDIT.md` C7 Live partial evidence.
+  - `docs/release/COURTZON_RELEASE_PROGRESS.md` sections 42/43/46 (local C7/C8/C9/C10/C12) and P6-06 status.
+  - `docs/release/E2E_SCENARIO_MATRIX.md` C7/C8 definitions.
+- Related fix commits: `7148baa7`, `617cfdd0`, `127a525d`, `591df819`, `19c685d2`. All are ancestors of HEAD `fd3045f7`.
+
+### 54.3 Source trace
+
+- Frontend routes: `frontend/src/App.tsx` lines 829-835 define `/admin/inventory`, `/admin/inventory/stock`, `warehouses`, `suppliers`, `purchase-orders`; `/admin/inventory` redirects to `/admin/inventory/stock`.
+- Frontend route permission: `frontend/src/permissions/adminRoutePermissions.ts` maps `inventory` to `platform.admin`.
+- Sidebar: `frontend/src/navigation/admin.registry.ts` defines `sidebar.inventory` and four child keys, all requiring `platform.admin`.
+- Admin page calls: `InventoryPage.tsx`, `WarehousesPage.tsx`, `SuppliersPage.tsx`, `PurchaseOrdersPage.tsx` call `/admin/inventory/{stock,variants/search,stock/logs,warehouses,suppliers,purchase-orders}` with `orgId` scope.
+- Backend registration: `backend/src/app.ts` registers `inventoryRoutes`; `backend/src/modules/marketplace/presentation/inventory.routes.ts` defines the `/admin/inventory/*` aliases and `/org/:orgId/inventory/*` routes.
+- Guards: global `authMiddleware`; `/admin/*` is platform-admin-only via `requirePlatformAdmin()` plus granular `inventory.*` permissions; org routes use `requireOrgInventoryAccess`/`requireOrgInventoryPermission`.
+- Handler/repository: `listStockLevelsHandler` resolves the organisation and calls `inventory-presentation.repository.listStockLevels`; SQL filters `p.seller_id = ?` and `p.deleted_at IS NULL`, joining `product_variants` to `products`.
+- Schema metadata: baseline contains `product_variants` (`quantity`, `min_stock_level`, `max_stock_level`, `cost_price`, `sku`, `variant_name`), `products.seller_id`, `warehouses`, `suppliers`, `purchase_orders`, `stock_transfers`, `inventory_logs`.
+- Migration 211 (`database/migrations/211_inventory_p1_permissions_grants.sql`) carries `COURTZON_MIGRATION_ENV: PRODUCTION_SAFE`; it defines the Inventory permission set and sidebar keys.
+
+### 54.4 Root cause determination
+
+**Confirmed root cause:** the historical 404 was a route-registration mismatch. The admin SPA already called the nested `/admin/inventory/*` namespace, but the backend aliases were missing. Commit `7148baa7` added those aliases and secured tenant scope; commit `617cfdd0` added the `/admin/inventory` index redirect to `/admin/inventory/stock`.
+
+- Not an authorization-masking 404: current routes are registered and return 401 unauthenticated.
+- Not a data/tenant defect: current source and local C8/C9/C10 evidence show scoped responses and explicit 403 denials.
+- Not a schema mismatch for stock levels: the SQL columns exist in the baseline.
+- Deployed drift is no longer present: all fix commits are ancestors of the deployed image `fd3045f7`.
+
+### 54.5 Live evidence (2026-12-07)
+
+Unauthenticated read-only GETs against `https://api.courtzon.cloud`:
+
+| Endpoint | Status | CF-RAY | Classification |
+|---|---:|---|---|
+| `/admin/inventory/stock` | 401 | `a6622ac90bfcedac-MXP` | Route present; auth required |
+| `/admin/inventory/warehouses` | 401 | `a6622aca7fa1eea5-MXP` | Route present; auth required |
+| `/admin/inventory/suppliers` | 401 | `a6622acb6ad8edac-MXP` | Route present; auth required |
+| `/admin/inventory/purchase-orders` | 401 | `a6622acbea86eea5-MXP` | Route present; auth required |
+| `/admin/inventory/organisations` | 401 | `a6622acc7dfeedac-MXP` | Route present; auth required |
+| `/admin/warehouses` (legacy) | 401 | `a6622accfc3beea5-MXP` | Route present; auth required |
+| `/admin/inventory` | 401 | `a6622acd8933edac-MXP` | Route present; auth required |
+
+All bodies were `AUTHENTICATION_ERROR` / `Missing or invalid token`. Browser navigation to `/admin/inventory/stock` ended at `/login`; no `Route ... not found` surface and no inventory data render. Console contained one expected pre-auth 401 on `/auth/refresh`.
+
+Prior authenticated Live evidence (`COURTZON_LIVE_C7_C12_AUDIT.md`, 2026-11-17):
+- C7-5: super-admin opened `/admin/inventory/stock`; heading **Stock Levels**, 21-organisation selector, 4 tabs, **11 stock rows** — **PASS**.
+- C7-3: Inventory nav and four children present — **PASS**.
+- C7 non-platform roles: **BLOCKED** (no sessions).
+- C8 Inventory API authorization matrix: **NOT RUN** on Live.
+
+### 54.6 Local evidence (prior, not re-run)
+
+`COURTZON_RELEASE_PROGRESS.md` sections 42/43/46 record local Docker results on 2026-11-25:
+- C7 browser navigation/gating: **7 passed / 0 failed**.
+- C8 role/API authorization matrix: **1 passed / 0 failed** (3.1m), including 8 roles, 200/403/401 expectations, identical org stock total 11.
+- C9 organisation isolation: **1 passed / 0 failed**.
+- C10 transfer permissions/retry: **2 passed / 0 failed**.
+- C12 denied-write safety: **1/1 PASS**.
+
+No test was executed in this read-only task. Focused route-contract coverage exists at `backend/src/modules/marketplace/__tests__/inventory-routes-contracts.spec.ts` (asserts all frontend, legacy and org routes), plus security/authorization/integrity specs.
+
+### 54.7 Conclusion and classification
+
+**Classification: PARTIALLY VERIFIED.**
+
+- The historical 404 defect is **fixed and deployed**: routes exist, are registered, and no longer return 404; the super-admin stock page was observed rendering 11 rows on Live.
+- Full CZ-005/P6-06 acceptance is **not fully verified on Live**: C7 non-platform role gating and the C8 role/API authorization matrix remain unexecuted on Live; authenticated page proof for warehouses, suppliers and purchase orders is absent.
+- Severity remains **S2**.
+- No code implementation is indicated by current evidence.
+
+**Closure criteria:** authenticated Live GETs for all four admin Inventory pages return 200 with scoped data; C8 Live role matrix passes; C7 Live non-platform denial passes; no 404; evidence recorded.
+
+**Exact next action:** run the existing read-only C7/C8 Live scenarios with authorized QA identities (or a minimal temporary platform-admin plus organisation-role set), GET-only, no writes, then reconcile CZ-005. Do not implement code before that verification.
+
+**Status/percentage impact:** none. Phase 5 remains 9/10, Phase 6 remains 5/10, overall 56%; CZ-005 canonical status was not changed by this read-only record.
+
+### 54.8 Command and exit-code ledger (read-only)
+
+| Command / action | Working directory | Exit / result |
+|---|---|---|
+| `git rev-parse --abbrev-ref HEAD`, `git rev-parse HEAD`, `git status --short`, `git diff --cached --name-only` | repository root | 0; branch/HEAD/working tree recorded |
+| `git show --stat 617cfdd0 7148baa7 19c685d2 591df819`; `git merge-base --is-ancestor <commit> HEAD` | repository root | 0; all five Inventory fix commits included in HEAD |
+| `node cz005-live-unauth.mjs` (read-only fetch of seven endpoints) | temp tooling directory | 0; all 401, CF-RAYs recorded |
+| Playwright navigation to `https://www.courtzon.cloud/admin/inventory/stock` | browser | redirected to `/login`; no 404 surface; console 401 on `/auth/refresh` |
+| `curl.exe https://api.courtzon.cloud/health`, `/health/ready`, `https://www.courtzon.cloud/` | shell | 0; 200, 200, 200 |
+| Source/doc inspection via `Get-Content` / `Select-String` | repository root | 0; no application or database mutation |
+| Database connection / SQL | not executed | **NONE** |
+| Focused/full tests | not executed | **NONE** (inspection only) |
+| Git write / Docker / deployment | not executed | **NONE** |
+
+This is a working-tree documentation update only; no Git commit was made because this task prohibits Git writes. The final workspace state is HEAD `fd3045f7`, 37 entries (4 modified, 33 untracked): the one new modified entry is this progress record; the pre-existing unrelated entries remain.
+
+---
+
+## 55. CZ-005 - Final C7/C8 Live verification (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification. No stock adjustment, purchase, sale, transfer, mutation, schema, migration, permission/role definition, application code, Docker, Git commit/push or deployment was performed. Temporary QA identities were created and fully removed.
+
+### 55.1 Execution identity
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 10:53:07 +02:00 (2026-12-07T08:53:07Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `fd3045f7d5065f96631003c9aeda105305bae796` |
+| Working tree before | 37 entries (4 modified, 33 untracked); all pre-existing entries preserved |
+| Live image/container | `fd3045f7...`; `backend-k10fyzmeoemrg9agnrr90zfk-20261207T081316`, healthy |
+| Target organisation | `25` (Shop 1), 11 variants |
+| Cross-organisation control | `26` (Shop 2) |
+
+### 55.2 Temporary QA identities
+
+Existing Live QA sessions were unavailable; minimum temporary identities were created using existing roles only. No role definition or permission configuration was changed.
+
+| Role | User ID | Organisation scope | Login |
+|---|---:|---|---|
+| `super_admin` | 193 | platform | 200 |
+| `org-admin` | 194 | 25 | 200 |
+| `marketplace-manager` | 195 | 25 | 200 |
+| `accountant` | 196 | 25 | 200 |
+| `receptionist` | 197 | 25 | 200 |
+| `auditor` | 198 | none | 200 |
+| `read-only-admin` | 199 | none | 200 |
+| `super_admin` (nav/palette check) | 200 | platform | 200 |
+
+No password, cookie, token or secret value is recorded here.
+
+### 55.3 C7 - authenticated browser navigation and gating: PASS
+
+| Role | `/admin/inventory` / stock | Admin Inventory nav | Organisation workspace |
+|---|---|---|---|
+| `super_admin` | `/admin/inventory` redirected to `/admin/inventory/stock`; heading **Stock Levels**, **11 rows**; APIs 200 | Facilities expanded; **Inventory** parent visible; historical C7-3 four children and current source confirmed | n/a |
+| `org-admin` | Admin direct URL: **Access denied** | Absent; no admin shell | `/org/25/inventory`: heading **Stock Levels**, 11 rows; `access` + `stock` 200 |
+| `marketplace-manager` | Admin direct URL: **Access denied** | Absent | `/org/25/inventory`: 11 rows; `access` + `stock` 200 |
+| `accountant` | Admin direct URL: **Access denied** | Absent | `/org/25/inventory`: 11 rows; `access` + `stock` 200 |
+| `receptionist` | Admin direct URL: **Access denied** | Absent | `/org/25/inventory`: 11 rows; `access` + `stock` 200 |
+| `auditor` | Admin direct URL: **Access denied** | Absent | redirected to `/app` |
+| `read-only-admin` | Admin direct URL: **Access denied** | Absent | redirected to `/app` |
+
+Super-admin page evidence (all API GETs 200):
+
+| Page | Heading | Rows | Representative CF-RAY |
+|---|---|---:|---|
+| `/admin/inventory` -> `/admin/inventory/stock` | Stock Levels | 11 | `a662429b2aabea5c-FCO` |
+| `/admin/inventory/warehouses` | Warehouses | 0 | `a66242aecee9ea5c-FCO` |
+| `/admin/inventory/suppliers` | Suppliers | 0 | `a66242c1aa90ea5c-FCO` |
+| `/admin/inventory/purchase-orders` | Purchase Orders | 0 | `a66242d47d3bea5c-FCO` |
+
+Palette check: `Ctrl+K` opened the admin search input; query `inventory` returned **No results for `inventory`**. Non-platform roles have no admin shell/palette access. Result: **C7 PASS**.
+
+### 55.4 C8 - Inventory API authorization matrix: PASS
+
+105 GET checks: 8 organisation endpoints + 5 platform endpoints + 2 cross-organisation endpoints for each of 7 roles.
+
+- Initial run: 100/105; the five read-only-admin requests were **429 RATE_LIMIT_EXCEEDED**.
+- After the rate-limit window: exactly those five retried and returned expected **403**; final result **105/105 PASS**.
+- Retry evidence: admin warehouses `a66240efbfe6ea49-FCO`, suppliers `a66240f21f28ea49-FCO`, purchase-orders `a66240f46de5ea49-FCO`; cross-organisation `a66240f6cc41ea49-FCO` / `a66240f91b71ea49-FCO`.
+
+| Role | Access capabilities | Org endpoints | Admin endpoints | Cross-org |
+|---|---:|---|---|---:|
+| `super_admin` | 15, `isPlatformAdmin=true` | all 200 | all 200; organisations 22, stock total 11 | 200 |
+| `org-admin` | 15 | all 8 endpoints 200 | all 403 | 403 |
+| `marketplace-manager` | 9 | stock/variants/logs/transfers/warehouses 200; suppliers/PO 403 | all 403 | 403 |
+| `accountant` | 6 | stock/variants/logs/transfers/warehouses 200; suppliers/PO 403 | all 403 | 403 |
+| `receptionist` | 3 | stock/variants/transfers/warehouses 200; logs/suppliers/PO 403 | all 403 | 403 |
+| `auditor` | 403 (no org access) | all 403 | all 403 | 403 |
+| `read-only-admin` | 403 (no org access) | all 403 | all 403 | 403 |
+
+Representative CF-RAYs: super-admin `access` `a6623e8ff8bcea56-FCO`; org-admin `access` `a6623e9c8bf6ea56-FCO`; super-admin admin stock `a6623e979b95ea56-FCO`; org-admin admin stock 403 `a6623ea288a6ea56-FCO`.
+
+Authorised roles all returned the same organisation-scoped stock total **11**. No 401/404/5xx was observed with valid sessions; unauth 401 was already proven in section 54 and was not repeated.
+
+### 55.5 QA cleanup
+
+Deleted exactly user IDs **193-200**:
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 8 | **0** |
+| Sessions | 27 | **0** |
+| `user_roles` | 8 | **0** |
+| `user_role_scopes` | 4 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+Temporary session files were deleted from the host and container. No business inventory rows, stock values, transfers, purchases, suppliers or warehouses were modified. No audit history was deleted.
+
+### 55.6 Final classification
+
+- **C7: PASS.**
+- **C8: PASS (105/105 after five rate-limit retries).**
+- **CZ-005: CLOSED - VERIFIED (Inventory C7/C8 Live).**
+- The historical 404 is fixed and deployed; authenticated Live pages and role matrix pass; temporary QA residue is zero.
+- P6-06 overall remains **IN_PROGRESS** for unrelated non-Inventory scenarios (not a CZ-005 blocker). Phase percentages and unrelated issue records are unchanged.
+- This was a verification task: no code change, Docker action, commit, push or deployment was performed. The documentation/canonical-row updates are working-tree only.
+
+### 55.7 Command and exit-code ledger
+
+| Command / action | Result |
+|---|---|
+| `node cz005-provision-login.mjs` in Live backend container | Exit 0; 7 users created, all logins 200 |
+| `node cz005-c8-matrix.mjs` (105 GETs) | Exit 0; 100 passed, 5 rate-limited |
+| `node cz005-c8-retry.mjs` (5 exact retries after 65s) | Exit 0; 5 expected 403 (final 105/105) |
+| `node cz005-c7-browser.mjs` | Exit 0; all four admin pages, six denials, four org workspaces captured |
+| `node cz005-provision-nav.mjs` / `cz005-c7-nav-palette.mjs` | Exit 0; Facilities expansion showed Inventory; palette query returned no Inventory command |
+| `node cz005-cleanup.mjs` | Exit 0; 8 users, 27 sessions, 8 user roles, 4 scopes deleted; all residual counts 0 |
+| Database business mutations / schema / migrations / permission or role-definition changes | **NONE** |
+| Application code / Docker / Git commit / push / deployment | **NONE** |
