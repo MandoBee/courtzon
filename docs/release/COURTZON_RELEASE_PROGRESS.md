@@ -7126,3 +7126,95 @@ Deleted exactly user `203`:
 ### 58.8 Next action
 
 لا حاجة لمزيد من تحقق CZ-006. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-008 (Notification templates endpoint 500)**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 59. CZ-008 - Notification templates Live verification (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification of `/admin/templates`. No write calls, no template data mutation, no source/config/Docker/Git/deployment changes. Two temporary synthetic QA identities were used (one for least-privilege API proof, one for the admin UI shell) and both were removed.
+
+### 59.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 13:33 +02:00 (2026-12-07T11:33Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `2780e851631bdf1ea060c3920e200f51ae70298a` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T110610` |
+| Image commit | `/app/git-commit.txt` = `2780e851...` |
+| Image build time | `/app/build-time.txt` = `2026-12-07T11:07:23Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, and all 33 untracked entries.
+
+### 59.2 Canonical issue and fix
+
+- CZ-008 / W1-F-010, S2, status **OPEN**.
+- Original finding: `GET /admin/templates` returned 500 (template management unusable).
+- Acceptance criteria: **No 500; test PASS; commit**.
+- Fix `868d8971` - `fix(notifications): repair admin template list pagination` - ancestor of HEAD.
+  - Root cause: mysql2 quotes string placeholders, producing invalid `LIMIT '20' OFFSET '0'` SQL.
+  - Fix passes numeric `limit`/`offset` from `templateManagementService.list()` to `listByFilters(...)`.
+  - Regression tests: `template-list-pagination.spec.ts` plus `TemplatesPage.test.tsx`.
+
+### 59.3 Deployed provenance
+
+- `/app/dist/modules/notifications/application/template-management.service.js:44` calls `listByFilters(filters, limit, offset, sortBy, sortOrder)` with numbers.
+- `/app/dist/modules/notifications/infrastructure/repositories/template-management.repository.js:133-135` contains `LIMIT ? OFFSET ?` plus the mysql2 numeric-placeholder comment.
+- `/app/dist/.../template-management.routes.js` registers `GET /admin/templates` behind `notification_templates.view`.
+- Image commit `2780e851...` includes `868d8971`.
+
+### 59.4 Role and permission context
+
+- Backend API: `notification_templates.view`.
+- Admin UI shell: `AdminRoute` requires `platform.admin`; `/admin/templates` additionally maps to `sidebar.notifications`.
+- Live permission audit (read-only):
+  - `notification_templates.view`: `super_admin`, `auditor`, `read-only-admin`.
+  - `platform.admin`: **`super_admin` only**.
+- Least privilege for the endpoint itself is `read-only-admin`; the admin page shell additionally requires `platform.admin`, which no narrower role holds. The observed `Access denied` on the page for `read-only-admin` is the route guard working as designed, not a defect.
+
+### 59.5 API verification (read-only-admin, user 204)
+
+| Case | Request | UTC | Status | CF-RAY | Pagination / rows | Result |
+|---|---|---|---:|---|---|---|
+| Page 1, limit 20 | `/admin/templates?page=1&limit=20` | 11:35:07 | 200 | `a6633998b9f6ea49-FCO` | total 337, page 1, limit 20, totalPages 17; 20 rows | **PASS** |
+| Page 2, limit 20 | `/admin/templates?page=2&limit=20` | 11:35:08 | 200 | `a663399a1f6dea49-FCO` | total 337, page 2; 20 rows | **PASS** |
+| Page 3, limit 7 | `/admin/templates?page=3&limit=7` | 11:35:08 | 200 | `a663399aca29ea49-FCO` | total 337, limit 7, totalPages 49; 7 rows | **PASS** |
+| Search `booking` | `/admin/templates?page=1&limit=5&q=booking` | 11:35:08 | 200 | `a663399b7cbaea49-FCO` | total 23, 5 rows, all rows match query | **PASS** |
+| Status `published` | `/admin/templates?page=1&limit=5&status=published` | 11:35:08 | 200 | `a663399c3f79ea49-FCO` | total 0, 0 rows (legitimate empty state) | **PASS** |
+| Search + status, page 2 | `/admin/templates?page=2&limit=5&q=booking&status=draft` | 11:35:08 | 200 | `a663399cc9d4ea49-FCO` | total 23, page 2, 5 rows, all draft and match query | **PASS** |
+
+- Newest requestId observed: `dd76ad4f-7fba-4f3f-b4d3-52179f21684a` (page 1).
+- لا 500 في أي حالة؛ ولا خطأ SQL في الاستجابة.
+- Observation (not an acceptance failure): الصفحات مرتّبة بـ`created_at DESC`، وعند تساوي القيم قد تتكرر صفوف بين صفحتين (id 334 ظهر في صفحتي 1 و2). هذا عدم استقرار ترتيب مرتبط بالبيانات، وليس 500 ولا يخص معيار CZ-008.
+
+### 59.6 UI verification (super_admin, user 205)
+
+| Check | Evidence | Result |
+|---|---|---|
+| `/admin/templates` navigation | 200، `a6633f906cb5a32b-FCO` | **PASS** |
+| Page content | Heading **Notification Templates**، 20 صفاً، مربع بحث **Search templates...**، أزرار صفحات 1-8 | **PASS** |
+| Page 2 click | `GET /admin/templates?page=2&limit=20` 200، `a6633fa9e8bdea52-FCO`، الزر 2 نشط | **PASS** |
+| Search `booking` | `GET /admin/templates?page=1&limit=20&q=booking` 200، `a6633fb3b8a8ea52-FCO` | **PASS** |
+| Errors | لا 5xx، لا `SYSTEM_INTERNAL_ERROR`، لا `Failed to load`، لا console errors | **PASS** |
+
+### 59.7 Cleanup
+
+| User | Role | Sessions | user_roles | Users | Residual (all tables) |
+|---|---|---:|---:|---:|---|
+| 204 | `read-only-admin` (API proof) | 4 | 1 | 1 | **0** |
+| 205 | `super_admin` (admin UI shell) | 2 | 1 | 1 | **0** |
+
+حُذفت ملفات الجلسات المؤقتة من الحاوية والمضيف. لم تُمس أي هوية QA سابقة.
+
+### 59.8 Classification
+
+- **CZ-008: CLOSED - VERIFIED (Templates Live).**
+- لم يعد هناك 500؛ كل حالات GET الست أعادت 200 مع بيانات وترقيم صحيحين، والصفحة تعمل وتُرقّم وتَبحث دون أخطاء.
+- الإصلاح `868d8971` منشور داخل صورة Live `2780e851...` (دليل `dist` أعلاه)، وتوجد اختبارات انحدار عقدية.
+- الـfull backend suite السابق **578 files / 7,745 tests PASS** لم يُعَد تشغيله هنا، ولم يُستخدم كبديل عن دليل Live.
+
+### 59.9 Next action
+
+لا حاجة لمزيد من تحقق CZ-008. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-009 (BI dashboard 500)**؛ خارج نطاق هذه المهمة.
