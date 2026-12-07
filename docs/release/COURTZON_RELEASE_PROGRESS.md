@@ -7618,3 +7618,132 @@ npx vitest run src/shared/utils/pagination.spec.ts
 ### 63.9 Next action
 
 لا حاجة لمزيد من تحقق CZ-012. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-013 — League divisions page calls `/admin/leagues/NaN/divisions`**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 64. CZ-013 - League divisions NaN guard verification (2026-12-07)
+
+**Scope:** targeted frontend/backend regression tests plus read-only Live verification of the no-selection scenario. No source/test/config/DB/schema changes; one temporary synthetic QA identity was created, used only for this read-only check, and removed.
+
+### 64.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `392f352cb4fdd07b3c6db5299bea725e6d30f8b7` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live containers | `...-20261207T144821`, image `392f352c...` |
+| Image build time | `2026-12-07T14:49:35Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 64.2 Canonical issue, root cause and fix
+
+- CZ-013 / W1-F-014, S3.
+- Finding: `GET /admin/leagues/NaN/divisions` returned 500 when no league was selected.
+- Acceptance criteria: **No NaN request; test PASS; commit**.
+- Historical root cause: the page read `useParams().id` while the route parameter is `leagueId`, so `Number(undefined)` produced `NaN` and the divisions query still ran.
+- Fix `93b04d86` (`fix(admin-league): restore Super Admin league pages (CZ-LIVE-01)`, 2026-11-29) — ancestor of HEAD:
+  - `parseLeagueId()` accepts only positive integers;
+  - divisions query uses `enabled: leagueId !== null` and throws `Invalid league id` otherwise;
+  - selector-only route loads `/admin/leagues` and shows the select-a-league state;
+  - adds `LeaguePages.access.test.tsx` and `LeaguePages.permissions.test.ts`.
+
+### 64.3 Frontend regression test
+
+```text
+cd frontend
+npx vitest run src/pages/admin/league/LeaguePages.access.test.tsx
+```
+
+| Item | Value |
+|---|---|
+| Test files | **1 passed (1)** |
+| Tests | **8 passed (8)** |
+| Duration | **4.22s** (transform 291ms, setup 302ms, import 870ms, tests 421ms) |
+| Exit code | **0** |
+
+تغطي: عدم استدعاء الأقسام قبل اختيار دوري، عدم إرسال `NaN`، عدم الاستدعاء عند معرّف مسار غير صالح، التحميل عند اختيار 42، التحميل المباشر لـ`/42`، وإظهار الخطأ بدل empty state كاذب، وصلاحيات الصفحات.
+
+### 64.4 Backend regression test (supplementary)
+
+```text
+cd backend
+npx vitest run src/modules/leagues/presentation/league.controller.spec.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | **1 passed (1)** |
+| Tests | **15 passed (15)** |
+| Duration | **767ms** (transform 169ms, import 393ms, tests 36ms) |
+| Exit code | **0** |
+
+- يؤكد تمرير المعرّف الرقمي، وإرجاع `{data: rows}` / `{data: []}`، ونشر أخطاء المستودع.
+- **لا** يثبت رفض `NaN` في الخلفية، لأن المعالج لا يملك تحققاً من `params` — وهذا خارج معيار CZ-013 (الحارس أمامي).
+
+### 64.5 Deployed bundle evidence
+
+- الصورة المنشورة `392f352c...` مبنية من HEAD (بناء `2026-12-07T14:49:35Z`).
+- داخل حاوية الواجهة، الملف `assets/DivisionManagePage-9a_HyG3a.js` يحتوي:
+  - `Invalid league id` (مرة واحدة)؛
+  - `league-division-options` (مرة واحدة).
+- أي أن الحارس موجود في الحزمة الفعلية، وليس في Git فقط.
+
+### 64.6 Live no-selection verification
+
+Temporary QA identity (super_admin، الحد الأدنى لمسارات `/admin/*`):
+
+| Field | Value |
+|---|---|
+| User ID | `211` |
+| Role | existing `super_admin` |
+| Login | `/auth/login` 200 |
+| Scope | platform |
+
+| Check | Evidence | Result |
+|---|---|---|
+| Page load | `GET /admin/league/divisions` → Nav 200 | **PASS** |
+| Heading | **Divisions** | **PASS** |
+| Select state | `#division-league-select` موجود، قيمة `""`، خيار واحد نصّه **Select...**، `disabled=false` | **PASS** |
+| Divisions table | غير موجودة (0 صفوف) قبل الاختيار | **PASS** |
+| Only request | `GET /admin/leagues?limit=100` 200، CF-RAY `a6646ba86f394c75-MXP` | **PASS** |
+| `/admin/leagues/NaN/divisions` | **لم يُرسَل** | **PASS** |
+| `/admin/leagues/undefined/divisions` | **لم يُرسَل** | **PASS** |
+| أي طلب divisions | **لا يوجد** قبل الاختيار | **PASS** |
+| 400/5xx | لا يوجد | **PASS** |
+| Console errors | لا يوجد | **PASS** |
+
+- طلبان مؤكدان بنفس النتيجة: `15:03:10Z` و`15:04:03Z` (الأول بجلسة أولى، والثاني بعد إعادة مصادقة قياسية بسبب انتهاء الجلسة).
+- لا يوجد `NaN` في أي URL أو نص الصفحة.
+
+### 64.7 Valid-selection verification
+
+- القائمة المنسدلة أعادت **0 دوري** (`/admin/leagues` بلا خيارات رقمية؛ الخيار الوحيد هو placeholder).
+- لذلك **لم يُختبر** تدفق الاختيار الصالح على Live بسبب غياب البيانات، ولم يُنشأ أي دوري.
+- التدفق الصالح مغطى باختبار الوحدة (اختيار 42 ثم `/admin/leagues/42/divisions`).
+
+### 64.8 Cleanup
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 1 | **0** |
+| Sessions | 4 | **0** |
+| `user_roles` | 1 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+- حُذفت ملفات الجلسة المؤقتة من الحاوية والمضيف، ولا توجد آثار `cz0*` في `/tmp`.
+- لم تُمس أي هوية أو بيانات سابقة. لا كتابة على بيانات League/Division أو DB.
+
+### 64.9 Classification
+
+- **CZ-013: CLOSED - VERIFIED - DOCUMENTED.**
+- لا طلب `NaN`/`undefined`، ولا 400/500، والصفحة تعرض حالة اختيار الدوري المتوقعة.
+- الاختباران PASS (8/8 و15/15، exit 0)، والإصلاح `93b04d86` منشور داخل `392f352c`.
+- قيد موثَّق: لا توجد دوريات على Live، لذا تدفق الاختيار الصالح لم يُختبر حياً.
+- الـfull suite السابق لم يُعَد تشغيله هنا.
+
+### 64.10 Next action
+
+لا حاجة لمزيد من تحقق CZ-013. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-014 — Invoices calls `/users?limit=200` → 404**؛ خارج نطاق هذه المهمة.
