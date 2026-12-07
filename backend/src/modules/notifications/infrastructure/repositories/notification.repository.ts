@@ -39,7 +39,7 @@ export class NotificationRepository {
     renderedTitle?: string;
     renderedBody?: string;
     isPushed?: boolean;
-  }, conn?: mysql.PoolConnection): Promise<number> {
+  }, conn?: mysql.PoolConnection): Promise<number | null> {
     const db: mysql.Pool | mysql.PoolConnection = conn ?? this.pool;
     let categoryId: number | null = null;
     if (data.categorySlug) {
@@ -70,7 +70,12 @@ export class NotificationRepository {
         organization_id, branch_id, sender_id, related_entity_type, related_entity_id,
         event_name, actions, image_urls, template_id, template_version,
         rendered_title, rendered_body, is_pushed, is_read, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, NOW())`,
+       SELECT
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         FALSE, NOW()
+       FROM users
+       WHERE id = ?`,
       [
         data.userId, categoryId, actionId,
         data.actionPayload ? JSON.stringify(data.actionPayload) : null,
@@ -84,9 +89,18 @@ export class NotificationRepository {
         data.templateId || null, data.templateVersion || null,
         data.renderedTitle || null, data.renderedBody || null,
         data.isPushed ?? false,
+        data.userId,
       ]
     );
 
+    // CZ-001 — the INSERT ... SELECT above atomically requires users.id to
+    // exist. A hard-deleted/orphan recipient inserts zero rows, which is the
+    // canonical `recipient_missing` outcome. Every other SQL failure still
+    // propagates untouched.
+    if (result.affectedRows === 0) return null;
+    if (result.affectedRows !== undefined && result.affectedRows > 1) {
+      throw new Error('Notification insert affected more than one row');
+    }
     return result.insertId;
   }
 
@@ -272,6 +286,34 @@ export class NotificationRepository {
       'UPDATE notifications SET deleted_at = NOW() WHERE id = ? AND user_id = ?',
       [id, userId]
     );
+  }
+
+  /**
+   * CZ-001 — exact-ID, delivery-aware compensation for a failed bulk enqueue.
+   *
+   * Deletes the supplied notification ids only when NONE of them has any
+   * notification_delivery row. The NOT EXISTS is part of the same DELETE so a
+   * delivery insert cannot slip between a separate check and the delete. If any
+   * delivery exists for any id, the whole chunk is retained (all-or-nothing).
+   * It accepts no user/event/channel filter, so it cannot widen into a broad
+   * cleanup query. Callers must pass only ids returned by the current operation.
+   */
+  async hardDeleteByIdsIfNoDelivery(ids: number[]): Promise<number> {
+    if (!ids.length) return 0;
+    if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+      throw new Error('hardDeleteByIdsIfNoDelivery requires positive safe integer notification ids');
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    const [result] = await this.pool.execute<ResultSetHeader>(
+      `DELETE FROM notifications
+        WHERE id IN (${placeholders})
+          AND NOT EXISTS (
+            SELECT 1 FROM notification_delivery d
+             WHERE d.notification_id IN (${placeholders})
+          )`,
+      [...ids, ...ids],
+    );
+    return result.affectedRows;
   }
 
   async getFilters(userId: number): Promise<{ types: string[]; priorities: string[]; counts: { all: number; unread: number; info: number; success: number; warning: number; error: number } }> {

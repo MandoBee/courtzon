@@ -152,6 +152,12 @@ export async function handleSendNotificationBatch(job: SendNotificationBatchJob)
 export async function handleProcessNotificationDigest(job: ProcessNotificationDigestJob): Promise<void> {
   const pool = getPool();
 
+  const recipientExists = await notificationRepository.recipientExists(job.userId);
+  if (!recipientExists) {
+    log.warn({ userId: job.userId, eventName: 'system:digest', reason: 'recipient_missing' }, 'Notification recipient missing; skipping digest');
+    return;
+  }
+
   const ab = await selectVariant('system:digest', job.categorySlug, job.userId);
   const effectiveTemplateId = ab.templateId;
 
@@ -175,6 +181,11 @@ export async function handleProcessNotificationDigest(job: ProcessNotificationDi
     renderedTitle: resolved.title,
     renderedBody: resolved.body ?? undefined,
   });
+
+  if (notificationId === null) {
+    log.warn({ userId: job.userId, eventName: 'system:digest', reason: 'recipient_missing' }, 'Notification recipient missing; skipping digest');
+    return;
+  }
 
   await logAudit(notificationId, job.userId, 'created', { channel: 'in_app' });
 
@@ -259,6 +270,12 @@ export async function handleSendScheduledNotification(job: SendScheduledNotifica
     return;
   }
 
+  const recipientExists = await notificationRepository.recipientExists(job.userId);
+  if (!recipientExists) {
+    log.warn({ userId: job.userId, eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping scheduled notification');
+    return;
+  }
+
   const ab = await selectVariant(eventName, 'system', job.userId);
 
   const template = ab.templateId
@@ -281,6 +298,11 @@ export async function handleSendScheduledNotification(job: SendScheduledNotifica
     renderedTitle: resolved.title,
     renderedBody: resolved.body ?? undefined,
   });
+
+  if (notificationId === null) {
+    log.warn({ userId: job.userId, eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping scheduled notification');
+    return;
+  }
 
   await logAudit(notificationId, job.userId, 'created', { channel: 'in_app' });
 

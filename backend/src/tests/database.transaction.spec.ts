@@ -10,8 +10,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  */
 
 const acquire = vi.hoisted(() => vi.fn());
+const logSpies = vi.hoisted(() => ({
+  error: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  debug: vi.fn(),
+}));
 
 vi.mock('../database/mysql.js', () => ({ acquireConnection: acquire }));
+vi.mock('../shared/utils/logger.js', () => ({
+  createModuleLogger: () => logSpies,
+  logger: logSpies,
+  rootLogger: logSpies,
+}));
 
 import {
   withTransaction,
@@ -33,7 +44,13 @@ const tick = async (n = 8) => {
   for (let i = 0; i < n; i++) await Promise.resolve();
 };
 
-beforeEach(() => acquire.mockReset());
+beforeEach(() => {
+  acquire.mockReset();
+  logSpies.error.mockClear();
+  logSpies.info.mockClear();
+  logSpies.warn.mockClear();
+  logSpies.debug.mockClear();
+});
 
 describe('withTransaction — after-commit hook isolation', () => {
   it('never flushes another transaction\'s hooks when one transaction commits', async () => {
@@ -106,6 +123,64 @@ describe('withTransaction — after-commit hook isolation', () => {
     expect(inside).toBe(true);
     expect(isInTransaction()).toBe(false);
   });
+
+  it('preserves the callback error when rollback fails', async () => {
+    const conn = makeConn();
+    conn.rollback.mockRejectedValueOnce(new Error('rollback failed'));
+    acquire.mockResolvedValueOnce(conn);
+
+    await expect(
+      withTransaction(async () => { throw new Error('callback boom'); }),
+    ).rejects.toThrow('callback boom');
+
+    expect(conn.rollback).toHaveBeenCalledTimes(1);
+    expect(conn.release).toHaveBeenCalledTimes(1);
+    expect(logSpies.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error), originalError: expect.any(Error) }),
+      'transaction.rollback_failed',
+    );
+  });
+
+  it('preserves the earlier error when release fails', async () => {
+    const conn = makeConn();
+    conn.release.mockImplementationOnce(() => { throw new Error('release failed'); });
+    acquire.mockResolvedValueOnce(conn);
+
+    await expect(
+      withTransaction(async () => { throw new Error('callback boom'); }),
+    ).rejects.toThrow('callback boom');
+
+    expect(conn.release).toHaveBeenCalledTimes(1);
+    expect(logSpies.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      'transaction.release_failed',
+    );
+  });
+
+  it('keeps a successful transaction successful when release fails', async () => {
+    const conn = makeConn();
+    conn.release.mockImplementationOnce(() => { throw new Error('release failed'); });
+    acquire.mockResolvedValueOnce(conn);
+
+    await expect(withTransaction(async () => 'ok')).resolves.toBe('ok');
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(conn.release).toHaveBeenCalledTimes(1);
+    expect(logSpies.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      'transaction.release_failed',
+    );
+  });
+
+  it('releases exactly once on rollback', async () => {
+    const conn = makeConn();
+    acquire.mockResolvedValueOnce(conn);
+
+    await expect(
+      withTransaction(async () => { throw new Error('callback boom'); }),
+    ).rejects.toThrow('callback boom');
+
+    expect(conn.release).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('runProvidedTransaction — same isolation guarantees', () => {
@@ -127,6 +202,21 @@ describe('runProvidedTransaction — same isolation guarantees', () => {
       }),
     ).rejects.toThrow('rollback');
     expect(published).toEqual(['provided']);
+  });
+
+  it('preserves the callback error when the provided connection rollback fails', async () => {
+    const failing = makeConn();
+    failing.rollback.mockRejectedValueOnce(new Error('rollback failed'));
+
+    await expect(
+      runProvidedTransaction(failing, async () => { throw new Error('provided boom'); }),
+    ).rejects.toThrow('provided boom');
+
+    expect(failing.rollback).toHaveBeenCalledTimes(1);
+    expect(logSpies.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error), originalError: expect.any(Error) }),
+      'provided_transaction.rollback_failed',
+    );
   });
 });
 

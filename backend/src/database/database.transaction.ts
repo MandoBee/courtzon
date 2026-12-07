@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { PoolConnection } from 'mysql2/promise';
 
 import { acquireConnection } from './mysql.js';
+import { createModuleLogger } from '../shared/utils/logger.js';
+
+const log = createModuleLogger('database-transaction');
 
 /**
  * Per-async-context transaction state. Hooks MUST live in the ALS store, never in
@@ -119,11 +122,19 @@ export async function withTransaction<T>(
   } catch (error) {
     // A failed transaction must NEVER publish its buffered domain events.
     discardTransactionHooks(context);
-    await connection.rollback();
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      log.error({ err: rollbackError, originalError: error }, 'transaction.rollback_failed');
+    }
 
     throw error;
   } finally {
-    connection.release();
+    try {
+      connection.release();
+    } catch (releaseError) {
+      log.error({ err: releaseError }, 'transaction.release_failed');
+    }
   }
 }
 
@@ -155,7 +166,11 @@ export async function runProvidedTransaction<T>(
   } catch (error) {
     // A failed transaction must NEVER publish its buffered domain events.
     discardTransactionHooks(context);
-    await connection.rollback();
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      log.error({ err: rollbackError, originalError: error }, 'provided_transaction.rollback_failed');
+    }
 
     throw error;
   }

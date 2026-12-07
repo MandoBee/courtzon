@@ -16,7 +16,7 @@ export class NotificationService {
     senderId?: number;
     relatedEntityType?: string;
     relatedEntityId?: string;
-  }) {
+  }): Promise<number | null> {
     return notificationRepository.create(data);
   }
 

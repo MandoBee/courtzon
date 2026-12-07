@@ -140,6 +140,11 @@ export const dispatchNotificationHandler: CommandHandler<Command, DispatchNotifi
       templateId: template.id,
     }, conn);
 
+    if (notificationId === null) {
+      log.warn({ userId: p.userId, eventName: p.eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping dispatch');
+      return { notificationId: 0, userId: p.userId, dispatched: false, reason: 'recipient_missing' };
+    }
+
     await incrementRateLimit(p.userId, categorySlug, p.eventName, conn);
 
     const online = await isOnline(p.userId);

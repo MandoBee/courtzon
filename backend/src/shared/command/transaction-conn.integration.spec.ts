@@ -423,6 +423,7 @@ describe('Transaction connection integrity (pool-starvation regression)', () => 
         body: 'body',
         eventName,
       }, conn);
+      if (notificationId === null) throw new Error('expected notification to be created');
       expect(notificationId).toBeGreaterThan(0);
 
       throw new Error('rollback-before-commit');

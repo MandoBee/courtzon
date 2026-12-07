@@ -1,4 +1,5 @@
 import { queueService } from '../../../infrastructure/queue/queue.service.js';
+import { withTransaction } from '../../../database/database.transaction.js';
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { getTemplate, resolveTemplate, type NotificationTemplate } from './template.service.js';
 import { checkRateLimit, incrementRateLimit } from './rate-limiter.service.js';
@@ -127,6 +128,11 @@ export async function dispatchToUser(options: DispatchOptions): Promise<void> {
     templateId: template.id,
   });
 
+  if (notificationId === null) {
+    log.warn({ userId, eventName, reason: 'recipient_missing' }, 'Notification recipient missing; skipping dispatch');
+    return;
+  }
+
   await incrementRateLimit(userId, categorySlug, eventName);
 
   const online = await isOnline(userId);
@@ -192,7 +198,6 @@ async function dispatchBulkChunk(
   }
 
   const resolved = resolveTemplate(template, options.data);
-  const userIdsToQueue: number[] = [];
 
   // G9-D5-C — shared category-permission gate for bulk recipients. Only users
   // with an explicit `is_allowed = 0` for the category are dropped (default ON).
@@ -201,61 +206,173 @@ async function dispatchBulkChunk(
     ? userIds
     : await notificationRepository.filterAllowedUserIds(userIds, options.categorySlug);
 
-  for (const userId of targetUserIds) {
-    await notificationRepository.create({
-      userId,
-      title: resolved.title,
-      body: resolved.body ?? undefined,
-      categorySlug: options.categorySlug,
-      actionKey: options.action?.route ? undefined : template.actionKey ?? undefined,
-      actionPayload: options.action ?? undefined,
-      type: options.type ?? template.type ?? 'info',
-      priority: effectivePriority,
-      organisationId: options.organisationId,
-      branchId: options.branchId,
-      senderId: options.senderId,
-      relatedEntityType: options.relatedEntityType,
-      relatedEntityId: options.relatedEntityId,
-      eventName: options.eventName,
-      actions: (options.actions ?? template.actions) ?? undefined,
-      imageUrls: options.imageUrls,
-      templateId: template.id,
-    });
-    userIdsToQueue.push(userId);
-  }
+  // CZ-001 — create the whole chunk in one transaction. A later unrelated
+  // insertion failure rolls back every notification created by this chunk, so
+  // no successful row can be stranded without a batch job. A missing recipient
+  // returns null from the repository and is skipped without aborting the
+  // transaction; its valid neighbours remain in the chunk.
+  const created = await withTransaction(async (conn) => {
+    const made: Array<{ userId: number; notificationId: number }> = [];
+    for (const userId of targetUserIds) {
+      const notificationId = await notificationRepository.create({
+        userId,
+        title: resolved.title,
+        body: resolved.body ?? undefined,
+        categorySlug: options.categorySlug,
+        actionKey: options.action?.route ? undefined : template.actionKey ?? undefined,
+        actionPayload: options.action ?? undefined,
+        type: options.type ?? template.type ?? 'info',
+        priority: effectivePriority,
+        organisationId: options.organisationId,
+        branchId: options.branchId,
+        senderId: options.senderId,
+        relatedEntityType: options.relatedEntityType,
+        relatedEntityId: options.relatedEntityId,
+        eventName: options.eventName,
+        actions: (options.actions ?? template.actions) ?? undefined,
+        imageUrls: options.imageUrls,
+        templateId: template.id,
+      }, conn);
+      if (notificationId === null) {
+        log.warn(
+          { userId, eventName: options.eventName, reason: 'recipient_missing' },
+          'Notification recipient missing; skipping bulk recipient',
+        );
+        continue;
+      }
+      made.push({ userId, notificationId });
+    }
+    return made;
+  });
 
-  const channels = await getChannelsForUser(userIdsToQueue[0], options.categorySlug);
+  if (!created.length) return;
 
-  for (const channel of channels) {
-    const batchItem: ProcessNotificationJob = {
-      notificationId: 0,
-      userId: 0,
-      channel: channel as 'in_app' | 'push' | 'email' | 'sms',
-      deliveryId: 0,
-      templateId: template.id,
-      locale: options.locale ?? 'en',
-      eventName: options.eventName,
-      categorySlug: options.categorySlug,
-      title: resolved.title,
-      body: resolved.body ?? undefined,
-      actionKey: options.action?.route ? undefined : template.actionKey ?? undefined,
-      actionPayload: options.action ?? undefined,
-      actions: (options.actions ?? template.actions) ?? undefined,
-      imageUrls: options.imageUrls,
-      priority: options.priority ?? template.priority,
-      organisationId: options.organisationId,
-      branchId: options.branchId,
-      relatedEntityType: options.relatedEntityType,
-      relatedEntityId: options.relatedEntityId,
-      senderId: options.senderId,
-    };
+  const notificationIds = created.map((item) => item.notificationId);
+  const enqueuedJobIds: string[] = [];
+  let untrackedEnqueue = false;
+  let enqueueRejected = false;
+  let currentChannel: string | null = null;
 
-    const batchJob: SendNotificationBatchJob = {
-      items: userIdsToQueue.map((uid) => ({ ...batchItem, userId: uid })),
-      channel: channel as 'in_app' | 'push' | 'email' | 'sms',
-    };
+  try {
+    const channels = await getChannelsForUser(created[0].userId, options.categorySlug);
 
-    await queueService.add('send_notification_batch', batchJob, { priority: 5, attempts: 3 });
+    for (const channel of channels) {
+      const batchItem: ProcessNotificationJob = {
+        notificationId: 0,
+        userId: 0,
+        channel: channel as 'in_app' | 'push' | 'email' | 'sms',
+        deliveryId: 0,
+        templateId: template.id,
+        locale: options.locale ?? 'en',
+        eventName: options.eventName,
+        categorySlug: options.categorySlug,
+        title: resolved.title,
+        body: resolved.body ?? undefined,
+        actionKey: options.action?.route ? undefined : template.actionKey ?? undefined,
+        actionPayload: options.action ?? undefined,
+        actions: (options.actions ?? template.actions) ?? undefined,
+        imageUrls: options.imageUrls,
+        priority: options.priority ?? template.priority,
+        organisationId: options.organisationId,
+        branchId: options.branchId,
+        relatedEntityType: options.relatedEntityType,
+        relatedEntityId: options.relatedEntityId,
+        senderId: options.senderId,
+      };
+
+      const batchJob: SendNotificationBatchJob = {
+        items: created.map((item) => ({
+          ...batchItem,
+          userId: item.userId,
+          notificationId: item.notificationId,
+        })),
+        channel: channel as 'in_app' | 'push' | 'email' | 'sms',
+      };
+
+      currentChannel = channel;
+      try {
+        const jobId = await queueService.add('send_notification_batch', batchJob, { priority: 5, attempts: 3 });
+        if (jobId) enqueuedJobIds.push(jobId);
+        else untrackedEnqueue = true;
+      } catch (err) {
+        // A rejected add may still have been accepted by Redis before the
+        // client received the error. Treat it as an uncertain enqueue outcome:
+        // it must never authorize notification-row deletion.
+        enqueueRejected = true;
+        throw err;
+      }
+    }
+  } catch (enqueueError) {
+    // CZ-001 — a DB commit and a Redis enqueue are not atomic. Compensation is
+    // limited to the jobs and notification ids created by this chunk. Remove
+    // jobs first and require BullMQ to confirm every removal (1). A 0 result,
+    // an exception, an untracked job, or any rejected add means uncertainty,
+    // so the rows are retained. Deletion is also delivery-aware in one atomic
+    // statement: if any delivery exists for any id, the whole chunk is
+    // retained. The original error is always re-thrown; a compensation failure
+    // is logged separately.
+    let compensationError: unknown = null;
+    if (enqueueRejected) {
+      compensationError = new Error(
+        `enqueue outcome uncertain on channel ${currentChannel ?? 'unknown'}; notification rows retained`,
+      );
+    } else if (untrackedEnqueue) {
+      compensationError = new Error('queue add succeeded without a job id; cannot safely compensate');
+    }
+    const removalErrors: unknown[] = [];
+    for (const jobId of enqueuedJobIds) {
+      try {
+        const removed = await queueService.removeJob('send_notification_batch', jobId);
+        if (removed !== 1) {
+          const removalError = new Error(`job ${jobId} was not removed (result ${removed})`);
+          removalErrors.push(removalError);
+          compensationError ??= removalError;
+        }
+      } catch (err) {
+        removalErrors.push(err);
+        compensationError ??= err;
+      }
+    }
+    if (!compensationError) {
+      try {
+        const deleted = await notificationRepository.hardDeleteByIdsIfNoDelivery(notificationIds);
+        if (deleted !== notificationIds.length) {
+          compensationError = new Error(
+            `compensation deleted ${deleted} of ${notificationIds.length} notifications; delivery rows or concurrent deletion prevented full cleanup`,
+          );
+        }
+      } catch (err) {
+        compensationError = err;
+      }
+    }
+    if (compensationError) {
+      log.error(
+        {
+          err: enqueueError,
+          compensationError,
+          removalErrors,
+          eventName: options.eventName,
+          notificationIds,
+          channel: currentChannel,
+          enqueuedJobIds,
+          enqueueUncertain: enqueueRejected || untrackedEnqueue,
+        },
+        'Bulk notification enqueue failed and compensation also failed',
+      );
+    } else {
+      log.warn(
+        {
+          err: enqueueError,
+          eventName: options.eventName,
+          notificationIds,
+          channel: currentChannel,
+          enqueuedJobIds,
+          enqueueUncertain: enqueueRejected || untrackedEnqueue,
+        },
+        'Bulk notification enqueue failed; created notifications rolled back',
+      );
+    }
+    throw enqueueError;
   }
 }
 

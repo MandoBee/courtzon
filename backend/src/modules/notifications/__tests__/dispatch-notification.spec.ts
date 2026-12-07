@@ -164,4 +164,45 @@ describe('DispatchNotification command', () => {
       aggregateType: 'notification', correlationId: 'corr-1',
     });
   });
+
+  it('maps a repository-level null insert to recipient_missing', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue({ allowed: true });
+    vi.mocked(getTemplate).mockResolvedValue({
+      id: 1, eventName: 'booking:confirmed', locale: 'en',
+      categorySlug: 'bookings', type: 'info', priority: 'normal',
+      titleTemplate: 'Booking Confirmed', bodyTemplate: 'Your booking is confirmed',
+      actionKey: 'view_booking', routePattern: null, imageUrl: null, actions: null, version: 1,
+    } as any);
+    vi.mocked(resolveTemplate).mockReturnValue({ title: 'Booking Confirmed', body: 'Your booking is confirmed' });
+    vi.mocked(notificationRepository.create).mockResolvedValueOnce(null);
+    const { queueService } = await import('../../../infrastructure/queue/queue.service.js');
+
+    const result = await dispatchNotificationHandler.execute(makeCommand(), {} as any);
+
+    expect(result).toEqual({
+      notificationId: 0, userId: 42, dispatched: false, reason: 'recipient_missing',
+    });
+    expect(incrementRateLimit).not.toHaveBeenCalled();
+    expect(queueService.add).not.toHaveBeenCalled();
+    expect(logSpies.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 42, eventName: 'booking:confirmed', reason: 'recipient_missing' }),
+      expect.stringContaining('recipient missing'),
+    );
+  });
+
+  it('propagates unrelated insertion errors', async () => {
+    vi.mocked(checkRateLimit).mockResolvedValue({ allowed: true });
+    vi.mocked(getTemplate).mockResolvedValue({
+      id: 1, eventName: 'booking:confirmed', locale: 'en',
+      categorySlug: 'bookings', type: 'info', priority: 'normal',
+      titleTemplate: 'Booking Confirmed', bodyTemplate: 'Your booking is confirmed',
+      actionKey: 'view_booking', routePattern: null, imageUrl: null, actions: null, version: 1,
+    } as any);
+    vi.mocked(resolveTemplate).mockReturnValue({ title: 'Booking Confirmed', body: 'Your booking is confirmed' });
+    const insertError = new Error('fk_notif_category violation');
+    vi.mocked(notificationRepository.create).mockRejectedValueOnce(insertError);
+
+    await expect(dispatchNotificationHandler.execute(makeCommand(), {} as any))
+      .rejects.toBe(insertError);
+  });
 });

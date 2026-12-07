@@ -297,19 +297,29 @@ class QueueService {
   }
 
   /**
-   * G11.12 — remove a queued job by its deterministic id (e.g. a delayed
-   * tournament start reminder). Safe when the job does not exist: BullMQ's
-   * Queue#remove returns false for an unknown id without throwing. Used for
-   * explicit remove-then-add rescheduling and cancellation/archival cleanup.
-   * Existing queue behavior and job types are untouched.
+   * G11.12 - remove a queued job by its deterministic id (e.g. a delayed
+   * tournament start reminder).
+   *
+   * Returns BullMQ's removal result explicitly:
+   *   1 = removed;
+   *   0 = not removed (locked/active, or otherwise not removable).
+   *
+   * Queue#remove returns 0 for a locked job without throwing, so callers that
+   * need exact-ID cleanup must inspect this result rather than assuming success.
+   * Unknown ids are treated by BullMQ as a no-op removal.
    */
-  async removeJob(type: JobType, jobId: string): Promise<void> {
+  async removeJob(type: JobType, jobId: string): Promise<0 | 1> {
     const queueName = type.startsWith('process_notification') || type.startsWith('send_notification')
       || type === 'process_dead_letter' || type === 'retry_failed_deliveries'
       ? NOTIFICATION_QUEUE_NAME : DEFAULT_QUEUE_NAME;
     const queue = this.getQueue(queueName);
-    await queue.remove(jobId);
-    log.info({ jobId, type, queue: queueName }, `Job removed: ${type}`);
+    const removed = await queue.remove(jobId);
+    if (removed === 1) {
+      log.info({ jobId, type, queue: queueName }, `Job removed: ${type}`);
+      return 1;
+    }
+    log.warn({ jobId, type, queue: queueName, result: removed }, `Job not removed: ${type}`);
+    return 0;
   }
 
   async close(): Promise<void> {

@@ -7,14 +7,28 @@ setFeatureFlag('NOTIFICATION_V2_DISPATCH', false);
  * P7-03 Wave B / Module 1 — dispatcher repository extraction regression.
  * Real dispatcher service, mocked getPool: no database is opened.
  */
-const db = vi.hoisted(() => ({ execute: vi.fn(), query: vi.fn() }));
+const { db, conn } = vi.hoisted(() => {
+  const db = { execute: vi.fn(), query: vi.fn() };
+  const conn = {
+    execute: db.execute,
+    beginTransaction: vi.fn(async () => undefined),
+    commit: vi.fn(async () => undefined),
+    rollback: vi.fn(async () => undefined),
+    release: vi.fn(),
+  };
+  return { db, conn };
+});
 const queueAdd = vi.hoisted(() => vi.fn());
 const queueAddBulk = vi.hoisted(() => vi.fn());
+const queueRemoveJob = vi.hoisted(() => vi.fn());
 const accumulateDigest = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../database/mysql.js', () => ({ getPool: () => db }));
+vi.mock('../../../database/mysql.js', () => ({
+  getPool: () => db,
+  acquireConnection: async () => conn,
+}));
 vi.mock('../../../infrastructure/queue/queue.service.js', () => ({
-  queueService: { add: queueAdd, addBulk: queueAddBulk },
+  queueService: { add: queueAdd, addBulk: queueAddBulk, removeJob: queueRemoveJob },
 }));
 vi.mock('../application/rate-limiter.service.js', () => ({
   checkRateLimit: vi.fn(async () => ({ allowed: true })),
@@ -40,9 +54,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   db.execute.mockImplementation(async (sql: string) => {
     // CZ-LIVE-11 — recipient gate must see an existing user for valid recipients.
+    if (String(sql).includes('INSERT INTO notifications')) return [{ insertId: 123, affectedRows: 1 }];
     if (String(sql).includes('FROM users WHERE id = ?')) return [[{ id: 1 }]];
     if (String(sql).includes('SELECT id FROM notification_actions')) return [[{ id: 7 }]];
-    if (String(sql).includes('INSERT INTO notifications')) return [{ insertId: 123 }];
     return [[]];
   });
   db.query.mockImplementation(async () => [[]]);

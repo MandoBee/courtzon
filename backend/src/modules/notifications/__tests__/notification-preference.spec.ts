@@ -17,8 +17,17 @@ const __state = vi.hoisted(() => ({
   recipientExists: vi.fn(async () => true),
 }));
 
+const tx = vi.hoisted(() => ({
+  execute: vi.fn(async () => [[]]),
+  beginTransaction: vi.fn(async () => undefined),
+  commit: vi.fn(async () => undefined),
+  rollback: vi.fn(async () => undefined),
+  release: vi.fn(),
+}));
+
 vi.mock('../../../database/mysql.js', () => ({
   getPool: () => ({ execute: vi.fn(async () => [[]]), query: vi.fn(async () => [[]]) }),
+  acquireConnection: async () => tx,
 }));
 
 vi.mock('../../../infrastructure/queue/queue.service.js', () => ({
