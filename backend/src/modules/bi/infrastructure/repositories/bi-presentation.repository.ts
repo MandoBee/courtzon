@@ -139,18 +139,24 @@ export const biPresentationRepository = {
     const pool = getPool();
 
     const [revenue30d] = await pool.query<RowData>(
-      `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND organisation_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`,
+      `SELECT COALESCE(SUM(pt.amount), 0) AS total
+       FROM payment_transactions pt
+       JOIN bookings b ON b.id = pt.booking_id
+       WHERE pt.payment_status = 'paid' AND b.organisation_id = ? AND pt.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`,
       [orgId],
     );
     const [revenue7d] = await pool.query<RowData>(
-      `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND organisation_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
+      `SELECT COALESCE(SUM(pt.amount), 0) AS total
+       FROM payment_transactions pt
+       JOIN bookings b ON b.id = pt.booking_id
+       WHERE pt.payment_status = 'paid' AND b.organisation_id = ? AND pt.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
       [orgId],
     );
     const [revenueToday] = await pool.query<RowData>(
-      `SELECT COALESCE(SUM(amount), 0) AS total FROM payment_transactions
-       WHERE status = 'completed' AND organisation_id = ? AND DATE(created_at) = CURDATE()`,
+      `SELECT COALESCE(SUM(pt.amount), 0) AS total
+       FROM payment_transactions pt
+       JOIN bookings b ON b.id = pt.booking_id
+       WHERE pt.payment_status = 'paid' AND b.organisation_id = ? AND DATE(pt.created_at) = CURDATE()`,
       [orgId],
     );
 
@@ -171,10 +177,11 @@ export const biPresentationRepository = {
     );
 
     const [revenueTrend] = await pool.query<RowData>(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, COALESCE(SUM(amount), 0) AS total
-       FROM payment_transactions
-       WHERE status = 'completed' AND organisation_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
-       GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+      `SELECT DATE_FORMAT(pt.created_at, '%Y-%m') AS month, COALESCE(SUM(pt.amount), 0) AS total
+       FROM payment_transactions pt
+       JOIN bookings b ON b.id = pt.booking_id
+       WHERE pt.payment_status = 'paid' AND b.organisation_id = ? AND pt.created_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+       GROUP BY DATE_FORMAT(pt.created_at, '%Y-%m')
        ORDER BY month ASC`,
       [orgId],
     );
@@ -201,7 +208,10 @@ export const biPresentationRepository = {
     const [branches] = await pool.query<RowData>(
       `SELECT b.id, b.name,
          (SELECT COUNT(*) FROM bookings WHERE branch_id = b.id) AS total_bookings,
-         (SELECT COALESCE(SUM(pt.amount), 0) FROM payment_transactions pt WHERE pt.branch_id = b.id AND pt.status = 'completed') AS revenue
+         (SELECT COALESCE(SUM(pt.amount), 0)
+            FROM payment_transactions pt
+            JOIN bookings bk ON bk.id = pt.booking_id
+           WHERE bk.branch_id = b.id AND pt.payment_status = 'paid') AS revenue
        FROM branches b
        WHERE b.organisation_id = ?
        ORDER BY b.name`,
@@ -209,7 +219,7 @@ export const biPresentationRepository = {
     );
 
     const [coachUtilization] = await pool.query<RowData>(
-      `SELECT c.id, CONCAT(u.full_name, ' ', u.last_name) AS coach_name,
+      `SELECT c.id, u.full_name AS coach_name,
          (SELECT COUNT(*) FROM coach_sessions cs WHERE cs.coach_id = c.id AND cs.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)) AS total_sessions,
          30 AS available_days
        FROM coaches c
@@ -224,7 +234,8 @@ export const biPresentationRepository = {
          (SELECT COUNT(*) FROM bookings WHERE resource_id = r.id AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)) AS total_bookings,
          (SELECT COUNT(*) FROM resource_time_slots rts WHERE rts.resource_id = r.id AND rts.date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)) AS available_slots
        FROM resources r
-       WHERE r.organisation_id = ?
+       JOIN branches b ON b.id = r.branch_id
+       WHERE b.organisation_id = ?
        ORDER BY r.name`,
       [orgId],
     );
@@ -271,7 +282,7 @@ export const biPresentationRepository = {
       revenue: {
         sql: `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS date, COALESCE(SUM(amount), 0) AS revenue
               FROM payment_transactions
-              WHERE status = 'completed' ${filters.dateFrom ? 'AND created_at >= ?' : ''} ${filters.dateTo ? 'AND created_at <= ?' : ''}
+              WHERE payment_status = 'paid' ${filters.dateFrom ? 'AND created_at >= ?' : ''} ${filters.dateTo ? 'AND created_at <= ?' : ''}
               GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
               ORDER BY date ASC`,
         params: [filters.dateFrom, filters.dateTo].filter(Boolean),

@@ -159,7 +159,7 @@ describe('organisation dashboard, KPI, report and diagnostics', () => {
     await exportReportHandler(req({ params: { reportType: 'revenue' }, query: { dateFrom: '2026-11-01' } }), reply);
 
     const [sql, params] = mocks.query.mock.calls[0];
-    expect(String(sql)).toContain("WHERE status = 'completed' AND created_at >= ?");
+    expect(String(sql)).toContain("WHERE payment_status = 'paid' AND created_at >= ?");
     expect(params).toEqual(['2026-11-01']);
     expect(reply.out.headers['Content-Type']).toBe('text/csv; charset=utf-8');
     expect(reply.out.headers['Content-Disposition']).toBe('attachment; filename="revenue-report.csv"');
