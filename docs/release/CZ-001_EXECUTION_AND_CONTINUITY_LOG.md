@@ -329,3 +329,19 @@ Wait for a separate, explicit owner decision on booking-user lifecycle/referenti
 - This update changed documentation only.
 - No database connection, SQL, schema, migration, seed, FK, application code, test, environment variable, Docker runtime image, or historical data row was modified.
 - The final Git commit, push result, deployment result, and working-tree state are recorded in the final report and, if a follow-up log-only commit is created, in Git history.
+
+---
+
+## H. Final execution state - 2026-12-07 10:12:34 +02:00 (2026-12-07T08:12:34Z)
+
+- Owner-decision documentation commit: `d67aa066f4051f5fa48779c6ed77e73b7e70c747` - `docs(release): record CZ-001 owner decisions`.
+- Push result: `a3463248..d67aa066` to `origin/fix/courtzon-live-phase1` - success.
+- Coolify built and deployed image tag `d67aa066f4051f5fa48779c6ed77e73b7e70c747`.
+- Containers `backend-k10fyzmeoemrg9agnrr90zfk-20261207T080812` and matching frontend: **healthy**.
+- Live `/health` 200, `/health/ready` 200, `/health/version` 200, frontend `/` 200.
+- This was a documentation-only commit; no application code, dependency, schema, migration, seed, FK, environment variable, or runtime data changed.
+- Final working tree at the time of this record: **36 pre-existing unrelated entries** (3 modified, 33 untracked). No CZ-001 implementation or documentation file is pending.
+- Local residue remains **OWNER ACCEPTED / RETAINED**: 23 orphan bookings and 1,317 orphan notifications across 84 users. No database connection, SQL, or data write was performed by this documentation-only task.
+- Booking-user lifecycle/referential policy remains **DEFERRED**; Soft Delete, `SET NULL`, and `RESTRICT` remain unselected.
+- **CZ-001 remains PARTIALLY VERIFIED** for the deferred architectural policy dependency. Operational notification remediation and Live data integrity remain verified.
+- This final log-only follow-up commit contains no runtime change; its exact hash is the current Git branch HEAD and is recorded in the final execution report.
