@@ -7421,3 +7421,91 @@ Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenari
 لا حاجة لإصلاح إضافي لهذا البند: البوابة قائمة وتعمل. التوصية الوقائية الوحيدة (اختيارية، خارج هذه المهمة): إضافة allow-list على مستوى Cloudflare/WAF لمضيف الـAPI بحيث لا يصل `/metrics` إلا من عناوين Prometheus، كدفاع في العمق — دون تغيير في هذه المهمة.
 
 المرشح التالي، بانتظار تفويض منفصل، هو **CZ-011 — `GET /bi/client-errors?limit=60` 500**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 62. CZ-011 - Client-errors endpoint verification (2026-12-07)
+
+**Scope:** read-only Live verification plus one targeted regression test for `GET /bi/client-errors?limit=60`. No source/test/config/DB/Docker/Git changes during verification; one temporary synthetic QA identity was used for the Live GET and removed.
+
+### 62.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD at verification | `0138e663f4d782d6406d3970dabe550a5a80a517` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree at verification | 36 entries: 3 modified tracked, 33 untracked |
+| Live container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T140558` |
+| Image commit | `/app/git-commit.txt` = `0138e663...` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 62.2 Canonical issue and fixes
+
+- CZ-011 / W1-F-012, S3, status was **OPEN**.
+- Original finding: `GET /bi/client-errors?limit=60` → 500; documented requestId `d744ecb3.` (truncated in the source record, preserved as-is).
+- Acceptance criteria: **No 500; test PASS; commit**.
+- Root cause: the query referenced `recorded_at` and `error_stack`, which do not exist in `client_error_reports` (ER_BAD_FIELD_ERROR 1054); the real columns are `created_at` and `stack_trace`.
+- Fix `2c970c3e` (`fix(bi): use real client_error_reports columns and show explicit client-errors failure`), ancestor of HEAD:
+  - SQL: `recorded_at` → `created_at`, `error_stack` → `stack_trace`;
+  - controller: `errorStack: r.stack_trace`;
+  - regression suite `client-errors-schema.spec.ts` plus `ObservabilityPage.test.tsx`.
+
+### 62.3 Deployed provenance
+
+- Live image commit `0138e663...`.
+- `/app/dist/modules/bi/infrastructure/repositories/bi-presentation.repository.js` contains:
+  - `SELECT error_message, stack_trace, error_type, COUNT(*) AS frequency, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen`
+  - `GROUP BY error_message, stack_trace, error_type`
+- No `error_stack`/`recorded_at` in the client-errors query.
+
+### 62.4 Live verification (read-only-admin, user 209)
+
+| # | Request | UTC | Status | CF-RAY | Result |
+|---|---|---|---:|---|---|
+| 1 | `GET https://api.courtzon.cloud/bi/client-errors?limit=60` | 2026-12-07T14:16:06Z | **200** | `a66425665d4ded2b-MXP` | JSON `{data: []}` |
+| 2 | same request (repeat) | 2026-12-07T14:16:07Z | **200** | `a66425683c1b4c49-MXP` | JSON `{data: []}` |
+| 3 | same request, no auth | 2026-12-07T14:16:07Z | **401** | `a66425693a23ed2b-MXP` | `AUTHENTICATION_ERROR / Missing or invalid token` |
+
+- `client_error_reports` contained **0 rows**, so the empty array is a legitimate result, not a failure.
+- No 5xx; no client-error payload, token or PII was recorded.
+
+### 62.5 Targeted regression test
+
+Exact command (run from `backend/`):
+
+```text
+npx vitest run src/modules/bi/__tests__/client-errors-schema.spec.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | 1 passed (1) |
+| Tests | **4 passed (4)** |
+| Duration | 670ms (transform 104ms, import 174ms, tests 15ms) |
+| Start | 16:21:49 local |
+| Exit code | **0** |
+
+- The suite mocks `getPool` and reads `database/baseline/001_courtzon_v3.sql`; it performs no DB writes, no migrations, no seeds and no external service calls.
+- Coverage: baseline table columns, absence of drifted columns in the repository source, `limit=60` SQL + `errorStack` mapping, and date filters binding `created_at`.
+
+### 62.6 Cleanup
+
+| User | Role | Sessions | user_roles | Users | Residual |
+|---|---|---:|---:|---:|---|
+| 209 | `read-only-admin` | 1 | 1 | 1 | **0** |
+
+حُذف ملف الجلسة المؤقت من الحاوية والمضيف. لم تُمس أي هوية QA سابقة.
+
+### 62.7 Classification
+
+- **CZ-011: CLOSED - VERIFIED - DOCUMENTED.**
+- Live: لا 500، طلبان 200 و401 للمجهول.
+- Test: الاختبار المستهدف PASS (4/4، exit 0).
+- Commit: `2c970c3e` منشور داخل `0138e663`.
+- الـfull backend suite السابق **578 files / 7,745 tests PASS** لم يُعَد تشغيله هنا، ولم يُستخدم بديلاً عن الاختبار المستهدف أو دليل Live.
+
+### 62.8 Next action
+
+لا حاجة لمزيد من تحقق CZ-011. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-012 — Academy dropdowns `limit=200/500` مقابل سقف 100**؛ خارج نطاق هذه المهمة.
