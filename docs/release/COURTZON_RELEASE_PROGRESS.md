@@ -7747,3 +7747,90 @@ Temporary QA identity (super_admin، الحد الأدنى لمسارات `/admi
 ### 64.10 Next action
 
 لا حاجة لمزيد من تحقق CZ-013. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-014 — Invoices calls `/users?limit=200` → 404**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 65. CZ-014 - Invoices customer picker endpoint verification (2026-12-07)
+
+**Scope:** authenticated read-only Live verification of the Invoices page and its customer picker, reusing the previously executed focused tests. No invoice/user/org records were created or modified; one temporary synthetic QA identity was created, used only for this check, and removed.
+
+### 65.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `694b6b8862c7397b0f086bb5e38041f281eb518e` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live containers | `...-20261207T150528`, image `694b6b88...` |
+| Image build time | `2026-12-07T15:06:42Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 65.2 Canonical issue, root cause and fix
+
+- CZ-014 / W1-F-015, S3.
+- Historical failure: Invoices page called `GET /users?limit=200` → 404; the intended endpoint is `/admin/users`.
+- Acceptance criteria: **404 resolved; test PASS; commit**.
+- Root cause: obsolete API path. No `GET /users` list route exists; only `/admin/users` (rbac routes, `adminGuard`) and `/users/:userId/roles`.
+- Fix `3481778a` (`fix(accounting): use admin users for invoice customers`, 2026-11-29) — ancestor of HEAD:
+  - `InvoicesPage.tsx` now calls `api.get('/admin/users', { params: { limit: 200 } })`;
+  - `adminGuard` accepts `super_admin` or the `platform.admin` permission;
+  - `listUsersHandler` passes numeric `limit` through (no 100 cap on this route; repository binds `LIMIT ? OFFSET ?`).
+
+### 65.3 Deployed evidence
+
+- Frontend bundle `assets/InvoicesPage-Dhz6aMKr.js` contains `/admin/users` (1 occurrence).
+- Backend `dist/modules/rbac/presentation/rbac.routes.js` contains `admin/users` (17 occurrences across user routes).
+- Deployed image commit `694b6b88...`, build `2026-12-07T15:06:42Z`; both containers healthy.
+
+### 65.4 Focused tests (reused)
+
+| Suite | Command | Result |
+|---|---|---|
+| Frontend | `cd frontend && npx vitest run src/pages/admin/accounting/InvoicesPage.customerPicker.test.tsx` | **1 file / 5 tests PASS**, 4.43s، exit 0 |
+| Backend | `cd backend && npx vitest run src/modules/rbac/__tests__/invoice-customer-picker-endpoint.spec.ts` | **1 file / 3 tests PASS**, 603ms، exit 0 |
+
+- الواجهة تؤكد `/admin/users` مع `{limit:200}` و**عدم** استخدام `/users`.
+- الخلفية تؤكد تسجيل `/admin/users` عبر `adminGuard`، وعدم وجود مسار `/users`، وتمرير `limit=200` كما هو.
+
+### 65.5 Live verification (super_admin, user 212)
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07T15:16:23Z |
+| Page | `https://www.courtzon.cloud/admin/accounting/invoices` |
+| Navigation | **200**، العنوان **Invoices**، زر **+ New Invoice** موجود |
+| Invoice list request | `GET /admin/accounting/invoices?page=1&pageSize=25` 200، CF-RAY `a6647dd1e85aea63-FCO` |
+| Organisations | `GET /organisations?limit=200` 200، `a6647dd1e85bea63-FCO` |
+| **Customer picker request** | `GET /admin/users?limit=200` → **200**، CF-RAY `a6647dd1f85cea63-FCO` |
+| Response shape | `{ data: [...], total: 86 }` — `data` مصفوفة، **86** سجلاً (بدون عرض أي اسم أو هاتف) |
+| Obsolete request | `GET /users?limit=200` — **0 مرة** |
+| Picker UI | 6 selects؛ قائمة المستخدمين أعادت **86 خياراً + None** (87 option) |
+| 404 / 400 / 5xx | **لا يوجد** في أي طلب |
+| Console errors | **لا يوجد** |
+
+- فُتح نموذج **New Invoice** لعدّ خيارات القائمة فقط؛ **لم** يُحفظ أو يُرسل أي فاتورة، ولم تتغير أي بيانات.
+
+### 65.6 Cleanup
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 1 | **0** |
+| Sessions | 2 | **0** |
+| `user_roles` | 1 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+- حُذف ملف الجلسة المؤقت من الحاوية والمضيف، ولا آثار `cz0*` في `/tmp`.
+- لم تُمس أي هوية أو بيانات سابقة. لا كتابة على بيانات الفواتير أو المستخدمين أو DB.
+
+### 65.7 Classification
+
+- **CZ-014: CLOSED - VERIFIED - DOCUMENTED.**
+- الصفحة المصادَقة تعمل، و`/admin/users?limit=200` أعاد 200 ببنية `{data,total}`، وقائمة العملاء تعرض 86 خياراً، ولا يوجد أي `/users` ولا 404/5xx.
+- الإصلاح `3481778a` منشور داخل `694b6b88`، والاختباران PASS.
+- الـfull suite السابق لم يُعَد تشغيله هنا.
+
+### 65.8 Next action
+
+لا حاجة لمزيد من تحقق CZ-014. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-015 — `/health/version` over-discloses build metadata**؛ خارج نطاق هذه المهمة.
