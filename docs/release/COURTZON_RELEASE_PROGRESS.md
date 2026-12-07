@@ -6818,3 +6818,21 @@ Temporary session files were deleted from the host and container. No business in
 | `node cz005-cleanup.mjs` | Exit 0; 8 users, 27 sessions, 8 user roles, 4 scopes deleted; all residual counts 0 |
 | Database business mutations / schema / migrations / permission or role-definition changes | **NONE** |
 | Application code / Docker / Git commit / push / deployment | **NONE** |
+
+
+### 55.8 Closure commit, push and deployment record (2026-12-07)
+
+| Item | Value |
+|---|---|
+| Closure commit | `5ecd196ff9f2366aed2b6570c7d0724e436a6ee6` |
+| Message | `docs(release): close CZ-005 after verified C7/C8 Live checks` |
+| Files committed | `docs/release/COURTZON_RELEASE_PROGRESS.md`; CZ-005 row only in `docs/release/COURTZON_FINISHING_EXECUTION_CHARTER_2026-11-19.md` |
+| Push | `fd3045f7..5ecd196f` to `origin/fix/courtzon-live-phase1`; success |
+| Remote synchronization | branch synchronized after push |
+| Working tree after commit | 36 entries (3 modified, 33 untracked); all pre-existing unrelated entries preserved |
+| Docker | Coolify rebuilt/deployed docs-only image `5ecd196f...`; backend/frontend healthy; health/ready/version/frontend 200 |
+| Application code | **unchanged**; docs-only rebuild |
+
+The unrelated CZ-041/CZ-053 charter edits and all other pre-existing modified/untracked work were excluded from the commit by staging a HEAD-based blob containing only the CZ-005 row.
+
+This log-only follow-up section is persisted by a separate documentation commit; the exact final HEAD is recorded in the final execution report.
