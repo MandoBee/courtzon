@@ -39,6 +39,16 @@ describe('CZ-009 organisation dashboard schema compatibility', () => {
     }
   });
 
+  it('qualifies users.created_at in the organisation user-growth join', async () => {
+    await biPresentationRepository.getOrganisationDashboard(35);
+
+    const userGrowth = sqlCalls()[8];
+    expect(userGrowth).toContain("DATE_FORMAT(u.created_at, '%Y-%m')");
+    expect(userGrowth).toContain('GROUP BY DATE_FORMAT(u.created_at');
+    expect(userGrowth).toContain('o.id = ?');
+    expect(userGrowth).not.toContain('DATE_FORMAT(created_at');
+  });
+
   it('uses branch revenue through bookings, full_name, and resources through branches', async () => {
     await biPresentationRepository.getOrganisationDashboard(35);
 

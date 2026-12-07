@@ -196,7 +196,7 @@ export const biPresentationRepository = {
     );
 
     const [userGrowth] = await pool.query<RowData>(
-      `SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, COUNT(*) AS total
+      `SELECT DATE_FORMAT(u.created_at, '%Y-%m') AS month, COUNT(*) AS total
        FROM users u
        JOIN organisations o ON o.owner_id = u.id
        WHERE o.id = ? AND u.created_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
