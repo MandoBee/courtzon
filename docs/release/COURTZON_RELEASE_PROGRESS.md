@@ -7997,3 +7997,95 @@ npx vitest run src/i18n/__tests__/landing-faq-translation.spec.ts src/pages/land
 ### 67.6 Next action
 
 لا حاجة لمزيد من تحقق CZ-016. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-017 — Brands page loads logos from third-party `placehold.co`**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 68. CZ-017 - Self-hosted brand logo remediation (2026-12-07)
+
+**Scope:** implementation of the owner-approved Option A (self-hosted brand assets), with future seed definitions updated only. No database writes, seed execution, migrations or business-data changes were performed.
+
+### 68.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD before change | `ca536a372e61cf074f0b7350d55250cfc873c96d` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree before change | 36 entries: 3 modified tracked, 33 untracked |
+
+### 68.2 Root cause
+
+- Brand logos are stored as `brands.logo_url` and rendered directly: `frontend/src/pages/admin/brands/BrandsPage.tsx` passes `logo_url` to `EntityImage`, whose `resolveUploadUrl()` returns any absolute URL unchanged.
+- Production seed `database/seeds/001_baseline.sql` created 74 brands with `https://placehold.co/200x80/eee/333?text=...` logos (also present in `database/seed/003_baseline_snapshot.sql`).
+- CSP `img-src` in `frontend/security-headers.conf` allowed **any** `https:` origin, so the third-party placeholder request was permitted.
+- No code-level fix existed; the blocker was the asset-hosting decision (now resolved to self-hosting).
+
+### 68.3 Implementation
+
+| File | Change |
+|---|---|
+| `frontend/src/utils/brandLogo.ts` (new) | `resolveBrandLogoSrc()` accepts only `/uploads/...` assets (relative, or absolute on the current origin / configured `VITE_API_URL` host) and returns `''` for prohibited or third-party URLs → deterministic letter fallback, no request. `isProhibitedBrandLogoHost()` uses **exact hostname matching** (`placehold.co`, `www.placehold.co`), so `placehold.co.attacker.example` is not mistaken for the prohibited host (and is rejected separately as non-uploaded). |
+| `frontend/src/pages/admin/brands/BrandsPage.tsx` | List logo and form logo preview now use `resolveBrandLogoSrc(...)`. CRUD/API contract unchanged; only the two image sources changed. |
+| `frontend/security-headers.conf` | `img-src 'self' data: https: blob:` → `img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org`; no other directive touched. |
+| `database/seeds/001_baseline.sql` | 74 brand `logo_url` values: `placehold.co` → `NULL` (future definitions only). |
+| `database/seed/003_baseline_snapshot.sql` | Same 74 brand values → `NULL` (future definitions only). |
+| `frontend/src/utils/brandLogo.test.ts`, `frontend/src/pages/admin/brands/BrandsPage.placehold.test.tsx`, `frontend/src/security/securityHeaders.test.ts` (new) | Focused regressions. |
+
+- Existing production rows are untouched (no DB writes); the frontend resolver neutralises any stored `placehold.co` URL at render time.
+- Product-category and product-image placeholders in other seeds are **out of CZ-017 scope** and were not modified.
+
+### 68.4 CSP image-origin inventory (before → after)
+
+| Origin | Legitimate? | Evidence | Kept in `img-src`? |
+|---|---|---|---|
+| `'self'` (SPA + `/uploads` proxied by nginx) | نعم | `api-proxy.conf` proxies `/uploads` to backend; uploaded logos/avatars | نعم |
+| `data:` | نعم | inline images used by the app | نعم |
+| `blob:` | نعم | client-side upload previews | نعم |
+| `https://tile.openstreetmap.org` | نعم | `MapLocationPicker.tsx:72` Leaflet tiles | نعم |
+| `https://*.tile.openstreetmap.org` | نعم | `OrganisationForm.tsx:1465`, `BranchListPage.tsx:828` (a/b/c subdomains) | نعم |
+| `https:` (wildcard) | لا | سمح بأي مضيف خارجي، بما فيه placehold.co | **أُزيل** |
+| Paymob / Google Maps | نعم | إطارات وليست صوراً (frame-src/connect-src) | غير متأثر |
+
+- لا توجد صور خارجية مشروعة أخرى في كود الواجهة (لا `<img src="https://...">` ثابت).
+- CSP الخلفية في `backend/src/app.ts` تخص استجابات API/docs ولا تحكم صفحة Brands؛ لم تُغيَّر.
+
+### 68.5 Focused tests
+
+```text
+cd frontend
+npx vitest run src/utils/brandLogo.test.ts src/pages/admin/brands/BrandsPage.placehold.test.tsx src/security/securityHeaders.test.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | **3 passed (3)** |
+| Tests | **14 passed (14)** |
+| Duration | **3.98s** |
+| Exit code | **0** |
+
+التغطية: حفظ `/uploads` المحلي، رفض `placehold.co` و`www.placehold.co`، عدم الخلط مع `placehold.co.attacker.example`، رفض المضيفات الخارجية و`/uploads` على مضيف أجنبي، الروابط المشوّهة، ظهور fallback محلي (حرف) بدل طلب الشبكة، بقاء صفوف CRUD، وCSP: لا `https:` عام، لا placehold، الاحتفاظ بـ`'self' data: blob:` وبلاطات OSM، وعدم إضعاف أي توجيه آخر.
+
+### 68.6 Build
+
+```text
+cd frontend
+npm run build
+```
+
+- **Exit code 0**، `built in 7.73s`، PWA precache 669 entries، بلا أخطاء TypeScript.
+- الحزمة `BrandsPage-CBw_Z-u7.js` تحتوي سلسلة `placehold.co` مرتين **كمقارنة حظر فقط** (deny-list)، ولا يوجد مسار عرض يُصدرها كمصدر صورة (مثبت بالاختبارات + CSP يمنعها).
+
+### 68.7 Future seeds (NOT executed)
+
+- عُدِّلت تعريفات البذور المستقبلية فقط (74 صفاً في كل ملف) إلى `logo_url = NULL`؛ قاعدة البيانات لم تُلمس.
+- **لم** يُشغَّل أي seed أو migration أو backfill، ولم تُحدَّث أي سجلات قائمة.
+
+### 68.8 Classification
+
+- **PARTIALLY VERIFIED - FIX DEPLOYED; LIVE QA PENDING.**
+- التنفيذ والاختبارات والبناء مكتملة، لكن معيار «No uncontrolled third-party request» على Live يحتاج فتح `/admin/brands` بجلسة `platform.admin` والتحقق من الشبكة (لا توجد جلسة مصرَّح بها في هذه المهمة، وإنشاء هوية QA غير مصرَّح).
+- CZ-017 **لم يُغلق**.
+
+### 68.9 Next action
+
+تفويض منفصل لإنشاء هوية QA مؤقتة بدور `platform.admin`، ثم فتح `/admin/brands` والتقاط الشبكة للتأكد من عدم وجود طلب إلى `placehold.co` وأن الشعارات/الـfallback تُعرض، والتحقق من ترويسة CSP الفعلية، ثم إغلاق CZ-017 وتوثيقه.

@@ -3,6 +3,7 @@ import { getErrorMessage } from '../../../utils/errors';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../../services/api';
 import { Button, Spinner, EntityImage } from '../../../components/ui';
+import { resolveBrandLogoSrc } from '../../../utils/brandLogo';
 import { Can } from '../../../permissions/Can';
 import { useAuthStore } from '../../../store/auth.store';
 import { useToast } from '../../../components/ui/Toast';
@@ -145,7 +146,7 @@ export default function BrandsPage() {
               <div className="col-span-2">
                 <label className="block text-xs text-[var(--color-text-muted)] mb-1">Logo URL</label>
                 <input value={logoUrl} onChange={(e: any) => setLogoUrl(e.target.value)} placeholder="https://..." className="w-full px-3 py-2 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-sm" />
-                {logoUrl && <EntityImage src={logoUrl} name={name || 'Brand'} className="mt-2 w-16 h-16 rounded-[var(--radius-md)] text-xl object-contain" />}
+                {logoUrl && <EntityImage src={resolveBrandLogoSrc(logoUrl)} name={name || 'Brand'} className="mt-2 w-16 h-16 rounded-[var(--radius-md)] text-xl object-contain" />}
               </div>
             </Can>
           </div>
@@ -173,7 +174,7 @@ export default function BrandsPage() {
             {brands.map((b: any) => (
               <tr key={b.id} className="hover:bg-[var(--color-bg)]/30">
                 <td className="px-4 py-3">
-                  <EntityImage src={b.logo_url} name={b.name} className="w-10 h-10 rounded-[var(--radius-md)] text-sm object-contain" />
+                  <EntityImage src={resolveBrandLogoSrc(b.logo_url)} name={b.name} className="w-10 h-10 rounded-[var(--radius-md)] text-sm object-contain" />
                 </td>
                 <td className="px-4 py-3 font-medium">{b.name}</td>
                 <td className="px-4 py-3 text-[var(--color-text-muted)]">{b.country || '—'}</td>
