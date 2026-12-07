@@ -7924,3 +7924,76 @@ npx vitest run src/infrastructure/health/__tests__/health-endpoints.security.spe
 ### 66.8 Next action
 
 لا حاجة لمزيد من تحقق CZ-015. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-016 — raw i18n key `landing.nav.faq` in the login footer**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 67. CZ-016 - Landing FAQ translation key verification (2026-12-07)
+
+**Scope:** read-only Live verification of the `/login` footer FAQ label in EN/AR at desktop and mobile widths. No source, test, config, database or business-data changes were required or made; no QA identity was needed (public page).
+
+### 67.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `430b91b7176667284bedcad854d57a52e35e2168` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live frontend image | `430b91b7...` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 67.2 Canonical issue and fix
+
+- CZ-016 / W1-F-004, **S4**, Public / i18n, W1 S-12 §130.
+- Concern: the raw key `landing.nav.faq` rendered literally in the login footer instead of a localised label.
+- Acceptance criteria: **Localised label rendered EN/AR; test PASS; commit**.
+- Root cause: `LandingLayout.tsx:28` already used `labelKey: 'landing.nav.faq'`, but the key was missing from the registry/offline defaults, so the fallback surfaced the raw key.
+- Fix `0fc404ca` (`fix(i18n): register landing.nav.faq with EN/AR offline defaults`, 2026-11-30) — ancestor of HEAD:
+  - `frontend/src/i18n/translation-keys.registry.ts:155` registers `landing.nav.faq` with `defaultValue: 'FAQ'`, module `landing`, `componentPath: pages/landing/LandingLayout.tsx`;
+  - `translation-keys.registry.ts:3203` adds the Arabic label `الأسئلة الشائعة`;
+  - `frontend/src/i18n/index.ts` exposes the registry defaults through the local defaults map (DB bundles still take precedence).
+
+### 67.3 Live verification
+
+`/login` is rendered inside `LandingLayout` (`frontend/src/App.tsx:589-596`), so the landing footer appears on the login page.
+
+| State | UTC | Nav | CF-RAY | lang/dir | FAQ link text | href | Raw key visible؟ |
+|---|---|---:|---|---|---|---|---|
+| Desktop 1440 - EN | 15:40:50 | **200** | `a664a1989bacf7c6-MXP` | `en` / `ltr` | **FAQ** | `/faq` | **لا** |
+| Desktop 1440 - AR | 15:40:58 | **200** | `a664a1b0ae07edd3-MXP` | `ar` / `rtl` | **الأسئلة الشائعة** | `/faq` | **لا** |
+| Mobile 390 - EN | 15:41:01 | **200** | `a664a1c76ee3ed5c-MXP` | `en` / `ltr` | **FAQ** | `/faq` | **لا** |
+| Mobile 390 - AR | 15:41:05 | **200** | `a664a1dd98e4ee95-MXP` | `ar` / `rtl` | **الأسئلة الشائعة** | `/faq` | **لا** |
+
+- الرابط ظاهر في كل الحالات، و`landing.nav.faq` غير موجود في نص الصفحة ولا في HTML.
+- الخطأ الوحيد في console هو **401 على `/auth/refresh`** (session probe لزائر غير مسجّل) — غير مرتبط بـCZ-016.
+- لم تُسجّل اعتمادات أو كوكيز أو PII.
+
+**وجهة الرابط:** `https://www.courtzon.cloud/faq` → **200**، `h1 = Frequently Asked Questions`، لا 404 ولا مفتاح خام.
+
+### 67.4 Regression tests
+
+```text
+cd frontend
+npx vitest run src/i18n/__tests__/landing-faq-translation.spec.ts src/pages/landing/LandingLayout.faqFooter.test.tsx
+```
+
+| Item | Value |
+|---|---|
+| Test files | **2 passed (2)** |
+| Tests | **8 passed (8)** |
+| Duration | **4.03s** |
+| Exit code | **0** |
+
+- تغطي: تسجيل المفتاح في الـregistry، افتراضي EN/AR، عمل الترجمة بدون قيمة DB، أولوية ترجمة DB على الافتراضي، عرض FAQ بالعربية/الإنجليزية مع `/faq`، غياب المفتاح الخام، وإخفاء الرابط عند عدم نشر صفحة FAQ في CMS.
+- كل الاختبارات mocked وبلا DB أو خدمات خارجية.
+
+### 67.5 Classification
+
+- **CZ-016: CLOSED - VERIFIED - DOCUMENTED.**
+- العرض صحيح EN/AR على الحجمين، والرابط يعمل، والمفتاح الخام غير موجود، والاختبارات 8/8 PASS، والإصلاح منشور في الصورة الحالية.
+- لا تغييرات مطلوبة في source/tests/config/DB/بيانات أعمال.
+
+### 67.6 Next action
+
+لا حاجة لمزيد من تحقق CZ-016. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-017 — Brands page loads logos from third-party `placehold.co`**؛ خارج نطاق هذه المهمة.
