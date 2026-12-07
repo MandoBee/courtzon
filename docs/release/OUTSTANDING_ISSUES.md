@@ -19,11 +19,19 @@ Priorities below are **agent recommendations** for sequencing, not owner decisio
 
 | Field | Value |
 |---|---|
-| Status | **Open** |
+| Status | **PARTIALLY VERIFIED** - notification-recipient remediation verified on Local and Live; Local historical residue OWNER ACCEPTED / RETAINED; booking-user referential policy DEFERRED. See `docs/release/CZ-001_EXECUTION_AND_CONTINUITY_LOG.md` Section G. |
 | Class | Data integrity (referential), notification side effect |
 | Suggested priority | **Medium** (no financial or completion impact; user-visible notification loss for a narrow record set) |
-| Owner | Not assigned (requires owner decision) |
+| Owner | Owner decisions 2026-12-07: Local residue **RETAIN**; booking-user policy **DEFER**. No database write authorized. |
 | Source | P8.7.14.11 Phase A; `/health` session logs of container `aeb9e434fb61...` |
+
+### Owner decisions (2026-12-07 10:05:26 +02:00)
+
+- Local historical residue: **RETAIN** - 23 orphan bookings and 1,317 orphan notifications across 84 users remain unchanged. No delete, back-fill, reassign, repair, or future database modification is authorized.
+- Booking-user deletion policy: **DEFER** - Soft Delete, `SET NULL`, and `RESTRICT` remain unselected; RM-BK-01 remains open for a future explicit owner decision.
+- Live state remains **0 orphan bookings / 0 orphan notifications**; operational notification remediation is verified.
+- CZ-001 remains **PARTIALLY VERIFIED** because the architectural policy decision is deferred, not because the code path is unverified.
+- Exact next action: wait for a separate explicit owner decision on booking-user lifecycle/referential integrity. No code change or historical-data remediation is authorized by these decisions.
 
 ### Confirmed facts
 

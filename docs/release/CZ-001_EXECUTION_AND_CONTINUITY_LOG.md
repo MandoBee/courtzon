@@ -240,7 +240,9 @@ Evidence: `C:\Users\mniaz\AppData\Local\Temp\opencode\cz001-live-recipient-out.j
 - None. Code commit `c3299636` and documentation commit `8deacaf5` are pushed; later log-only commits, if present, are visible in Git history.
 
 ### Blocked
-- **Local/historical data residue:** 23 orphan bookings and 1,317 orphan notifications remain in the local developer database. Repair/back-fill/delete requires an explicit owner data decision. This does not affect the current Live production dataset, which is 0/0.
+- None for the verified notification-recipient path.
+- **Local historical residue: OWNER ACCEPTED / RETAINED (2026-12-07).** 23 orphan bookings and 1,317 orphan notifications remain unchanged in the local developer database. No repair, deletion, back-fill, reassignment, or future database modification is authorized.
+- **Booking-user referential policy: DEFERRED.** Soft Delete, `SET NULL`, and `RESTRICT` remain unselected. This is the remaining architectural dependency (RM-BK-01).
 
 ### Remaining risks
 - Local orphan notification residue is a local-data integrity anomaly; not repaired.
@@ -249,7 +251,7 @@ Evidence: `C:\Users\mniaz\AppData\Local\Temp\opencode\cz001-live-recipient-out.j
 - Single-recipient V1 dispatch has no enqueue-failure row compensation; no booking-state corruption, but a queue failure can leave an in-app row without a delivery job. Event retry semantics apply.
 
 ### Final status decision
-**PARTIALLY VERIFIED - Live code and data condition PASS; Local non-production data residue OPEN pending owner decision.**
+**PARTIALLY VERIFIED - Operational notification remediation VERIFIED; Live data integrity VERIFIED; Local historical residue OWNER ACCEPTED / RETAINED; booking-user referential policy DEFERRED.**
 
 Closure criteria satisfied:
 - Reproducible root cause and verified code remediation: **PASS**
@@ -263,14 +265,67 @@ Closure criteria satisfied:
 - Continuity record: **PASS**
 
 Not satisfied for unconditional CLOSED:
-- No orphan rows / repair evidence **across all environments**: Local retains 23 orphan bookings and 1,317 orphan notifications. No owner approval exists to repair them.
+- **Booking-user lifecycle/referential policy is DEFERRED (RM-BK-01).** The Local residue is retained by explicit owner decision, not an unresolved cleanup request.
+- No historical data remediation is authorized. The absence of a policy decision, not an unverified code path, is the remaining closure dependency.
 
 ### Exact next action
-Owner decision required: keep the 23 Local orphan bookings and 1,317 Local orphan notifications as historical/test residue, or authorize a separately scoped, backup-protected reconciliation. No further code change is required for CZ-001.
+Wait for a separate explicit owner decision on booking-user lifecycle/referential integrity before changing the policy or database. No code change and no repeated Live test is requested by this documentation-only task.
 
 ### What must NOT be repeated
 - Do not re-measure the historical counts as if they were current; the fresh Local/Live numbers above are the baseline.
-- Do not repair/delete historical bookings or notifications without a separate owner decision.
+- Do not repair/delete/back-fill/reassign the retained Local bookings or notifications. The owner decision is RETAIN; no database write is authorized.
+- Do not treat the booking-user referential policy as resolved. It is DEFERRED.
 - Do not reset, stash, clean, switch branches, or stage unrelated files.
-- Do not claim unconditional closure while Local residue remains.
+- Do not claim the issue is fully CLOSED while the referential policy remains deferred.
 - Do not claim Live deployment or closure from a Git push alone.
+
+---
+
+## G. Owner decisions - 2026-12-07 10:05:26 +02:00 (2026-12-07T08:05:26Z)
+
+These decisions are authoritative and supersede the prior "pending owner decision" wording in Sections F and the earlier final report. Prior execution history and evidence are preserved unchanged.
+
+### G.1 Local historical data - RETAIN
+
+- Decision: **RETAIN** the Local historical residue.
+- Exact accepted measurements from the latest reported measurement:
+  - **23** orphan booking rows.
+  - **1,317** orphan notification rows across **84** missing users.
+- No Local booking, notification, or user record was deleted, back-filled, reassigned, repaired, or otherwise modified by this documentation-only task.
+- This decision is an acceptance of the current Local residue. It is **not** authorization for any database write, now or in the future.
+- No database connection, SQL execution, or data inspection was performed in this documentation-only update.
+
+### G.2 Booking-user deletion policy - DEFER
+
+- Decision: **DEFER** the booking-user lifecycle/referential policy.
+- **Soft Delete, `SET NULL`, and `RESTRICT` all remain unselected.**
+- No FK, schema, migration, seed, application code, or test change is authorized or required by this decision.
+- The architectural decision remains open for a future explicit owner decision (RM-BK-01).
+
+### G.3 Live state and verified remediation
+
+- Live remains at the last verified measurement: **0 orphan bookings** and **0 orphan notifications**.
+- Operational notification-recipient remediation remains **VERIFIED** on Local and Live through the previously reported evidence:
+  - full backend tests **578 files / 7745 tests PASS**;
+  - focused suite **342/342 PASS**;
+  - production build **PASS**;
+  - controlled Local/Live orphan-booking dispatch **PASS** for single V2 and bulk paths, with **0 notification rows** and **no FK errors**;
+  - temporary QA cleanup **0 residue**.
+- No code change and no repeated test or Live verification is requested by this documentation-only task.
+
+### G.4 Issue status and remaining dependency
+
+- **CZ-001 remains PARTIALLY VERIFIED.**
+- Reason: the booking-user lifecycle/referential policy is explicitly **DEFERRED**, not because the notification-recipient code path is unverified.
+- The Local residue is **OWNER ACCEPTED / RETAINED**, not an unresolved owner decision.
+- The remaining closure dependency is a future explicit owner decision on booking-user lifecycle/referential integrity (RM-BK-01).
+
+### G.5 Exact next action
+
+Wait for a separate, explicit owner decision on booking-user lifecycle/referential integrity before changing the policy or database. No historical data remediation is authorized. No further code change is required for the verified notification-recipient path.
+
+### G.6 Documentation-only execution state
+
+- This update changed documentation only.
+- No database connection, SQL, schema, migration, seed, FK, application code, test, environment variable, Docker runtime image, or historical data row was modified.
+- The final Git commit, push result, deployment result, and working-tree state are recorded in the final report and, if a follow-up log-only commit is created, in Git history.
