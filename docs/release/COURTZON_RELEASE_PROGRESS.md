@@ -6836,3 +6836,189 @@ Temporary session files were deleted from the host and container. No business in
 The unrelated CZ-041/CZ-053 charter edits and all other pre-existing modified/untracked work were excluded from the commit by staging a HEAD-based blob containing only the CZ-005 row.
 
 This log-only follow-up section is persisted by a separate documentation commit; the exact final HEAD is recorded in the final execution report.
+
+---
+
+## 56. CZ-003 - CRM Live verification preflight (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification of the six CRM pages. No POST/PUT/PATCH/DELETE against business endpoints, no CRM data mutation, no code/tests/config/Docker/Git/deployment changes. One temporary synthetic platform-admin QA identity is permitted and must be removed.
+
+### 56.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 11:47:25 +02:00 (2026-12-07T09:47:25Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `d000e9eedb0683fd85363815336846a78114a71a` |
+| origin | synchronized, 0/0 |
+| Working tree | 36 entries: 3 modified, 33 untracked; no staged changes |
+| Live image | `d000e9ee...` |
+| Live backend container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T090531` |
+| Image build commit | `/app/git-commit.txt` = `d000e9eedb0683fd85363815336846a78114a71a` |
+| Image build time | `/app/build-time.txt` = `2026-12-07T09:06:41Z` |
+
+### 56.2 Canonical issue and fixes
+
+- CZ-003 / W1-F-005, S2, CRM / Staff, status **OPEN**.
+- Historical failure: `/admin/crm/{dashboard,customers,segments,leads,campaigns,communications}` returned `SYSTEM_INTERNAL_ERROR` (500); request IDs `1c2b6375-58d3-4a6b-83c0-0b4d57dbfcbb` and `7635cbfe-cd7d-4259-b673-cc4513822385`.
+- Cited fixes: `869b74fa`, `f7e00b36`, and `a838bb2e`.
+- **Discrepancy:** the task cited `a838b82e`; no such Git object exists. The actual commit is `a838bb2e` (`fix(crm): correct tournament_registrations columns in Customer 360`), and it is an ancestor of HEAD. This is a task-reference typo, not a missing fix.
+- All three fix commits are ancestors of HEAD.
+- Deployed `dist` code contains the expected fix markers: `buyer_id`, `tr.player_id`, `u.full_name`, and the CRM controller delegates to `crmPresentationRepository`. This confirms deployed code provenance beyond the image tag.
+
+### 56.3 Planned verification
+
+- One temporary platform-admin QA identity using the existing `super_admin` role; no custom role, no scope.
+- Authenticated browser navigation to the six routes above.
+- GET-only API requests already issued by the pages; record status and CF-RAY.
+- Verify headings, row counts/legitimate empty state, error states, console errors, and absence of 5xx.
+- No customer names/emails/phones recorded in evidence.
+- Cleanup by exact user/session/role IDs; verify zero residual.
+
+### 56.4 Authenticated Live verification (2026-12-07 11:48-11:50 +02:00)
+
+Temporary QA identity:
+
+| Field | Value |
+|---|---|
+| User ID | `201` |
+| Role | existing `super_admin` (role id 1); required because AdminRoute uses `platform.admin` |
+| Scope | platform (no organisation scope row) |
+| Login | `/auth/login` 200; 2 cookies |
+| Synthetic | `@courtzon.test` identity; no real customer |
+
+Read-only browser navigation and API responses:
+
+| Page | Route | Timestamp (UTC) | Nav | Relevant API | CF-RAY | Visible result | Result |
+|---|---|---|---:|---|---:|---|---|---|
+| CRM Dashboard | `/admin/crm/dashboard` | 09:48:59 | 200 | `GET /admin/crm/dashboard` 200 | `a6629e368bb6ea6f-FCO` | Heading **CRM Dashboard**; 24 cards; no error | **PASS** |
+| Customers | `/admin/crm/customers` | 09:49:07 | 200 | `GET /admin/crm/customers` 200 | `a6629e510978ea46-FCO` | Heading **Customers**; 20 rows; no error | **PASS** |
+| Segments | `/admin/crm/segments` | 09:49:11 | 200 | `GET /admin/crm/segments` 200 | `a6629e659b05ea46-FCO` | Heading **Segments**; legitimate empty state | **PASS** |
+| Leads | `/admin/crm/leads` | 09:49:14 | 200 | `GET /admin/crm/leads` 200 | `a6629e79ead0ea46-FCO` | Heading **Leads**; legitimate empty state | **PASS** |
+| Campaigns | `/admin/crm/campaigns` | 09:49:17 | 200 | `GET /admin/crm/campaigns` 200; `/admin/crm/segments` 200 | `a6629e8e5baaea46-FCO`; `a6629e93885aea46-FCO` | Heading **Campaigns**; legitimate empty state | **PASS** |
+| Communications | `/admin/crm/communications` | 09:49:20 | 200 | `GET /admin/crm/communications` 200 | `a6629ea2bc47ea46-FCO` | Heading **Communication Log**; legitimate empty state | **PASS** |
+
+- No HTTP 5xx, no `SYSTEM_INTERNAL_ERROR`, no error indicators, no login redirect, and no relevant browser console errors.
+- Only headings/row counts/empty-state status were recorded; no customer names, emails, phones, or other PII were captured.
+- The QA role is platform administrator; therefore platform-wide CRM data visibility is the expected model. CZ-003 is a 500 test, not a tenant-isolation test; no non-platform role claim is made.
+
+### 56.5 Cleanup
+
+Deleted exactly user `201`:
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 1 | **0** |
+| Sessions | 7 | **0** |
+| `user_roles` | 1 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+The local/container session artifact was deleted. No pre-existing QA identity was touched.
+
+### 56.6 Classification
+
+- **CZ-003: CLOSED - VERIFIED (CRM Live).**
+- All six Live pages returned navigation 200 and their CRM API dependencies returned 200; no 500/5xx was observed.
+- The deployed image is `d000e9ee...` with `/app/git-commit.txt` equal to `d000e9ee...`; its `dist` CRM repository contains the fix markers (`buyer_id`, `tr.player_id`, `u.full_name`) from `869b74fa`/`f7e00b36`/`a838bb2e`.
+- Test coverage exists in `backend/src/modules/crm/__tests__/crm-customer-360.spec.ts` (list, dashboard, segments, leads, campaigns, communications, timeline, schema contracts). The full backend suite was previously **578 files / 7,745 tests PASS**; it was not rerun in this task.
+- No blocker remains for CZ-003. No code, schema, Docker, Git, or deployment change was made.
+
+### 56.7 Next action
+
+No further CZ-003 verification is required. The next candidate issue, subject to owner authorization, is **CZ-004 (HR 404)**; it is outside this task's scope.
+
+---
+
+## 57. CZ-004 - HR Live verification preflight (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification of the six HR pages. No POST/PUT/PATCH/DELETE business calls, no HR data mutation, no code/config/Docker/Git/deployment changes. One temporary synthetic platform-admin QA identity is permitted and must be removed.
+
+### 57.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 12:09:30 +02:00 (2026-12-07T10:09:30Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `d000e9eedb0683fd85363815336846a78114a71a` |
+| origin | synchronized, 0/0 |
+| Working tree | 37 entries: 4 modified tracked, 33 untracked; no staged changes |
+| Live image | `d000e9ee...` |
+| Live backend container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T090531` |
+| Image build commit | `/app/git-commit.txt` = `d000e9eedb0683fd85363815336846a78114a71a` |
+| Image build time | `/app/build-time.txt` = `2026-12-07T09:06:41Z` |
+
+### 57.2 Canonical issue and fix
+
+- CZ-004 / W1-F-006, S2, HR / Staff, status **OPEN**.
+- Historical failure: `/admin/hr/{dashboard,employees,departments,leave,attendance,payroll}` returned 404.
+- Acceptance criteria: route reachable; test PASS; commit.
+- Fix commit: `14f208fd` (`fix(hr): align admin routes and API contracts`), ancestor of HEAD.
+- The fix registers `hrRoutes` both bare and with `prefix: '/admin'`, adds frontend-compatible aliases, and aligns HR controller SQL with canonical users columns.
+- Deployed `dist/app.js` contains:
+  - `app.register(hrRoutes);`
+  - `app.register(hrRoutes, { prefix: '/admin' });`
+- This confirms the route-prefix fix is present in the deployed image, not merely in Git history.
+
+### 57.3 In-scope routes and APIs
+
+| Page | Frontend route | Relevant GET API(s) |
+|---|---|---|
+| HR Dashboard | `/admin/hr/dashboard` | `/admin/hr/dashboard` |
+| Employees | `/admin/hr/employees` | `/admin/hr/employees`; `/admin/hr/departments` |
+| Departments | `/admin/hr/departments` | `/admin/hr/departments` |
+| Leave | `/admin/hr/leave` | `/admin/hr/leave/requests`; `/admin/hr/leave/types`; `/admin/hr/employees` |
+| Attendance | `/admin/hr/attendance` | `/admin/hr/attendance`; `/admin/hr/employees` |
+| Payroll | `/admin/hr/payroll` | `/admin/hr/payroll/runs`; `/admin/hr/payroll/components`; `/admin/hr/employees` |
+
+The admin routes are under `platform.admin` via AdminRoute, so one existing `super_admin` temporary identity is the minimum access model.
+
+### 57.4 Authenticated Live verification (2026-12-07 10:10-10:11 UTC)
+
+Temporary QA identity:
+
+| Field | Value |
+|---|---|
+| User ID | `202` |
+| Role | existing `super_admin` (role id 1); required by AdminRoute `platform.admin` |
+| Scope | platform (no organisation scope) |
+| Login | `/auth/login` 200; synthetic `@courtzon.test` identity |
+| Re-auth | Performed only to re-check Leave/Payroll visible content after the first session expired |
+| Password | Never recorded |
+
+| Page | Route | Timestamp (UTC) | Navigation | Relevant API(s) | CF-RAY | Visible result | Result |
+|---|---|---|---:|---|---:|---|---|
+| HR Dashboard | `/admin/hr/dashboard` | 10:10:56 | 200 | `GET /admin/hr/dashboard` 200 | `a662be5d5b0129c8-FCO` | Heading **HR Dashboard**، 22 cards، بلا خطأ | **PASS** |
+| Employees | `/admin/hr/employees` | 10:11:04 | 200 | `GET /admin/hr/employees` 200؛ `/admin/hr/departments` 200 | `a662be775aa9ea43-FCO` | Heading **Employees**، empty state مشروع، بلا خطأ | **PASS** |
+| Departments | `/admin/hr/departments` | 10:11:07 | 200 | `GET /admin/hr/departments` 200 | `a662be8b7bb5ea43-FCO` | Heading **Departments**، empty state مشروع | **PASS** |
+| Leave | `/admin/hr/leave` | 10:11:11 | 200 | `GET /admin/hr/leave/requests` 200؛ `/admin/hr/employees` 200 | `a662bea42ea6ea43-FCO` | تبويبا **Requests / Leave Types**، **No leave requests found**، لا يوجد خطأ | **PASS** |
+| Attendance | `/admin/hr/attendance` | 10:11:14 | 200 | `GET /admin/hr/attendance` 200؛ `/admin/hr/employees` 200 | `a662beb36908ea43-FCO` | Heading **Attendance**، empty state مشروع | **PASS** |
+| Payroll | `/admin/hr/payroll` | 10:11:17 | 200 | `GET /admin/hr/payroll/runs` 200؛ `/admin/hr/employees` 200 | `a662becc1d1bea43-FCO` | تبويبا **Payroll Runs / Components**، **No payroll runs found**، لا يوجد خطأ | **PASS** |
+
+- لا 5xx، ولا `SYSTEM_INTERNAL_ERROR`، ولا `Failed to load`، ولا إعادة توجيه إلى `/login`، ولا أخطاء console مرتبطة.
+- لم تُسجّل أي أسماء موظفين أو بريد أو هواتف أو بيانات رواتب؛ فقط العناوين/التبويبات/عدد الصفوف وحالة empty state.
+- الجلسة `super_admin` تعني رؤية platform-wide؛ CZ-004 اختبار 404 وليس اختبار عزل تينانت.
+
+### 57.5 Cleanup
+
+Deleted exactly user `202`:
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 1 | **0** |
+| Sessions | 10 | **0** |
+| `user_roles` | 1 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+تم حذف ملفي الجلسة المؤقتين من الحاوية والمضيف. لم تُمس أي هوية QA سابقة.
+
+### 57.6 Classification
+
+- **CZ-004: CLOSED - VERIFIED (HR Live).**
+- كل الصفحات الست وواجهات GET الخاصة بها أعادت 200 دون 404 أو 5xx.
+- إصلاح `14f208fd` منشور فعلاً: `dist/app.js` يحتوي `app.register(hrRoutes)` و`app.register(hrRoutes, { prefix: '/admin' })`، وصورة Live تحمل `d000e9ee...`.
+- تغطية العقد موجودة في `backend/src/modules/hr/__tests__/hr-routes-contracts.spec.ts`؛ والـfull backend suite السابق **578 files / 7,745 tests PASS** (لم يُعد تشغيله هنا).
+- لا عائق متبقٍ لـCZ-004.
+
+### 57.7 Next action
+
+لا حاجة لمزيد من تحقق CZ-004. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-006 (Membership 404)**؛ خارج نطاق هذه المهمة.
