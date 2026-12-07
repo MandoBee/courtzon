@@ -167,12 +167,55 @@ Warnings observed are test-expected logs (SMTP failure, DLQ, no event configurat
 
 No new test failures. The full suite includes the CZ-001 recipient, bulk compensation, transaction rollback/release, queue removal, worker digest/scheduled, and existing retry/DLQ tests.
 
-### E.4 Not yet run
-- Frontend regression/build (unaffected, but required by release workflow).
-- Docker rebuild and Live deployment.
-- Live recipient-missing journey.
-- Temporary QA cleanup and final residue check.
-- Canonical charter CZ-001 row update.
+### E.4 Local Docker rebuild (2026-12-07)
+- Local backend image rebuilt and container force-recreated to the new image.
+- Running image ID: `sha256:12d1b46e6987823ec8eca5d8b99e181fb9386b71ecf5634bb1eb88e763f459b0`.
+- Container: `courtzon-backend`, healthy; `/health` 200, `/health/ready` 200.
+- MySQL and Redis containers were not restarted or modified.
+
+### E.5 Git commit and push
+- Commit: `c3299636dda1ef3ae0e5187d468e36cec54cdf02` - `fix(notifications): handle missing recipients without FK failures`
+- Push: `a25ab27f..c3299636` to `origin/fix/courtzon-live-phase1` - success.
+- Only the CZ-001 notification/queue/transaction files and the continuity log were committed. The pre-existing unrelated charter edits were preserved and not staged.
+
+### E.6 Local controlled orphan-booking test (PASS)
+A temporary user and a completed `private_match` booking were created in Local, the user was hard-deleted while the booking remained, and the real dispatcher was called. Temporary rows were removed in `finally`.
+
+Evidence: `C:\Users\mniaz\AppData\Local\Temp\opencode\cz001-local-recipient-out.json`
+
+- Booking existed during the dispatch test: **true**
+- Single-recipient dispatch (`dispatchToUser`): returned normally, `recipient_missing`
+- Bulk dispatch (`dispatchBulk`): returned normally, `recipient_missing`
+- Notifications for the orphan user before/after: **0 / 0**
+- FK errors: **none**; only level-40 `recipient_missing` warnings
+- Cleanup: booking rows 0, user rows 0, notification rows 0
+- Historical Local orphan count after test: **23** (unchanged)
+
+### E.7 Live deployment verification
+- Coolify built and deployed image tag `c3299636dda1ef3ae0e5187d468e36cec54cdf02`.
+- New containers: `backend-k10fyzmeoemrg9agnrr90zfk-20261207T074245` and matching frontend, both **healthy**.
+- Live `/health` 200, `/health/ready` 200, `/health/version` 200, frontend `/` 200.
+- Installed runtime is the committed build; no dependency or schema changes in this task.
+
+### E.8 Live controlled orphan-booking test (PASS)
+Same controlled test executed inside the Live backend container against the Live database.
+
+Evidence: `C:\Users\mniaz\AppData\Local\Temp\opencode\cz001-live-recipient-out.json`
+
+- Temporary user `191`, booking `42`; user hard-deleted; booking remained during test: **true**
+- V2 command path (`NOTIFICATION_V2_DISPATCH` is permanently enabled): `recipient_missing`, no throw
+- Bulk path: `recipient_missing`, no throw
+- Notifications for the orphan user before/after: **0 / 0**
+- FK `fk_notif_user` errors: **none**
+- Cleanup: booking rows 0, user rows 0, notification rows 0
+- Live orphan bookings after test: **0** (unchanged)
+- Temporary QA user query: `qa.cz001_%` active = 0, total = 0
+
+### E.9 Not performed / not claimed
+- No historical booking/user/notification data was repaired, deleted, reassigned, or back-filled.
+- No schema, migration, FK, or seed change.
+- No frontend change was required; no frontend regression run was performed because the change is backend-only.
+- No claim is made that the historical 22 Live rows were repaired; current Live measurement is simply 0 orphan bookings.
 
 ---
 
@@ -184,27 +227,48 @@ No new test failures. The full suite includes the CZ-001 recipient, bulk compens
 - Existing pending implementation and tests inspection.
 - Fresh Local/Live orphan and FK measurements.
 - Focused CZ-001 tests **342/342 PASS**; TypeScript **PASS**.
-- This continuity record created.
+- Full backend suite **578 files / 7745 tests PASS**; production build **PASS**.
+- Local Docker rebuilt and healthy on the new image.
+- Commit `c3299636` created and pushed.
+- Live deployment verified; controlled Local and Live missing-recipient journeys passed.
+- Temporary QA data and identities cleaned; historical orphan counts unchanged.
+- Canonical CZ-001 row updated to the final evidence-based status.
 
 ### In progress
-- Review of single-recipient dispatch enqueue failure and transaction/queue consistency.
-- Decision on outbox vs compensation.
+- None for the code path. Documentation commit for this final log/charter update is pending.
 
 ### Blocked
-- Historical orphan-data repair: **BLOCKED** pending explicit owner decision. No repair attempted.
-- Live code-path verification: pending deployment of the fix.
+- **Local/historical data residue:** 23 orphan bookings and 1,317 orphan notifications remain in the local developer database. Repair/back-fill/delete requires an explicit owner data decision. This does not affect the current Live production dataset, which is 0/0.
 
 ### Remaining risks
-- Local orphan notification residue (1,317) is a local-data integrity anomaly; not repaired.
-- Live has no orphan bookings, so production data proof is “0 current orphans”, not a repair proof.
-- Single-recipient dispatch may still leave a notification row if queue add fails; evaluate and test.
-- Crash between DB commit and queue add remains a possible missing-delivery window unless an outbox/recovery mechanism is proven present.
+- Local orphan notification residue is a local-data integrity anomaly; not repaired.
+- Live has no orphan bookings, so the production data proof is "0 current orphans", not a repair proof.
+- V2 command dispatch enqueues within its command transaction; a pre-commit worker race or post-commit failure is mitigated by retries/DLQ but is not an exactly-once outbox. Documented as a non-critical residual risk; no notification outbox was added.
+- Single-recipient V1 dispatch has no enqueue-failure row compensation; no booking-state corruption, but a queue failure can leave an in-app row without a delivery job. Event retry semantics apply.
+
+### Final status decision
+**PARTIALLY VERIFIED - Live code and data condition PASS; Local non-production data residue OPEN pending owner decision.**
+
+Closure criteria satisfied:
+- Reproducible root cause and verified code remediation: **PASS**
+- Focused and full regression tests: **PASS**
+- Production build: **PASS**
+- Local Docker runtime: **PASS**
+- GitHub commit/push: **PASS**
+- Live deployment and runtime: **PASS**
+- Same affected journey on Live: **PASS (controlled orphan booking, single + bulk dispatch)**
+- Temporary QA cleanup: **PASS (0 residue)**
+- Continuity record: **PASS**
+
+Not satisfied for unconditional CLOSED:
+- No orphan rows / repair evidence **across all environments**: Local retains 23 orphan bookings and 1,317 orphan notifications. No owner approval exists to repair them.
 
 ### Exact next action
-Inspect the single-recipient `dispatchToUser` enqueue path and decide whether to add the same exact-ID compensation used by bulk dispatch. Then add focused tests, run the full backend suite and build, and proceed to Docker/Git/Live verification.
+Owner decision required: keep the 23 Local orphan bookings and 1,317 Local orphan notifications as historical/test residue, or authorize a separately scoped, backup-protected reconciliation. No further code change is required for CZ-001.
 
 ### What must NOT be repeated
 - Do not re-measure the historical counts as if they were current; the fresh Local/Live numbers above are the baseline.
 - Do not repair/delete historical bookings or notifications without a separate owner decision.
 - Do not reset, stash, clean, switch branches, or stage unrelated files.
+- Do not claim unconditional closure while Local residue remains.
 - Do not claim Live deployment or closure from a Git push alone.
