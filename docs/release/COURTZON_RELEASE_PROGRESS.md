@@ -8089,3 +8089,72 @@ npm run build
 ### 68.9 Next action
 
 تفويض منفصل لإنشاء هوية QA مؤقتة بدور `platform.admin`، ثم فتح `/admin/brands` والتقاط الشبكة للتأكد من عدم وجود طلب إلى `placehold.co` وأن الشعارات/الـfallback تُعرض، والتحقق من ترويسة CSP الفعلية، ثم إغلاق CZ-017 وتوثيقه.
+
+---
+
+## 69. CZ-034 - Security negative-path test coverage (2026-12-07)
+
+**Scope:** execution of the targeted negative-path suites and addition of one focused login-lockout HTTP test. No production code was changed; no database, Redis, external network, Docker, deployment or Live operation was involved.
+
+### 69.1 Canonical issue
+
+- CZ-034 · Plan §13 · B5 (residual), S2, Security / Testing.
+- Finding: webhook HMAC negative path, upload magic-byte, headers/CORS, brute-force and rate-limit behaviour lacked dedicated negative coverage.
+- Acceptance criteria: **All listed tests PASS; commit**.
+
+### 69.2 Phase A — targeted suites (8 files)
+
+```text
+cd backend
+npx vitest run src/shared/services/gateway/__tests__/paymob-webhook-hmac.spec.ts \
+  src/modules/payment/__tests__/payment-webhook-controller.spec.ts \
+  src/modules/payment/__tests__/webhook-signature-handling.spec.ts \
+  src/modules/upload/__tests__/upload-magic-bytes.spec.ts \
+  src/tests/security-headers-cors.spec.ts \
+  src/modules/brute-force/__tests__/brute-force.service.spec.ts \
+  src/config/__tests__/rate-limit-policy.spec.ts \
+  src/modules/auth/__tests__/auth-route-rate-limit.spec.ts
+```
+
+| File | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| `paymob-webhook-hmac.spec.ts` | 55 | 0 | 0 |
+| `payment-webhook-controller.spec.ts` | 11 | 0 | 0 |
+| `webhook-signature-handling.spec.ts` | 3 | 0 | 0 |
+| `upload-magic-bytes.spec.ts` | 26 | 0 | 0 |
+| `security-headers-cors.spec.ts` | 6 | 0 | 0 |
+| `brute-force.service.spec.ts` | 12 | 0 | 0 |
+| `rate-limit-policy.spec.ts` | 13 | 0 | 0 |
+| `auth-route-rate-limit.spec.ts` | 8 | 0 | 0 |
+| **Total** | **134** | **0** | **0** |
+
+- Test Files: **8 passed (8)**، Duration **3.92s**، Exit code **0**، بدأت 21:50:42.
+- كل الأجنحة unit/mocked: لا MySQL، لا Redis حقيقي، لا شبكة خارجية، لا Docker.
+
+### 69.3 Phase B — login lockout HTTP 429 (G5)
+
+**ملف جديد (اختبار فقط):** `backend/src/modules/auth/__tests__/login-lockout.http.spec.ts`
+
+- يشغّل `authRoutes` الحقيقي و`loginHandler` الحقيقي عبر Fastify `inject` على `POST /auth/login`.
+- يثبت: **429**، العقد `{ error: 'TOO_MANY_ATTEMPTS', message: 'Account temporarily locked. Try again in 30 minutes.' }`، فحص القفل قبل المصادقة، **عدم استدعاء** `authService.login`، وحدث تدقيق `USER.LOGIN_FAILED` بسبب `account_locked`.
+- كل التبعيات mocked (auth service، brute-force، audit)؛ لا DB/Redis/شبكة.
+
+| Run | Command | Result |
+|---|---|---|
+| standalone | `npx vitest run src/modules/auth/__tests__/login-lockout.http.spec.ts` | 1 file / **1 test PASS**، 1.41s، exit 0 |
+| regression group | `npx vitest run src/modules/brute-force/__tests__/brute-force.service.spec.ts src/modules/auth/__tests__/auth-route-rate-limit.spec.ts src/modules/auth/__tests__/login-lockout.http.spec.ts` | 3 files / **21 tests PASS**، 2.24s، exit 0 |
+
+- **التشغيلان منفصلان ولم يُدمجا في تشغيل واحد.**
+- مجموع الأدلة: **9 ملفات اختبار** و**155 تنفيذ اختبار ناجح** موزعة على تشغيلات Phase A وPhase B.
+- لم يُشغَّل full suite أو integration أو E2E.
+
+### 69.4 Classification
+
+- **CZ-034: CLOSED - VERIFIED (negative-path tests PASS).**
+- HMAC negative (gateway/controller/service)، upload magic-byte، headers/CORS، brute-force service، login lockout 429، وrate-limit: كلها PASS.
+- لا تغيير في كود الإنتاج؛ الإضافة الوحيدة هي ملف الاختبار.
+- الـcommit المرتبط: `test(security): close CZ-034 negative-path coverage` (محلي؛ لم يُدفع).
+
+### 69.5 Next action
+
+بانتظار اعتماد المالك لدفع الـcommit إلى `origin/fix/courtzon-live-phase1` (غير مصرَّح به بعد).
