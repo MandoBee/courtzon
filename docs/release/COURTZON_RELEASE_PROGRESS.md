@@ -8158,3 +8158,65 @@ npx vitest run src/shared/services/gateway/__tests__/paymob-webhook-hmac.spec.ts
 ### 69.5 Next action
 
 بانتظار اعتماد المالك لدفع الـcommit إلى `origin/fix/courtzon-live-phase1` (غير مصرَّح به بعد).
+
+---
+
+## 70. CZ-031 - Dependency audit acceptance (2026-12-07)
+
+**Scope:** acceptance audit of the dependency vulnerability state and closure of CZ-031. No dependency upgrades, manifest/lockfile changes, production code changes, Docker rebuilds or deployments were performed.
+
+### 70.1 Canonical issue
+
+- CZ-031 · Plan §13, S2, Dependencies / Security.
+- Historical finding: 35 high-severity vulnerable package entries (19 backend + 16 frontend) at the initial audit.
+- Acceptance criteria: **Zero high entries; test PASS; commit**.
+
+### 70.2 Acceptance audit (2026-12-07)
+
+| Scope | Command | Exit | Result |
+|---|---|---:|---|
+| Backend production | `npm audit --audit-level=high --omit=dev` | **0** | **0 vulnerabilities** |
+| Backend full | `npm audit --audit-level=high` | **0** | **8 moderate، 0 high، 0 critical** |
+| Frontend production | `npm audit --audit-level=high --omit=dev` | **0** | **0 vulnerabilities** |
+| Frontend full | `npm audit --audit-level=high` | **0** | **18 vulnerabilities: 16 moderate + 2 low، 0 high، 0 critical** |
+
+- لا أخطاء شبكة/registry؛ الأوامر الأربعة أكملت بنجاح.
+- `--audit-level=high` يعتبر الفحص ناجحاً رغم وجود moderate/low، وهو ما يطابق معيار CZ-031.
+- **لا توجد أي ثغرة high أو critical في أي نطاق.**
+
+### 70.3 تفصيل النتائج
+
+- **Backend full (8 حزم، كلها moderate):** `testcontainers` (مباشرة، dev)، `archiver`, `archiver-utils`, `dockerode`, `glob`, `minimatch`, `uuid`, `zip-stream` — جميعها ضمن سلسلة Testcontainers (dev/test) وليست في الإنتاج. 5 Advisories فريدة.
+- **Frontend full (18 حزمة: 16 moderate + 2 low):** `vitest`/`@vitest/mocker`، سلسلة `eslint`/`typescript-eslint`، `terser`، `postcss-selector-parser`، `serialize-javascript` (low)، `@babel/core` (low)، و`glob`/`minimatch`/`workbox-build` عبر `vite-plugin-pwa` — كلها dev/build-time. 12 Advisories فريدة.
+- **الإنتاج (backend + frontend): 0 ثغرات.**
+
+**طريقة العدّ:** `npm audit` يعدّ الحزم المصابة؛ Advisories تُعدّ من `via` بشكل منفصل. الإجمالي الفريد عبر المشروعين = **24 حزمة** (8 backend + 18 frontend − 2 مشتركة: `glob`, `minimatch`).
+
+### 70.4 Regression evidence
+
+```text
+cd backend
+npx vitest run src/config/__tests__/rate-limit-policy.spec.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | 1 passed (1) |
+| Tests | **13 passed (13)** |
+| Duration | 1.21s |
+| Exit code | **0** |
+
+- الاختبار يستورد `fastify` و`@fastify/rate-limit` فعلياً، لذا يثبت أن شجرة التبعيات المثبتة سليمة للتحميل والتشغيل، وهو أصغر فحص انحدار ذي صلة.
+- **لم تُعدَّل** أي تبعية أو ملف قفل في هذه المهمة، لذا لا يوجد انحدار محتمل من التغيير نفسه.
+- الأدلة السابقة تبقى صالحة ومرجعية: Phase 2 (frontend 1356/1356، backend build PASS + focused 20/20).
+
+### 70.5 Classification
+
+- **CZ-031: CLOSED - VERIFIED (zero high entries).**
+- المعيار «Zero high entries» متحقق في الإنتاج والشجرة الكاملة لكلا المشروعين.
+- الثغرات المتبقية moderate/low كلها **تطوير/بناء** وليست إنتاجية.
+- لم تُنفَّذ أي ترقية حزم؛ لا تغيير في `package.json` أو ملفات القفل.
+
+### 70.6 Next action
+
+لا حاجة لمزيد من تحقق CZ-031. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-035 — DB root user / `trustProxy` misconfiguration**؛ خارج نطاق هذه المهمة.
