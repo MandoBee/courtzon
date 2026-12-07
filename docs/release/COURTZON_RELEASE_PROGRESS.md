@@ -7022,3 +7022,107 @@ Deleted exactly user `202`:
 ### 57.7 Next action
 
 لا حاجة لمزيد من تحقق CZ-004. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-006 (Membership 404)**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 58. CZ-006 - Membership Live verification preflight (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification of the admin Membership pages named by W1-F-008. No POST/PUT/PATCH/DELETE business calls, no membership data mutation, no code/config/Docker/Git/deployment changes. One temporary synthetic QA identity is permitted and must be removed.
+
+### 58.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 12:52:25 +02:00 (2026-12-07T10:52:25Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `d87fa5eae7510cd010ad288fd9c4a9caef23e02c` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live backend container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T102414` |
+| Image build commit | `/app/git-commit.txt` = `d87fa5eae7510cd010ad288fd9c4a9caef23e02c` |
+
+Preserved modified tracked files: charter (CZ-041/CZ-053 hunks), `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`. All 33 untracked entries untouched.
+
+### 58.2 Canonical issue and historical fixes
+
+- CZ-006 / W1-F-008, S2, status **OPEN**.
+- Original finding (Section 33.2 of the W1 evidence): `membership/campaigns` and `membership/rewards` returned 404; only `plans` worked.
+- Acceptance criteria: **Reachable for authorized roles; test PASS; commit**.
+- In-scope frontend routes (admin surfaces named by the failure, per `TECH-UX-03` navigation map):
+  - `/admin/membership/plans` (control - previously working)
+  - `/admin/membership/campaigns` (previously 404)
+  - `/admin/membership/rewards` (previously 404)
+- Historical fixes, both ancestors of HEAD:
+  - `aaad68e1` - `fix(membership): expose admin loyalty campaign routes`
+  - `5a0c0c73` - `fix(membership): expose admin reward catalog routes`
+- Each fix adds the missing `GET`/`POST /admin/membership/{campaigns,rewards}` handlers plus route-contract tests (`campaign-routes.spec.ts`, `reward-routes.spec.ts`) and frontend page tests.
+
+### 58.3 Deployed provenance
+
+The deployed image already contains the fix, independent of Git history:
+
+- `/app/dist/modules/membership/presentation/membership.routes.js`:
+  - `app.get('/admin/membership/campaigns', ... ctrl.listCampaignsHandler)`
+  - `app.get('/admin/membership/rewards', ... ctrl.listRewardsHandler)`
+- `/app/dist/app.js` registers `membershipRoutes`.
+- Image commit `d87fa5ea...` includes both fix commits; the later docs-only build did not alter code.
+
+### 58.4 Route guard and minimum role
+
+- `/admin/membership/*` resolves through `getAdminRoutePermission()` to `sidebar.membership` (longest-prefix match).
+- Page bodies are additionally gated by `membership.campaigns` / `membership.rewards`; the backend routes require the same keys.
+- Live permission audit (read-only query):
+  - `sidebar.membership`: `super_admin`, `auditor`, `read-only-admin`.
+  - `membership.campaigns` / `membership.rewards`: `super_admin`, `master-admin`, org-scoped `org-admin` roles.
+  - Only `super_admin` holds all four required keys; `auditor`/`read-only-admin` cannot exercise the campaigns/rewards APIs (403) and `master-admin`/`org-admin` fail the route guard.
+- Therefore the minimum identity able to satisfy the full in-scope acceptance is the existing `super_admin` role. No permission definitions are changed.
+
+### 58.5 Authenticated Live verification (2026-12-07 10:53 UTC)
+
+Temporary QA identity:
+
+| Field | Value |
+|---|---|
+| User ID | `203` |
+| Role | existing `super_admin`; minimum role holding `sidebar.membership` + `membership.view` + `membership.campaigns` + `membership.rewards` |
+| Scope | platform (no organisation scope) |
+| Login | `/auth/login` 200; synthetic `@courtzon.test` identity |
+| Password | Never recorded |
+
+| Page | Route | Timestamp (UTC) | Navigation | Relevant GET API(s) | CF-RAY | Visible result | Result |
+|---|---|---|---:|---|---:|---|---|
+| Membership Plans | `/admin/membership/plans` | 10:53:21 | 200 | `GET /admin/membership/plans` 200 (x2 - React strict-mode refetch) | `a662fc809b41ed92-MXP` / `a662fc8a4f75edd4-MXP` | Heading **Membership Plans**، **Create Plan**، **No plans created yet.** | **PASS** |
+| Loyalty Campaigns | `/admin/membership/campaigns` | 10:53:30 | 200 | `GET /admin/membership/campaigns` 200 (x2) | `a662fc9d3fbfedd4-MXP` / `a662fca18bc9edd4-MXP` | Heading **Loyalty Campaigns**، **Create Campaign**، **No campaigns yet.** | **PASS** |
+| Rewards Catalog | `/admin/membership/rewards` | 10:53:33 | 200 | `GET /admin/membership/rewards` 200 (x2) | `a662fcb2adddedd4-MXP` / `a662fcb7097aedd4-MXP` | Heading **Rewards Catalog**، **Add Reward**، **No rewards created yet.** | **PASS** |
+
+- لا **404** ولا **401/403** ولا **5xx** على أي صفحة أو واجهة.
+- لا `SYSTEM_INTERNAL_ERROR`، ولا `Failed to load`، ولا `not found`، ولا إعادة توجيه إلى `/login`.
+- لا أخطاء console في أي من الصفحات الثلاث.
+- لم تُسجّل أي أسماء أعضاء أو بريد أو هواتف أو أرصدة؛ فقط العناوين والأزرار وحالة empty state.
+- ظهور `Connected` في Campaigns/Rewards هو مؤشر Socket.IO، وليس حالة بيانات.
+- الصفحات الثلاث كانت empty state مشروعاً لأن بيانات Membership الحالية فارغة، وليس بسبب فشل تحميل.
+
+### 58.6 Cleanup
+
+Deleted exactly user `203`:
+
+| Item | Deleted | Residual |
+|---|---:|---:|
+| Users | 1 | **0** |
+| Sessions | 4 | **0** |
+| `user_roles` | 1 | **0** |
+| Devices / push tokens / notifications | 0 / 0 / 0 | **0 / 0 / 0** |
+
+حُذف ملف الجلسة المؤقت من الحاوية والمضيف. لم تُمس أي هوية QA سابقة (201/202 سبق حذفهما).
+
+### 58.7 Classification
+
+- **CZ-006: CLOSED - VERIFIED (Membership Live).**
+- الصفحتان المذكورتان في W1-F-008 (`campaigns`, `rewards`) أصبحتا 200 مع واجهاتهما، وصفحة `plans` (المرجع) ما زالت 200.
+- إصلاحا `aaad68e1` و`5a0c0c73` موجودان في صورة Live `d87fa5ea...`؛ و`dist` يحتوي مسجّلي `/admin/membership/campaigns` و`/admin/membership/rewards`.
+- تغطية العقد موجودة في `campaign-routes.spec.ts` و`reward-routes.spec.ts` وتستمان `CampaignsPage.test.tsx` / `RewardsAdminPage.test.tsx`؛ والـfull backend suite السابق **578 files / 7,745 tests PASS** (لم يُعد تشغيله هنا).
+- لا عائق متبقٍ لـCZ-006.
+
+### 58.8 Next action
+
+لا حاجة لمزيد من تحقق CZ-006. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-008 (Notification templates endpoint 500)**؛ خارج نطاق هذه المهمة.
