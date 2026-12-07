@@ -7509,3 +7509,112 @@ npx vitest run src/modules/bi/__tests__/client-errors-schema.spec.ts
 ### 62.8 Next action
 
 لا حاجة لمزيد من تحقق CZ-011. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-012 — Academy dropdowns `limit=200/500` مقابل سقف 100**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 63. CZ-012 - Academy dropdown pagination verification (2026-12-07)
+
+**Scope:** targeted frontend/backend regression tests plus read-only Live verification of the five Academy dropdown flows. No source/test/config/DB/Docker changes during verification; one temporary synthetic QA identity was used for the authenticated Live pages and removed.
+
+### 63.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `949da0a80c21753a7bf03a827e9f8b5d4eafcdf1` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live containers | `...-20261207T142355` (backend + frontend), image `949da0a8...` |
+| Image build time | `2026-12-07T14:25:11Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 63.2 Canonical issue and fix
+
+- CZ-012 / W1-F-013, S3, status was **OPEN**.
+- Finding: Academy dropdowns sent `limit=200/500` while the backend Zod schemas cap `limit` at 100, producing HTTP 400 `VALIDATION_ERROR`.
+- Acceptance criteria: **No 400 in dropdowns; frontend request validation + integration test PASS; commit**.
+- Fix `3c54a045` (`fix(academy): cap filter selector pagination`, 2026-11-29) — ancestor of HEAD and included in the deployed image:
+  - replaces direct `limit=200/500` selector queries with `fetchAllPaginated`;
+  - `frontend/src/utils/paginatedList.ts` sets `API_MAX_PAGE_LIMIT = 100` and requests `{ page, limit: 100 }` per iteration, continuing until the reported `total` is reached;
+  - affected pages: `AcademyGroupsPage.tsx:34`, `AcademyEnrollmentsPage.tsx:46,51`, `AcademyAttendancePage.tsx:38`, `AcademySchedulesPage.tsx:63`.
+- Backend unchanged: `backend/src/modules/academy/presentation/academy.dto.ts` keeps `.max(100)` on the seven list query schemas (`L44`, `L142`, `L162`, `L197`, `L226`, `L253`, `L260`).
+
+### 63.3 Frontend regression test
+
+Exact command (from `frontend/`):
+
+```text
+npx vitest run src/utils/paginatedList.test.ts src/pages/admin/academy/AcademyFilterPagination.test.tsx
+```
+
+| Item | Value |
+|---|---|
+| Test files | **2 passed (2)** |
+| Tests | **11 passed (11)** |
+| Duration | **7.47s** (transform 571ms, setup 1.40s, import 1.92s, tests 187ms) |
+| Start | 16:45:57 local |
+| Exit code | **0** |
+
+- يثبت أن كل طلب صفحة يستخدم `limit=100`، ولا يستخدم `200` أو `500`.
+- يثبت تجميع 202 صفاً على ثلاث صفحات (100 + 100 + 2) مع الحفاظ على الفلاتر.
+- يثبت إيقاف التحميل عند اكتمال `total`، وحالة القائمة الفارغة، ونشر الأخطاء.
+
+### 63.4 Backend regression test
+
+Exact command (from `backend/`):
+
+```text
+npx vitest run src/shared/utils/pagination.spec.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | **1 passed (1)** |
+| Tests | **55 passed (55)** |
+| Duration | **427ms** (transform 71ms, import 106ms, tests 22ms) |
+| Start | 16:45:57 local |
+| Exit code | **0** |
+
+- يؤكد أن `MAX_LIMIT = 100`، وأن القيم العليا (مثل 5000) تُقيَّد إلى 100، وأن القيم غير الصالحة تُعالج كما هو منفَّذ.
+
+### 63.5 Live read-only verification (super_admin, user 210)
+
+| Flow | Route | UTC | Nav | Dropdown request | Status | CF-RAY | Total المعاد |
+|---|---|---|---:|---|---|---:|---|---:|
+| Groups — program filter | `/admin/academy/groups` | 14:46:42 | 200 | `/admin/academy/programs?page=1&limit=100` | 200 | `a66452589c09e192-MXP` | 0 |
+| Enrollments — program filter | `/admin/academy/enrollments` | 14:46:50 | 200 | `/admin/academy/programs?page=1&limit=100` | 200 | `a664526ca985e192-MXP` | 0 |
+| Enrollments — group filter | `/admin/academy/enrollments` | 14:46:50 | 200 | `/admin/academy/groups?page=1&limit=100` | 200 | `a664526ca983e192-MXP` | 0 |
+| Attendance — session filter | `/admin/academy/attendance` | 14:46:53 | 200 | `/admin/academy/sessions?page=1&limit=100` | 200 | `a664527e9c06e192-MXP` | 0 |
+| Schedules — group selector | `/admin/academy/schedules` | 14:46:56 | 200 | `/admin/academy/groups?page=1&limit=100` | 200 | `a6645290789ee192-MXP` | 0 |
+
+- لا أي طلب `limit=200` أو `limit=500`؛ كل طلبات القوائم المنسدلة `page=1&limit=100`.
+- لا 400 ولا 5xx ولا console errors في أي من الصفحات الأربع.
+- طلبات القوائم العادية للصفحات نفسها بقيت `page=1&limit=20` (خارج نطاق العيب).
+
+### 63.6 Data-volume limitation
+
+- `programs`, `groups`, `sessions` على Live أعادت **total = 0**، أي لا توجد بيانات أكاديمية حالياً.
+- لذلك **لم تُثبَت** على Live إعادة تحميل الصفحات المتعددة عند تجاوز 100 سجل؛ هذا السلوك مثبَت فقط باختبار الوحدة `paginatedList.test.ts` (202 صفاً / 3 صفحات).
+- حالة empty state مشروعة (0 خيارات بيانات + خيار افتراضي)، وليست فشلاً.
+
+### 63.7 Cleanup
+
+| User | Role | Sessions | user_roles | Users | Residual |
+|---|---|---:|---:|---:|---|
+| 210 | `super_admin` | 5 | 1 | 1 | **0** |
+
+حُذف ملف الجلسة المؤقت من الحاوية والمضيف. لم تُمس أي هوية QA سابقة. لا كتابة على بيانات أعمال أو DB.
+
+### 63.8 Classification
+
+- **CZ-012: CLOSED - VERIFIED - DOCUMENTED.**
+- لا 400 من طلبات Academy؛ الطلبات كلها `limit=100`.
+- الاختباران المستهدفان PASS (11/11 و55/55، exit 0).
+- الإصلاح `3c54a045` سلف لـHEAD ومنشور داخل `949da0a8`.
+- قيد موثَّق: Live dataset فارغ (total=0)، واكتمال الترقيم عبر الصفحات مثبَت باختبار الوحدة لا ببيانات Live.
+- الـfull suite السابق **578 backend files / 7,745 tests** (وfrontend suite) لم يُعَد تشغيله هنا.
+
+### 63.9 Next action
+
+لا حاجة لمزيد من تحقق CZ-012. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-013 — League divisions page calls `/admin/leagues/NaN/divisions`**؛ خارج نطاق هذه المهمة.
