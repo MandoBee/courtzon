@@ -7218,3 +7218,103 @@ Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenari
 ### 59.9 Next action
 
 لا حاجة لمزيد من تحقق CZ-008. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-009 (BI dashboard 500)**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 60. CZ-009 - BI dashboard Live verification (2026-12-07)
+
+**Scope:** authenticated GET-only Live verification of `GET /bi/dashboard` (executive dashboard). No write operations, no export, no org-scoped dashboard call, no source/config/Docker/Git/deployment changes. Two temporary QA identities were used (least-privilege API proof plus the admin UI shell) and both were removed.
+
+### 60.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 13:55 +02:00 (2026-12-07T11:55Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `6990753943f4a5b5aed7a968a6e20d2a8de5b060` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T114603` |
+| Image commit | `/app/git-commit.txt` = `69907539...` |
+| Image build time | `/app/build-time.txt` = `2026-12-07T11:47:24Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 60.2 Canonical issue and fixes
+
+- CZ-009 / W1-F-011, S2, status **OPEN**.
+- Original finding: `GET /bi/dashboard` returned 500.
+- Acceptance criteria: **No 500; test PASS; commit**.
+- Fix commits (all ancestors of HEAD):
+  - `fd5cf969` - `fix(bi): align executive dashboard SQL with payment schema` (uses `payment_status = 'paid'`; org revenue via `bookings` instead of a non-existent org column).
+  - `3d09e54b` - `fix(bi): align BI dashboard and export SQL with production schema` (org dashboard/export/branch revenue, `u.full_name`, resources via branches).
+  - `adaf2e2d` - `fix(bi): qualify organisation user-growth timestamp`.
+  - `1e2c70d5` / `2a5cd5a4` - KPI/chart rendering follow-ups (UI, not the 500).
+- Regression test: `backend/src/modules/bi/__tests__/executive-dashboard-schema.spec.ts` (CZ-LIVE-02 schema compatibility, 12 queries) plus `org-dashboard-schema.spec.ts` and `presentation-repository-parity.spec.ts`.
+
+### 60.3 Deployed provenance
+
+- Image commit `69907539...`, build `2026-12-07T11:47:24Z` (deployed after `3d09e54b`/`adaf2e2d`).
+- `/app/dist/modules/bi/infrastructure/repositories/bi-presentation.repository.js`:
+  - executive revenue uses `payment_status = 'paid'` (lines 12/14/16/28);
+  - `topOrgs` joins `payment_transactions` with `pt.payment_status = 'paid'` (line 39);
+  - org revenue and branch revenue go through `bookings` with `payment_status = 'paid'` (lines 59-96);
+  - org `userGrowth` uses qualified `DATE_FORMAT(u.created_at, ...)` and `GROUP BY DATE_FORMAT(u.created_at, ...)` (lines 85-89).
+- Therefore the fix is present in the running image, not only in Git history.
+
+### 60.4 Role and permission context
+
+- Endpoint guard: `bi.dashboard.view`. Admin UI shell: `AdminRoute` requires `platform.admin`; `/admin/bi/dashboard` maps to `bi.dashboard.view`.
+- Live permission audit (read-only):
+  - `bi.dashboard.view`: `super_admin`, `auditor`, `read-only-admin`.
+  - `platform.admin`: **`super_admin` only**.
+- API verified with `read-only-admin` (least privilege). UI page verified with `super_admin`, since no narrower role holds `platform.admin`.
+
+### 60.5 API verification (read-only-admin, user 206)
+
+| Check | Value |
+|---|---|
+| Endpoint | `GET https://www.courtzon.cloud/bi/dashboard` |
+| UTC timestamp | 2026-12-07T11:57:37Z |
+| HTTP status | **200** |
+| CF-RAY | `a6635a8b9a8fea4c-FCO` |
+| requestId | غير مُعاد من الـcontroller (الاستجابة `{data}` فقط)؛ CF-RAY هو المعرّف |
+| Data keys | `revenue`, `bookings`, `activeUsers`, `activeOrganisations`, `revenueTrend`, `bookingTrend`, `topOrgs`, `userGrowth` |
+| Shape | `revenue{last30d,last7d,today}`; `bookings{last30d,last7d,today}`; `revenueTrend` 2 صفوف؛ `bookingTrend` 2 صفوف؛ `topOrgs` 10 صفوف؛ `userGrowth` 8 صفوف؛ `revenue.last30d` غير صفري |
+| Result | **PASS** (لا 500، لا خطأ في الاستجابة) |
+
+لم تُسجّل أسماء مؤسسات أو مبالغ فردية؛ فقط بنية الاستجابة وأعداد الصفوف وحالة الصفر.
+
+### 60.6 UI verification (super_admin, user 207)
+
+| Check | Evidence | Result |
+|---|---|---|
+| `/admin/bi/dashboard` | Navigation 200، `a6635b3f9e954c70-MXP` | **PASS** |
+| Page content | Heading **Business Intelligence** + أقسام **Revenue Trend (12 months)**، **Booking Trend (30 days)**، **Top Organisations by Revenue**، **User Growth (12 months)**، **Export Report**؛ 25 cards؛ جدول Top Orgs بـ10 صفوف | **PASS** |
+| Dashboard API | `GET /bi/dashboard` 200، `a6635b47ee2c5837-MXP` | **PASS** |
+| Supporting call | `GET /organisations?limit=200` 200، `a6635b47ee2a5837-MXP` | **PASS** |
+| Errors | لا 5xx، لا `SYSTEM_INTERNAL_ERROR`، لا `Failed to load dashboard`، لا console errors | **PASS** |
+
+- تظهر أسماء مؤسسات تجريبية (Club 1..9, CZ QA ...) من بيانات Live، ولم تُسجّل تفاصيل مالية لكل مؤسسة.
+- `/bi/dashboard/org/:orgId` و`/bi/export/:reportType` لم يُختبرا لأنها خارج معيار CZ-009 (والـexport عملية كتابة/تنزيل).
+
+### 60.7 Cleanup
+
+| User | Role | Sessions | user_roles | Users | Residual (all tables) |
+|---|---|---:|---:|---:|---|
+| 206 | `read-only-admin` (API proof) | 1 | 1 | 1 | **0** |
+| 207 | `super_admin` (admin UI shell) | 2 | 1 | 1 | **0** |
+
+حُذفت ملفات الجلسات المؤقتة من الحاوية والمضيف. لم تُمس أي هوية QA سابقة.
+
+### 60.8 Classification
+
+- **CZ-009: CLOSED - VERIFIED (BI Live).**
+- لا 500؛ الـAPI يعيد 200 مع كل مفاتيح لوحة التحكم وبيانات غير فارغة.
+- الصفحة تعرض العناوين والمؤشرات والرسوم والجدول دون أخطاء أو حالة فشل.
+- الإصلاحات `fd5cf969` / `3d09e54b` / `adaf2e2d` منشورة داخل صورة Live `69907539...` بدليل `dist`، وتوجد اختبارات انحدار عقدية.
+- الـfull backend suite السابق **578 files / 7,745 tests PASS** لم يُعَد تشغيله هنا، ولم يُستخدم بديلاً عن دليل Live.
+
+### 60.9 Next action
+
+لا حاجة لمزيد من تحقق CZ-009. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-010 — `GET /metrics` reachable unauthenticated**؛ خارج نطاق هذه المهمة.
