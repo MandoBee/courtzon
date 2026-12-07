@@ -7318,3 +7318,106 @@ Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenari
 ### 60.9 Next action
 
 لا حاجة لمزيد من تحقق CZ-009. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-010 — `GET /metrics` reachable unauthenticated**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 61. CZ-010 - Metrics endpoint Live security verification (2026-12-07)
+
+**Scope:** read-only Live security verification of `GET /metrics`. No writes, no load generation, no enumeration of unrelated endpoints, no config or code changes. One temporary synthetic QA identity (platform admin, required by the sanctioned admin metrics endpoint) was used and removed.
+
+### 61.1 Baseline
+
+| Field | Value |
+|---|---|
+| Timestamp | 2026-12-07 15:52 +02:00 (2026-12-07T13:52Z) |
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `1a10203f81545879079935e4918f9154d95674f8` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live container | `backend-k10fyzmeoemrg9agnrr90zfk-20261207T134559` |
+| Image commit | `/app/git-commit.txt` = `1a10203f...` |
+| Image build time | `/app/build-time.txt` = `2026-12-07T13:47:56Z` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 61.2 Canonical issue and acceptance
+
+- CZ-010 / W1-F-001, **S3**, status **OPEN**.
+- Original finding: `GET /metrics` reachable unauthenticated (route templates only; no PII observed); admin System-Health itself called `/metrics` → 200.
+- Acceptance criteria: **401/403 unauthenticated; test PASS; commit**.
+
+### 61.3 Application protection analysis
+
+- `backend/src/infrastructure/metrics/metrics.ts`:
+  - `SEC-001`: `/metrics` accepts ONLY `Authorization: Bearer <METRICS_TOKEN>`.
+  - Query-string tokens are rejected (401).
+  - Production startup requires `METRICS_TOKEN` (env validation fails closed).
+  - Non-production keeps the tokenless local scrape only when the token is intentionally unset.
+- `backend/src/modules/security/presentation/admin-metrics.routes.ts`:
+  - `GET /admin/security/metrics` requires `requirePermission(['platform.admin'])`.
+  - Returns a numeric JSON summary (4 `courtzon_*` keys), never the token, headers or raw registry.
+- Frontend `SystemHealthPage.tsx` now calls `/admin/security/metrics` and never `/metrics` (locked by `SystemHealthPage.test.tsx`).
+- `PUBLIC_PREFIXES` still lists `/metrics`, but that only bypasses session auth; the route’s own token gate is the enforcing control.
+- Cloudflare is the edge (`server: cloudflare`); the 401 responses originate from the application, so there is no proxy-level allow-list masking the result.
+
+### 61.4 Deployment provenance
+
+- `git log -S 'safeTokenEquals'` → `bab63a28` (reviewed 2026-11-28 candidate, ancestor of HEAD).
+- Deployed `/app/dist/infrastructure/metrics/metrics.js` contains:
+  - `const expected = process.env.METRICS_TOKEN?.trim() ?? '';` (line 63)
+  - three `Invalid metrics token` 401 paths (lines 66/74/79)
+  - the `SEC-001` comment block.
+- Regression suites: `metrics.security.spec.ts`, `metrics-docs-env.spec.ts`, `admin-metrics.fastify.spec.ts`.
+
+### 61.5 Unauthenticated Live responses
+
+| # | Request | UTC | Status | CF-RAY | Body | Metrics leaked? |
+|---|---|---|---:|---|---|---|
+| 1 | `GET https://www.courtzon.cloud/metrics` | 13:54:43 | **401** | `a66406143fbded1f-MXP` | `AUTHENTICATION_ERROR` / `Invalid metrics token` | **No** |
+| 2 | `GET https://api.courtzon.cloud/metrics` | 13:54:44 | **401** | `a664061638319616-FCO` | نفس الخطأ | **No** |
+| 3 | `GET /metrics` + `Authorization: Bearer invalid-token-value` | 13:54:44 | **401** | `a66406175a39ed1f-MXP` | نفس الخطأ | **No** |
+| 4 | `GET /metrics?token=invalid` | 13:54:44 | **401** | `a66406188cd3eddb-MXP` | نفس الخطأ | **No** |
+| 5 | `GET /admin/security/metrics` (بدون جلسة) | 13:54:44 | **401** | `a66406192807ed1f-MXP` | `Missing or invalid token` | **No** |
+
+- كل الاستجابات `application/json; charset=utf-8` بطول 66–69 بايت، ولا تحتوي أي اسم متري (`courtzon_`, `process_cpu`, `nodejs_`).
+- لا challenge من Cloudflare ولا 5xx.
+
+### 61.6 Authenticated comparison (super_admin, user 208)
+
+| Request | UTC | Status | CF-RAY | Result |
+|---|---|---|---:|---|---|
+| `GET /admin/security/metrics` + session cookie | 13:55:12 | **200** | `a66406c748e3995b-MXP` | 4 مفاتيح `courtzon_*` رقمية فقط؛ لا token ولا headers |
+| `GET /metrics` + session cookie (بدون Bearer) | 13:55:12 | **401** | `a66406c83a4c995b-MXP` | الجلسة المصادَقة لا تفتح نقطة الـscrape |
+
+- لم تُطبع قيم المقاييس؛ فقط العدد والنوع (numeric) والبادئة.
+- الحد الأدنى للدور: `platform.admin` يملكه `super_admin` فقط، وهو مطلوب من `/admin/security/metrics`؛ أما `/metrics` فلا يقبل أي جلسة إطلاقاً.
+
+### 61.7 UI evidence
+
+| Check | Evidence | Result |
+|---|---|---|
+| `/admin/security/system-health` | Navigation 200 | **PASS** |
+| Page headings | **Platform Health**، **Redis**، **Metrics Summary** | **PASS** |
+| Network | `GET /admin/security/metrics` 200 (`a664079d0b0fed92-MXP`)؛ `GET /metrics` **لم يُستدعَ** | **PASS** |
+| Errors | لا `metrics unavailable`، ولا console errors | **PASS** |
+
+### 61.8 Cleanup
+
+| User | Role | Sessions | user_roles | Users | Residual |
+|---|---|---:|---:|---:|---|
+| 208 | `super_admin` | 2 | 1 | 1 | **0** |
+
+حُذف ملف الجلسة المؤقت من الحاوية والمضيف. لم تُمس أي هوية QA سابقة.
+
+### 61.9 Classification
+
+- **CZ-010: CLOSED - VERIFIED (Metrics Gated).**
+- معيار «401/403 unauthenticated» محقّق على المضيفين وعلى المستأجر المصادَق، ومعيار «test PASS» مؤكَّد باختبارات `metrics.security.spec.ts` / `admin-metrics.fastify.spec.ts` / `metrics-docs-env.spec.ts`، ومعيار «commit» مؤكَّد بـ`bab63a28` المنشور داخل الصورة.
+- الشدة تبقى **S3** كما هي؛ لا تصعيد.
+- الـfull backend suite السابق **578 files / 7,745 tests PASS** لم يُعَد تشغيله هنا.
+
+### 61.10 Remediation recommendation / next action
+
+لا حاجة لإصلاح إضافي لهذا البند: البوابة قائمة وتعمل. التوصية الوقائية الوحيدة (اختيارية، خارج هذه المهمة): إضافة allow-list على مستوى Cloudflare/WAF لمضيف الـAPI بحيث لا يصل `/metrics` إلا من عناوين Prometheus، كدفاع في العمق — دون تغيير في هذه المهمة.
+
+المرشح التالي، بانتظار تفويض منفصل، هو **CZ-011 — `GET /bi/client-errors?limit=60` 500**؛ خارج نطاق هذه المهمة.
