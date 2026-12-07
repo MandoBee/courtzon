@@ -177,6 +177,7 @@ No new test failures. The full suite includes the CZ-001 recipient, bulk compens
 - Commit: `c3299636dda1ef3ae0e5187d468e36cec54cdf02` - `fix(notifications): handle missing recipients without FK failures`
 - Push: `a25ab27f..c3299636` to `origin/fix/courtzon-live-phase1` - success.
 - Only the CZ-001 notification/queue/transaction files and the continuity log were committed. The pre-existing unrelated charter edits were preserved and not staged.
+- Documentation commit `8deacaf5` (canonical CZ-001 row + this continuity log) was created and pushed separately. Later log-only updates, if any, are visible in Git history.
 
 ### E.6 Local controlled orphan-booking test (PASS)
 A temporary user and a completed `private_match` booking were created in Local, the user was hard-deleted while the booking remained, and the real dispatcher was called. Temporary rows were removed in `finally`.
@@ -233,9 +234,10 @@ Evidence: `C:\Users\mniaz\AppData\Local\Temp\opencode\cz001-live-recipient-out.j
 - Live deployment verified; controlled Local and Live missing-recipient journeys passed.
 - Temporary QA data and identities cleaned; historical orphan counts unchanged.
 - Canonical CZ-001 row updated to the final evidence-based status.
+- Final working tree: 36 pre-existing unrelated entries remain (3 modified, 33 untracked). The 16 CZ-001-related entries were intentionally committed; no unrelated entry was staged or lost.
 
 ### In progress
-- None for the code path. Documentation commit for this final log/charter update is pending.
+- None. Code commit `c3299636` and documentation commit `8deacaf5` are pushed; later log-only commits, if present, are visible in Git history.
 
 ### Blocked
 - **Local/historical data residue:** 23 orphan bookings and 1,317 orphan notifications remain in the local developer database. Repair/back-fill/delete requires an explicit owner data decision. This does not affect the current Live production dataset, which is 0/0.
