@@ -163,3 +163,21 @@ describe('D-02-C: axis date labels', () => {
     expect(document.body.textContent).not.toMatch(/NaN|Invalid Date/);
   });
 });
+
+describe('CZ-009: chart bar visibility', () => {
+  it('uses a resolvable primary token plus opacity class instead of an invalid alpha modifier', async () => {
+    await renderDashboard(
+      payload({
+        revenueTrend: [],
+        userGrowth: [],
+        bookingTrend: [{ date: '2026-12-01', total: 1 }],
+      }),
+    );
+
+    const bars = screen.getAllByTestId('bi-bar');
+    expect(bars).toHaveLength(1);
+    expect(bars[0].className).toContain('bg-[var(--color-primary)]');
+    expect(bars[0].className).toContain('opacity-70');
+    expect(bars[0].className).not.toContain('/70');
+  });
+});

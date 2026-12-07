@@ -76,7 +76,7 @@ function BarChart({ data, xKey, yKey, height = 200 }: { data: any[]; xKey: strin
             <div className="flex w-full flex-1 items-end" data-testid="bi-bar-track">
               <div
                 data-testid="bi-bar"
-                className="mx-auto w-full rounded-t bg-[var(--color-primary)]/70 hover:bg-[var(--color-primary)] transition-colors"
+                className="mx-auto w-full rounded-t bg-[var(--color-primary)] opacity-70 hover:opacity-100 transition-opacity"
                 style={{ height: `${pct}%`, minHeight: safeVal > 0 ? 4 : 0, maxWidth: barWidth }}
               />
             </div>
