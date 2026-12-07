@@ -7834,3 +7834,93 @@ Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenari
 ### 65.8 Next action
 
 لا حاجة لمزيد من تحقق CZ-014. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-015 — `/health/version` over-discloses build metadata**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 66. CZ-015 - Public health version metadata verification (2026-12-07)
+
+**Scope:** read-only Live security verification of `GET /health/version`. No source, test, config, environment, database or business-data changes were required or made.
+
+### 66.1 Baseline
+
+| Field | Value |
+|---|---|
+| Repository / branch | `C:\Users\mniaz\Desktop\CourtZon-V2` / `fix/courtzon-live-phase1` |
+| HEAD | `19cc410ac8e45c6c8d0a6a1e3bd09da9e32e1bfe` |
+| origin | synchronized, 0/0; no staged changes |
+| Working tree | 36 entries: 3 modified tracked, 33 untracked |
+| Live image | `19cc410ac8e45c6c8d0a6a1e3bd09da9e32e1bfe` |
+
+Preserved: charter CZ-041/CZ-053 hunks, `e2e/pages/PaymentPage.ts`, `e2e/scenarios/wallet/wallet-topup.spec.ts`, all 33 untracked entries.
+
+### 66.2 Canonical issue and fix
+
+- CZ-015 / W1-F-003, **S4**, Platform / Security.
+- Original concern: `/health/version` over-disclosed `gitCommit`, `buildTime`, `expectedMigration` (and runtime/process/storage details) to anonymous callers.
+- Acceptance criteria: **Minimal payload; test PASS; commit**.
+- Fix: `versionHealthHandler` in `backend/src/infrastructure/health/version-health.ts` returns ONLY `{ status: 'ok' }` to anonymous callers. Detailed diagnostics are returned only for `Authorization: Bearer <API_DOCS_TOKEN>` with the production token-strength policy; query-string tokens are rejected; missing/invalid/weak/alternate tokens fail closed with 401.
+- Implementation commit `bab63a28` (`release(courtzon): synchronize reviewed 2026-11-28 candidate`) — ancestor of HEAD.
+- Deployed `dist/infrastructure/health/version-health.js` contains the `exposes ONLY liveness-style status` contract and the `Invalid or missing diagnostics token` rejection path.
+
+### 66.3 Live responses (2026-12-07)
+
+| Target | UTC | Status | Content-Type | Fields | CF-RAY |
+|---|---|---|---:|---|---|
+| `api.courtzon.cloud/health/version` | 15:26:19 | **200** | `application/json` | **`status` فقط** — 15 بايت (`{"status":"ok"}`) | `a6648c3f4f9ced47-MXP` |
+| `www.courtzon.cloud/health/version` | 15:26:19 | 200 | `text/html` | SPA index fallback (7923 بايت) — ليست استجابة نسخة | `a6648c41087fbaa9-MXP` |
+| `api.courtzon.cloud/health/version?token=invalid` | 15:26:20 | **401** | JSON | `error`, `message` فقط | `a6648c41f8eced47-MXP` |
+| `api.courtzon.cloud/health` | 15:26:20 | 200 | JSON | `status`, `service`, `uptime`, `timestamp`, `checks` | `a6648c432fd8edb7-MXP` |
+| `api.courtzon.cloud/health/ready` | 15:26:20 | 200 | JSON | `status`, `checks` | `a6648c43ae01ed47-MXP` |
+
+- **لا** `gitCommit`، **لا** `buildTime`، **لا** `expectedMigration`، **لا** `nodeVersion`، **لا** PID/PPID/user/storageProvider في الاستجابة العامة.
+- المضيف `www` يُرجع SPA (nginx fallback) لا JSON؛ لا تسريب بيانات بناء.
+- لم يُستخدم أي توكن صالح ولم تُطبع أي قيمة تشخيصية.
+
+### 66.4 Security assessment
+
+| Field group | Publicly present | Attacker value | Needed for public probe |
+|---|---|---|---|
+| `status` | **نعم** | لا شيء | نعم |
+| build/commit/migration/runtime/process/storage | **لا** | مرتفعة لو ظهرت | لا (متاحة بتوكن قوي فقط) |
+| `service`, `uptime`, `timestamp`, check statuses (في `/health`) | نعم | منخفضة | نعم تقريباً |
+| secrets/credentials | **لا** | — | — |
+
+- لا أسرار ولا بيانات اعتماد مكشوفة.
+- التقييم النهائي: **VERIFIED FIXED** (S4 بلا تصعيد).
+
+### 66.5 Focused test
+
+```text
+cd backend
+npx vitest run src/infrastructure/health/__tests__/health-endpoints.security.spec.ts
+```
+
+| Item | Value |
+|---|---|
+| Test files | **1 passed (1)** |
+| Tests | **21 passed (21)** |
+| Duration | **2.50s** |
+| Exit code | **0** |
+
+- تغطي: الحالة الدنيا حصراً، غياب الحقول الحساسة، قبول Bearer الصالح فقط، رفض التوكن الخاطئ/الفارغ/الضعيف/البديل، رفض query token، fail-closed، وسلامة `/health`, `/health/live`, `/health/ready`.
+- الاختبارات mocked بالكامل (بلا MySQL/Redis/شبكة).
+
+### 66.6 Consumer compatibility
+
+| Consumer | Dependency | Status |
+|---|---|---|
+| `backend/scripts/e2e-validation.mjs:178` | `status === 'ok'` | متوافق |
+| `scripts/ci-arch-check.sh:28-47` | يشترط `status` وغياب `gitCommit`/`buildTime`/`expectedMigration`/... | متوافق (يفرض الإصلاح) |
+| Docker/Coolify probes | `/health`, `/health/ready` | بدون تغيير |
+| Prometheus/monitoring | لا اعتماد على `/health/version` | — |
+
+### 66.7 Classification
+
+- **CZ-015: CLOSED - VERIFIED - DOCUMENTED.**
+- الاستجابة العامة على Live: `{"status":"ok"}` فقط، والاختبار 21/21 PASS، والإصلاح منشور في الصورة الحالية.
+- قرار «public vs private metadata» حُسم: عام أدنى + تشخيصات بتوكن.
+- لا تغييرات مطلوبة في source/tests/config/DB/بيانات أعمال.
+
+### 66.8 Next action
+
+لا حاجة لمزيد من تحقق CZ-015. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-016 — raw i18n key `landing.nav.faq` in the login footer**؛ خارج نطاق هذه المهمة.
