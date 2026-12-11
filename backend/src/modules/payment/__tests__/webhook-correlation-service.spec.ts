@@ -55,6 +55,7 @@ vi.mock('../infrastructure/repositories/payment.repository.js', () => ({
     lockByGatewayRef: mocks.lockByGatewayRef,
     lockById: mocks.lockById,
     findById: vi.fn(),
+    writeGatewayTransactionId: vi.fn(async () => 'recorded'),
   },
 }));
 vi.mock('../infrastructure/repositories/payment-status.repository.js', () => ({

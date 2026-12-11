@@ -148,11 +148,18 @@ describe('Hardening — card refund crash window (single gateway execution acros
 
   async function insertCardPayment(amount: number, gatewayResponse?: unknown): Promise<number> {
     refSeq += 1;
+    // PY-01 — no transaction callback runs in this harness, so the provider
+    // TRANSACTION id is seeded explicitly. It equals the order reference only
+    // because this harness's fake gateway keys its whole ledger by one value.
+    const gatewayReference = `hrc_${refSeq}_${Math.random().toString(36).slice(2, 8)}`;
+    const stored = {
+      paymobTransactionId: gatewayReference,
+      ...(gatewayResponse && typeof gatewayResponse === 'object' ? gatewayResponse as Record<string, unknown> : {}),
+    };
     const [p] = await pool.execute<RowData>(
       `INSERT INTO payment_transactions (user_id, reference_type, reference_id, payment_method, gateway_provider, gateway_reference, amount, currency, payment_status, gateway_response, trace_id, paid_at)
        VALUES (?, 'order', ?, 'card', 'mock', ?, ?, 'EGP', 'paid', ?, UUID(), NOW())`,
-      [userId, refSeq, `hrc_${refSeq}_${Math.random().toString(36).slice(2, 8)}`, amount,
-       gatewayResponse ? JSON.stringify(gatewayResponse) : null],
+      [userId, refSeq, gatewayReference, amount, JSON.stringify(stored)],
     );
     return (p as any).insertId;
   }

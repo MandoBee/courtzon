@@ -56,7 +56,7 @@ Response:
 ## Webhook Verification
 
 Source of truth for this section: `backend/src/shared/services/gateway/paymob-gateway.ts`
-(`verifyWebhook`, lines 354–440) and `backend/src/shared/services/gateway/__tests__/paymob-webhook-hmac.spec.ts`.
+(`verifyWebhook`) and `backend/src/shared/services/gateway/__tests__/paymob-webhook-hmac.spec.ts`.
 
 The digest is **not** computed over the raw request body and **not** over `JSON.stringify(obj)`. It is computed
 over **ordered field values** concatenated with **no separators and no keys**, then HMAC-SHA512 with
@@ -93,10 +93,50 @@ over **ordered field values** concatenated with **no separators and no keys**, t
   21. `source_data.sub_type` 22. `source_data.type` 23. `success`
 - Only used for legacy Accept API transactions.
 
-> Uncertainty note: the orders above are verified against the **current implementation and its unit tests**, not
-> against Paymob's published documentation, which is not available offline. If Paymob's documented order differs,
-> treat it as a provider-contract mismatch to be resolved deliberately (tracked as **B7 / P5-05**) — never change
-> one side silently.
+> Uncertainty note: the Intention (20-value) order was confirmed against the official Paymob Transaction POST HMAC
+> contract in Round 2.1 (Algorithm: HMAC-SHA512; values concatenated in order without separators). The Accept
+> (23-value) order remains verified against the **current implementation and its unit tests** only (tracked as
+> **B7 / P5-05**) — never change one side silently.
+
+### Callback classification (Round 2.2)
+
+`backend/src/modules/payment/domain/paymob-webhook-classification.ts` classifies every callback after HMAC
+verification and before any payment lookup. Only values from the signed contract decide the kind:
+
+| Signed evidence | Kind |
+|-----------------|------|
+| `is_refunded: true` | `refund` |
+| `is_voided: true` | `void` |
+| `is_capture: true` **and** `has_parent_transaction: true` | `capture` |
+| `has_parent_transaction: true` without a signed kind | `ambiguous` (child transaction) |
+| more than one of refund/void/capture | `ambiguous` (contradictory) |
+| `is_refund` and/or `parent_transaction` only (unsigned) | `ambiguous` |
+| none of the above | `charge` (existing behaviour, unchanged) |
+
+- `is_refund` and `parent_transaction` are **not** part of the signed list. They are recorded as diagnostic hints only:
+  a payload that carries them without a signed indicator is `ambiguous` — it is never treated as a charge and never as
+  a refund.
+- A Capture is only recognised together with a parent transaction; the local system has no capture finalization, so a
+  capture callback is quarantined rather than applied.
+- Every non-charge kind is **quarantined**: `200` acknowledged, structured log with the signed fields and unsigned
+  hints, **no** payment/allocation/refund/accounting mutation, **no** provider request and **no** Redis replay marker.
+  A quarantined delivery must stay investigable, and writing a marker for an unreconciled event would turn a later
+  delivery into a false duplicate.
+
+#### Refund callback correlation — minimum evidence required
+
+Automatic refund reconciliation stays disabled until the provider contract (or an authorized Sandbox capture)
+supplies all of:
+
+1. a signed field that identifies the **original payment transaction**;
+2. a signed **refund transaction id** that can be persisted with the intent;
+3. the signed **refund amount + currency**;
+4. a persisted `allocationId` + `idempotencyKey` on the durable refund intent (today `RefundIntent` stores neither), or
+   an equivalent refund-id lookup API.
+
+`parent_transaction` (unsigned) and `refunded_amount_cents` (an aggregate that is not signed for the Transaction
+callback) are explicitly **not** sufficient. Until this evidence exists the callback is quarantined, never applied, and
+the existing financial state is preserved.
 
 ## Sandbox Test Cards
 

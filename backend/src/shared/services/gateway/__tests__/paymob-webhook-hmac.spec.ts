@@ -11,7 +11,7 @@ import type { GatewayConfig } from '../payment-gateway.types.js';
  * concatenated with no separators, HMAC-SHA512 with the merchant HMAC secret):
  *   - Intention callback: 20 values from `payload.obj` (+ `obj.order.id`,
  *     `obj.source_data.*`);
- *   - Accept callback: 22 values from the flat payload (+ `order.*`,
+ *   - Accept callback: 23 values from the flat payload (+ `order.*`,
  *     `source_data.*`).
  * These are local fixtures with a fake secret; no provider is contacted and no
  * production credentials are used.
@@ -219,8 +219,60 @@ describe('P5-02 Paymob Intention webhook HMAC', () => {
   });
 });
 
+describe('R2-5 — Paymob refund callback uses the same signed contract', () => {
+  function refundPayload(): any {
+    const payload = intentionPayload();
+    payload.obj.id = 888001;
+    payload.obj.amount_cents = 10000;
+    payload.obj.has_parent_transaction = true;
+    payload.obj.parent_transaction = 987654; // NOT part of the signed contract
+    payload.obj.is_refund = true; // NOT part of the signed contract
+    payload.obj.is_refunded = true;
+    payload.obj.is_capture = false;
+    payload.obj.success = true;
+    return payload;
+  }
+
+  it('accepts the HMAC of a refund callback computed over the same 20 signed values', async () => {
+    const payload = refundPayload();
+    await expect(gateway().verifyWebhook(payload, sign(intentionValues(payload)))).resolves.toBe(true);
+  });
+
+  it('accepts the callback after mutating the unsigned is_refund / parent_transaction fields', async () => {
+    const payload = refundPayload();
+    const signature = sign(intentionValues(payload));
+    payload.obj.is_refund = false;
+    payload.obj.parent_transaction = 111111;
+    // The signature stays valid because neither field is part of the contract.
+    await expect(gateway().verifyWebhook(payload, signature)).resolves.toBe(true);
+  });
+
+  it('accepts a refund callback whose order/source_data objects are absent (empty-string contract)', async () => {
+    const payload = refundPayload();
+    delete payload.obj.order;
+    delete payload.obj.source_data;
+    await expect(gateway().verifyWebhook(payload, sign(intentionValues(payload)))).resolves.toBe(true);
+  });
+
+  it('rejects a refund callback with an invalid or missing signature', async () => {
+    const payload = refundPayload();
+    const signature = sign(intentionValues(payload));
+    const bad = signature.slice(0, -1) + (signature.endsWith('a') ? 'b' : 'a');
+
+    await expect(gateway().verifyWebhook(payload, bad)).resolves.toBe(false);
+    await expect(gateway().verifyWebhook(payload, '')).resolves.toBe(false);
+    await expect(gateway().verifyWebhook(payload, null as any)).resolves.toBe(false);
+  });
+
+  it('rejects a refund callback whose signed is_refunded flag is tampered with', async () => {
+    const payload = refundPayload();
+    const signature = sign(intentionValues(payload));
+    await expect(gateway().verifyWebhook(mutate(payload, 'obj.is_refunded'), signature)).resolves.toBe(false);
+  });
+});
+
 describe('P5-02 Paymob Accept webhook HMAC', () => {
-  it('accepts the signature computed over the exact 22-field order (flat payload)', async () => {
+  it('accepts the signature computed over the exact 23-field order (flat payload)', async () => {
     const payload = acceptPayload();
     await expect(gateway().verifyWebhook(payload, sign(acceptValues(payload)))).resolves.toBe(true);
   });

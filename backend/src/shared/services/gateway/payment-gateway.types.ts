@@ -60,10 +60,30 @@ export interface RefundRequest {
   reason?: string;
 }
 
+/**
+ * A-1 — explicit refund outcome classification (mirrors `PaymentOutcome`).
+ *
+ *  - 'success' : the provider explicitly confirms the refund.
+ *  - 'failed'  : the provider authoritatively rejected the request in a way that
+ *                proves NO refund was created (validation/business rejection,
+ *                auth input error). ONLY this outcome may clear a refund arm.
+ *  - 'unknown' : the outcome cannot be proven (timeout, transport error, 5xx,
+ *                429, malformed body, pending/ambiguous provider response,
+ *                an ID without an affirmative status). The refund arm MUST be
+ *                preserved; recovery decides.
+ */
+export type RefundOutcome = 'success' | 'failed' | 'unknown';
+
 export interface RefundResult {
   success: boolean;
   refundId: string;
   status: 'pending' | 'processed' | 'failed';
+  /**
+   * A-1 — optional for backward compatibility with existing producers
+   * (e.g. MockGateway). Consumers MUST classify conservatively: a missing
+   * outcome is never treated as a definitive failure.
+   */
+  outcome?: RefundOutcome;
   errorMessage?: string;
 }
 

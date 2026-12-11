@@ -216,6 +216,30 @@ export async function webhookHandler(request: FastifyRequest, reply: FastifyRepl
         userAgent: request.headers['user-agent'],
       });
     }
+    // R2-1..R2-6 — a quarantined non-charge callback changes no financial
+    // state. Record its signed classification so the event stays investigable
+    // without persisting the provider payload.
+    if ((result as any)?.quarantine) {
+      const quarantine = (result as any).quarantine;
+      recordAudit({
+        actorId: (request as any).userId ?? null,
+        action: 'PAYMENT.WEBHOOK.QUARANTINED',
+        entityType: 'payment',
+        afterState: {
+          gatewayRef,
+          kind: quarantine.kind ?? null,
+          reason: quarantine.reason ?? null,
+          transactionId: quarantine.transactionId ?? null,
+          parentTransactionId: quarantine.parentTransactionId ?? null,
+          amountCents: quarantine.amountCents ?? null,
+          currency: quarantine.currency ?? null,
+          pending: quarantine.pending ?? null,
+          failed: quarantine.failed ?? null,
+        },
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
+    }
     return reply.send(result);
   } catch (err: any) {
     const msg = err?.message || String(err);

@@ -315,6 +315,18 @@ export async function startNormalServer(): Promise<void> {
     createTournamentProgressionWorkers();
     app.log.info('Tournament progression subscribers + worker registered');
 
+    // B39 — durable replay for TERMINAL payment events (payment:failed-event,
+    // payment:cancelled-event, payment:expired-event, payment:completed). Their
+    // in-memory handlers run only after commit, so a crash between COMMIT and
+    // handler execution used to lose the booking cancellation / wallet / socket /
+    // notification effects. payment:succeeded and payment:refunded keep their
+    // existing accounting-replay path (unchanged). Registered BEFORE the poller
+    // starts so the first poll already sees this subscriber's cursor row.
+    const { registerPaymentTerminalReplaySubscribers, createPaymentTerminalReplayWorkers } = await import('./modules/payment/application/payment-terminal-replay.listener.js');
+    registerPaymentTerminalReplaySubscribers();
+    await createPaymentTerminalReplayWorkers();
+    app.log.info('Terminal payment replay subscriber + worker registered');
+
     const outboxPoller = new OutboxPoller(
       () => eventBusV2.getAllSubscriberIds(),
       (subscriberId, eventName) => {

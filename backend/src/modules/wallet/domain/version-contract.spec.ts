@@ -7,7 +7,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import type { Command } from '../../../shared/command/command-base.js';
 
 vi.mock('../infrastructure/repositories/wallet.repository.js', () => ({
-  walletRepository: { findById: vi.fn(), persistBalanceUpdate: vi.fn() },
+  walletRepository: { findById: vi.fn(), lockAndGetBalance: vi.fn(), persistBalanceUpdate: vi.fn() },
 }));
 
 const mockConn = {} as PoolConnection;
@@ -50,10 +50,7 @@ describe('Aggregate Version Contract — Wallet', () => {
 
   describe('idempotent replay — command pipeline handles it', () => {
     it('deposit on already-processed command is skipped by pipeline', async () => {
-      vi.mocked(walletRepository.findById).mockResolvedValue({
-        id: 1, user_id: 1, balance: '200', currency_code: 'EGP',
-        is_locked: false, version: 3,
-      });
+      vi.mocked(walletRepository.lockAndGetBalance).mockResolvedValue({ balance: 200, reserved_balance: 0, version: 3 });
 
       const c: Command = {
         commandId: 'v-test-1', commandType: 'DepositWallet',

@@ -299,6 +299,14 @@ export interface RefundIntent {
   gatewayRefundId: string | null;
 }
 
+/** PY-01-C — outcome of a first-write-wins transaction-id persistence attempt. */
+export type GatewayTransactionIdWriteResult =
+  | 'written'
+  | 'already_recorded'
+  | 'missing_row'
+  | 'unsupported_shape'
+  | 'invalid';
+
 export const paymentRepository = {
   async create(data: {
     userId: number; bookingId?: number; orderId?: number; referenceId?: number; referenceType?: string; paymentMethod: string;
@@ -662,6 +670,80 @@ export const paymentRepository = {
     return intent as RefundIntent;
   },
 
+  /**
+   * PY-01 / PY-10 — the provider TRANSACTION id, stored inside the existing
+   * `payment_transactions.gateway_response` JSON (no schema change).
+   *
+   * Paymob distinguishes the ORDER id (`obj.order.id` — correlation and order
+   * lookups) from the TRANSACTION id (`obj.id` — the ONLY identifier the refund
+   * API accepts). One is never derived from the other.
+   */
+  readGatewayTransactionId(raw: unknown): string | null {
+    const parsed = this.parseGatewayResponse(raw);
+    const value = parsed?.paymobTransactionId;
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  },
+
+  /**
+   * PY-01-C — persist the provider TRANSACTION id with SQL-level first-write-wins.
+   *
+   * The update is conditional on the JSON member being absent, so a concurrent
+   * writer can never replace an already-recorded id even if the application
+   * check raced. It merges via JSON_SET, preserving every unrelated key (raw
+   * charge response, refund intent, allocation intents).
+   *
+   * The `conn` is required: callers MUST already hold the payment row lock
+   * (`SELECT ... FOR UPDATE`) so the JSON read-modify-write cannot lose keys
+   * written by another transaction.
+   *
+   * Returns:
+   *   - `written`            → first write succeeded (1 affected row);
+   *   - `already_recorded`   → an id is already stored (0 rows, row exists);
+   *   - `missing_row`        → no such payment row (0 rows, row absent);
+   *   - `unsupported_shape`  → stored JSON is not an object / not valid JSON,
+   *                            so merging would be lossy — nothing written;
+   *   - `invalid`            → the supplied id is not a positive integer string.
+   */
+  async writeGatewayTransactionId(
+    paymentId: number,
+    transactionId: string,
+    conn: mysql.PoolConnection,
+  ): Promise<GatewayTransactionIdWriteResult> {
+    const id = typeof transactionId === 'string' ? transactionId.trim() : '';
+    if (!/^[1-9]\d{0,15}$/.test(id) || !Number.isSafeInteger(Number(id))) return 'invalid';
+
+    const db = resolvePool(conn);
+    const [result] = await db.execute<mysql.ResultSetHeader>(
+      `UPDATE payment_transactions
+          SET gateway_response = JSON_SET(
+                CASE
+                  WHEN gateway_response IS NOT NULL AND JSON_VALID(gateway_response) = 1
+                    THEN CAST(gateway_response AS JSON)
+                  ELSE JSON_OBJECT()
+                END,
+                '$.paymobTransactionId', ?
+              ),
+              updated_at = NOW()
+        WHERE id = ?
+          AND (gateway_response IS NULL OR JSON_VALID(gateway_response) = 1)
+          AND (gateway_response IS NULL OR JSON_TYPE(CAST(gateway_response AS JSON)) = 'OBJECT')
+          AND (gateway_response IS NULL OR JSON_EXTRACT(gateway_response, '$.paymobTransactionId') IS NULL)`,
+      [id, paymentId],
+    );
+
+    if (result.affectedRows === 1) return 'written';
+
+    // Zero rows: distinguish "already recorded" from "missing row" / bad shape.
+    const [rows] = await db.execute<RowData>(
+      'SELECT gateway_response FROM payment_transactions WHERE id = ?',
+      [paymentId],
+    );
+    const row = (rows as any[])[0];
+    if (!row) return 'missing_row';
+    if (this.readGatewayTransactionId(row.gateway_response)) return 'already_recorded';
+    return 'unsupported_shape';
+  },
+
   /** Fresh refund intent for a payment (v1: single operation per payment). */
   newRefundIntent(input: { amount: number; currency: string; paymentAmount: number }): RefundIntent {
     const now = new Date().toISOString();
@@ -706,15 +788,53 @@ export const paymentRepository = {
     return intent as RefundIntent;
   },
 
+  /**
+   * D-1 (B) — enumerate every allocation refund intent stored for a payment.
+   *
+   * Returns `{}` when the collection is absent, and `null` when the stored shape
+   * cannot be interpreted safely (invalid JSON, non-object collection, or a
+   * malformed entry). A `null` result MUST be treated as "cannot prove there is
+   * no unresolved operation" (fail closed) — never as an empty collection.
+   * Existing keys/values are preserved verbatim; no entry is dropped.
+   */
+  readAllocationRefundIntents(raw: unknown): Record<string, RefundIntent> | null {
+    if (raw == null) return {};
+    const parsed = this.parseGatewayResponse(raw);
+    if (!parsed) return null;
+    const collection = parsed.allocRefunds;
+    if (collection === undefined || collection === null) return {};
+    if (typeof collection !== 'object' || Array.isArray(collection)) return null;
+    const intents: Record<string, RefundIntent> = {};
+    for (const [key, value] of Object.entries(collection as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const intent = value as any;
+      if (typeof intent.opId !== 'string' || typeof intent.amount !== 'number') return null;
+      intents[key] = intent as RefundIntent;
+    }
+    return intents;
+  },
+
   /** Fresh allocation partial-refund intent (per payment + allocation + idempotency key). */
-  newAllocationRefundIntent(input: { idempotencyKey: string; amount: number; currency: string; allocationId: number; seriesId: number | null; paymentAmount: number }): RefundIntent {
+  newAllocationRefundIntent(input: {
+    idempotencyKey: string;
+    amount: number;
+    currency: string;
+    allocationId: number;
+    seriesId: number | null;
+    paymentAmount: number;
+    /** Cumulative refunded cents already recorded for the payment BEFORE this
+     *  operation (PY-01-F). Recovery subtracts this baseline from the provider's
+     *  cumulative refunded amount. */
+    priorRefundedCents?: number;
+  }): RefundIntent {
     const now = new Date().toISOString();
+    const prior = Number(input.priorRefundedCents);
     return {
       opId: input.idempotencyKey,
       amount: input.amount,
       currency: input.currency,
       type: 'partial',
-      priorRefundedCents: 0,
+      priorRefundedCents: Number.isFinite(prior) && prior > 0 ? Math.round(prior) : 0,
       status: 'initiated',
       attempts: 0,
       executedAt: null,

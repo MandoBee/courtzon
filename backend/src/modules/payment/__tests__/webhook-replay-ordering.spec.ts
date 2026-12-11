@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
- * P5-03 — B39 webhook replay ordering.
+ * B39 — webhook replay durability.
  *
- * Current implementation writes the Redis replay key BEFORE resolving or
- * processing the payment. These tests establish the behaviour:
- *   - a processing failure leaves the replay key behind, so the gateway's retry
- *     is answered as a duplicate and never processed;
- *   - with Redis unavailable, the dedupe is skipped and processing continues.
+ * Fixed contract: the Redis "done" marker is written only AFTER a terminal
+ * outcome has been applied. A failed, interrupted or still-pending delivery
+ * therefore leaves no marker, so the gateway's retry is processed normally
+ * instead of being answered as a duplicate for 24 hours. Redis unavailability is
+ * logged with an explicit code and processing continues on the durable
+ * payment-status guard.
  *
- * No fix is applied in P5-03; this is characterization evidence for B39.
+ * This file replaces the P5-03 characterization spec, which asserted the
+ * defective ordering (marker written before processing).
  */
 
 const mocks = vi.hoisted(() => {
@@ -45,9 +47,12 @@ vi.mock('../infrastructure/repositories/payment.repository.js', () => ({
     findByGatewayRef: mocks.findByGatewayRef,
     findByWebhookCorrelation: vi.fn(async () => ({ match: null, ambiguous: false, candidates: 0 })),
     findByReference: vi.fn(async () => null),
+    findByReferenceCandidates: vi.fn(async () => []),
     persistGatewayReference: vi.fn(async () => true),
     lockByGatewayRef: vi.fn(async () => null),
+    lockById: vi.fn(async () => null),
     findById: vi.fn(async () => null),
+    writeGatewayTransactionId: vi.fn(async () => 'recorded'),
   },
 }));
 
@@ -80,34 +85,29 @@ beforeEach(() => {
   });
 });
 
-describe('P5-03 B39 webhook replay ordering (characterization)', () => {
-  it('marks the replay key BEFORE any payment lookup (current ordering)', async () => {
+describe('B39 webhook replay durability', () => {
+  it('never writes the replay marker before processing', async () => {
     await expect(svc.handleWebhook(PAYLOAD, 'sig')).rejects.toThrow(/Payment transaction/);
 
     const setIdx = mocks.callOrder.indexOf('redis:set');
     const repoIdx = mocks.callOrder.indexOf('repo:find');
-    expect(setIdx).toBeGreaterThanOrEqual(0);
-    expect(repoIdx).toBeGreaterThan(setIdx);
+    expect(repoIdx).toBeGreaterThanOrEqual(0);
+    expect(setIdx).toBe(-1);
+    expect(store.size).toBe(0);
   });
 
-  it('a processing failure leaves the key behind, so the retry is skipped as a duplicate', async () => {
-    mocks.findByGatewayRef.mockImplementationOnce(async () => {
-      mocks.callOrder.push('repo:find');
-      throw new Error('database unavailable');
-    });
+  it('a processing failure leaves no marker, so the retry is processed', async () => {
+    mocks.findByGatewayRef.mockRejectedValueOnce(new Error('database unavailable'));
 
     await expect(svc.handleWebhook(PAYLOAD, 'sig')).rejects.toThrow(/database unavailable/);
-    expect(mocks.findByGatewayRef).toHaveBeenCalledTimes(1);
-    expect(store.get('webhook:processed:gw-1')).toBe('1');
+    expect(store.get('webhook:processed:gw-1')).toBeUndefined();
 
-    // The gateway retries the same webhook: replay protection answers duplicate
-    // and the repository is never asked again — the payment stays unprocessed.
-    const retry = await svc.handleWebhook(PAYLOAD, 'sig');
-    expect(retry).toEqual({ received: true, note: 'duplicate (replay protected)' });
-    expect(mocks.findByGatewayRef).toHaveBeenCalledTimes(1);
+    // The gateway retries the same webhook: it must reach the payment path again.
+    await expect(svc.handleWebhook(PAYLOAD, 'sig')).rejects.toThrow(/Payment transaction/);
+    expect(mocks.findByGatewayRef).toHaveBeenCalledTimes(2);
   });
 
-  it('a duplicate delivery (key already present) returns duplicate without processing', async () => {
+  it('a legacy "1" marker still answers duplicate without processing', async () => {
     store.set('webhook:processed:gw-1', '1');
 
     const result = await svc.handleWebhook(PAYLOAD, 'sig');
@@ -116,11 +116,18 @@ describe('P5-03 B39 webhook replay ordering (characterization)', () => {
     expect(mocks.findByGatewayRef).not.toHaveBeenCalled();
   });
 
-  it('Redis unavailable skips replay dedupe and continues processing (no key is stored)', async () => {
+  it('a "done" marker answers duplicate without processing', async () => {
+    store.set('webhook:processed:gw-1', 'done');
+
+    const result = await svc.handleWebhook(PAYLOAD, 'sig');
+
+    expect(result).toEqual({ received: true, note: 'duplicate (replay protected)' });
+    expect(mocks.findByGatewayRef).not.toHaveBeenCalled();
+  });
+
+  it('Redis unavailable still processes the delivery and stores no marker', async () => {
     mocks.get.mockRejectedValueOnce(new Error('redis down'));
 
-    // Processing continues past replay protection; the unknown reference then
-    // fails with the normal NotFound path (not a Redis error).
     await expect(svc.handleWebhook(PAYLOAD, 'sig')).rejects.toThrow(/Payment transaction/);
 
     expect(mocks.findByGatewayRef).toHaveBeenCalledTimes(1);

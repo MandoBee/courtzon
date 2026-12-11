@@ -99,10 +99,13 @@ describe('Hardening — group card refund concurrency (single gateway execution)
 
   async function insertCardPayment(amount: number, referenceId?: number): Promise<number> {
     refSeq += 1;
+    // PY-01 — no transaction callback runs in this harness, so the provider
+    // TRANSACTION id is seeded explicitly (see the crash-window harness note).
+    const gatewayReference = `hr_group_${refSeq}_${Math.random().toString(36).slice(2, 8)}`;
     const [p] = await pool.execute<RowData>(
-      `INSERT INTO payment_transactions (user_id, reference_type, reference_id, payment_method, gateway_provider, gateway_reference, amount, currency, payment_status, trace_id, paid_at)
-       VALUES (?, 'order', ?, 'card', 'mock', ?, ?, 'EGP', 'paid', UUID(), NOW())`,
-      [userId, referenceId ?? refSeq, `hr_group_${refSeq}_${Math.random().toString(36).slice(2, 8)}`, amount],
+      `INSERT INTO payment_transactions (user_id, reference_type, reference_id, payment_method, gateway_provider, gateway_reference, amount, currency, payment_status, gateway_response, trace_id, paid_at)
+       VALUES (?, 'order', ?, 'card', 'mock', ?, ?, 'EGP', 'paid', ?, UUID(), NOW())`,
+      [userId, referenceId ?? refSeq, gatewayReference, amount, JSON.stringify({ paymobTransactionId: gatewayReference })],
     );
     return (p as any).insertId;
   }

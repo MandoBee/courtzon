@@ -221,6 +221,45 @@ describe('P5-02 webhook controller — signature rejection', () => {
     });
     expect(reply.send).toHaveBeenCalledWith({ received: true, note: 'ambiguous correlation', ambiguous: true });
   });
+
+  it('R2-1..R2-6: records the signed classification of a quarantined callback', async () => {
+    const quarantine = {
+      kind: 'refund',
+      reason: null,
+      transactionId: '888001',
+      parentTransactionId: '777001',
+      amountCents: 10000,
+      currency: 'EGP',
+      pending: false,
+      failed: false,
+    };
+    mocks.handleWebhook.mockResolvedValueOnce({
+      received: true,
+      note: 'refund callback acknowledged (quarantined; no financial reconciliation is performed)',
+      quarantine,
+    });
+    const reply = makeReply();
+    const request = makeRequest({
+      query: { hmac: 'valid-sig' },
+      body: { obj: { id: 888001, is_refunded: true, order: { id: 888000 }, amount_cents: 10000 } },
+    });
+
+    await ctrl.webhookHandler(request, reply);
+
+    const actions = mocks.recordAudit.mock.calls.map((call) => call[0].action);
+    expect(actions).toContain('PAYMENT.WEBHOOK.QUARANTINED');
+    const quarantinedAudit = mocks.recordAudit.mock.calls
+      .map((call) => call[0])
+      .find((entry) => entry.action === 'PAYMENT.WEBHOOK.QUARANTINED');
+    expect(quarantinedAudit.afterState).toMatchObject({
+      kind: 'refund',
+      transactionId: '888001',
+      parentTransactionId: '777001',
+      amountCents: 10000,
+      currency: 'EGP',
+    });
+    expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ received: true, quarantine }));
+  });
 });
 
 describe('B38-R3-C — unresolved payments visibility endpoint', () => {

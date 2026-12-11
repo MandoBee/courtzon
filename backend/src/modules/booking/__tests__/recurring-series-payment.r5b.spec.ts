@@ -754,7 +754,7 @@ describe('R5-D2-B — partial refund payment lifecycle contract (internal only)'
   });
 
   it('Paymob adapter already supports a per-refund amount (partial capable at adapter level)', () => {
-    expect(paymob).toContain('amount_cents: Math.round(request.amount * 100)');
+    expect(paymob).toContain('amount_cents: amountCents');
   });
 
   it('allocation repo exposes per-allocation FOR UPDATE + cumulative sum (D2-B guards)', () => {

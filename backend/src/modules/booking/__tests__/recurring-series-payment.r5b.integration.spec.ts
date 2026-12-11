@@ -24,7 +24,7 @@ import { TimeEngine, FakeClock } from '../../time/index.js';
 vi.hoisted(() => {
   process.env.NODE_ENV = 'test';
   process.env.PAYMENT_GATEWAY_PROVIDER = 'mock';
-  process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.REDIS_DB = '0'; process.env.REDIS_PASSWORD = '';
+  process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.REDIS_DB = '0';
   process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = '3307';
   process.env.DB_USER = 'root'; process.env.DB_PASSWORD = 'courtzon2026'; process.env.DB_NAME = 'courtzon_v3';
   process.env.ENABLE_API_DOCS = 'false';
@@ -2438,6 +2438,18 @@ describe('R5-D2-B — multiple partial gateway refunds (allocations)', () => {
     expect(allocB).toBeTruthy();
     const [pt] = await paymentRow(series.seriesId);
     gatewayRef = String(pt.gateway_reference);
+    // PY-01 — no transaction callback runs in this harness: seed the provider
+    // TRANSACTION id so the refund path has the identifier Paymob's refund API
+    // requires. It equals the order reference only because the mock gateway keys
+    // its whole refund ledger by one value.
+    await pool.execute(
+      `UPDATE payment_transactions
+          SET gateway_response = JSON_MERGE_PATCH(
+                COALESCE(gateway_response, JSON_OBJECT()),
+                JSON_OBJECT('paymobTransactionId', ?))
+        WHERE id = ?`,
+      [gatewayRef, paymentId],
+    );
   }
 
   beforeEach(async () => {

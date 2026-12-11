@@ -1,5 +1,5 @@
 import type {
-  PaymentGateway, PaymentRequest, PaymentResult, RefundRequest, RefundResult, RefundState, GatewayConfig,
+  PaymentGateway, PaymentRequest, PaymentResult, RefundRequest, RefundResult, RefundOutcome, RefundState, GatewayConfig,
 } from './payment-gateway.types.js';
 
 /**
@@ -13,6 +13,66 @@ import type {
  *
  * Docs: https://docs.paymob.com/
  */
+/**
+ * PY-01-A — Paymob transaction ids are positive decimal integers. The value is
+ * validated BEFORE any network call and is never coerced through Number() while
+ * still ambiguous: a bad value must never become NaN/null and be transmitted.
+ */
+const PAYMOB_TRANSACTION_ID_PATTERN = /^[1-9]\d{0,15}$/;
+
+/**
+ * Accept only a trimmed positive decimal integer string that is also a safe JS
+ * integer. Rejects empty/whitespace, signs, decimals, exponents, hex, letters,
+ * zero, leading zeros and unsafe integers.
+ */
+function normalisePaymobTransactionId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!PAYMOB_TRANSACTION_ID_PATTERN.test(trimmed)) return null;
+  const numeric = Number(trimmed);
+  if (!Number.isSafeInteger(numeric) || numeric <= 0) return null;
+  return trimmed;
+}
+
+/** A-1/B-1 — refund identifiers are opaque provider tokens. */
+const PAYMOB_REFUND_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function normalisePaymobRefundId(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const id = String(value).trim();
+  return PAYMOB_REFUND_ID_PATTERN.test(id) ? id : null;
+}
+
+/**
+ * A-1 — classify a 2xx refund payload conservatively.
+ *
+ * Only an affirmative success marker WITH a valid refund id is `success`.
+ * A pending/processing body, a body with an id but no affirmative status, and a
+ * contradictory body (failure marker + id) are all `unknown`. A failure marker
+ * without any refund id is the only provider-side `failed` (nothing created).
+ */
+function classifyRefundPayload(data: Record<string, any>, refundId: string | null): RefundOutcome {
+  const status = typeof data.status === 'string' ? data.status.toLowerCase() : '';
+  const paymentStatus = typeof data.payment_status === 'string' ? data.payment_status.toLowerCase() : '';
+
+  const pending = data.pending === true
+    || ['pending', 'processing', 'created', 'intended', 'waiting'].includes(status)
+    || ['pending', 'processing'].includes(paymentStatus);
+
+  const failedMarker = data.success === false
+    || ['failed', 'declined', 'rejected', 'cancelled', 'canceled', 'voided', 'expired'].includes(status)
+    || ['failed', 'declined', 'cancelled', 'expired'].includes(paymentStatus);
+
+  const successMarker = data.success === true
+    || ['processed', 'refunded', 'completed', 'success', 'paid', 'captured', 'settled'].includes(status)
+    || ['refunded', 'partially_refunded', 'paid'].includes(paymentStatus);
+
+  if (pending) return 'unknown';
+  if (failedMarker) return refundId ? 'unknown' : 'failed';
+  if (successMarker && refundId) return 'success';
+  return 'unknown';
+}
+
 export class PaymobGateway implements PaymentGateway {
   readonly provider = 'paymob';
   private config: GatewayConfig;
@@ -195,6 +255,29 @@ export class PaymobGateway implements PaymentGateway {
   }
 
   async refund(request: RefundRequest): Promise<RefundResult> {
+    // PY-01-A / A-1 — validate locally BEFORE any network call. A locally
+    // rejected request is an authoritative `failed` (nothing was sent).
+    const transactionId = normalisePaymobTransactionId(request.transactionId);
+    const amount = Number(request.amount);
+    const amountCents = Math.round(amount * 100);
+    if (!transactionId || !Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      return {
+        success: false,
+        refundId: '',
+        status: 'failed',
+        outcome: 'failed',
+        errorMessage: 'Invalid refund request (transaction id / amount): no refund request was sent',
+      };
+    }
+
+    const unknown = (message: string, refundId = ''): RefundResult => ({
+      success: false,
+      refundId,
+      status: 'pending',
+      outcome: 'unknown',
+      errorMessage: message,
+    });
+
     try {
       const tokenRes = await fetch(`${this.baseUrl}/api/auth/tokens`, {
         method: 'POST',
@@ -202,10 +285,13 @@ export class PaymobGateway implements PaymentGateway {
         body: JSON.stringify({ api_key: this.config.apiKey }),
       });
       if (!tokenRes.ok) {
-        return { success: false, refundId: '', status: 'failed', errorMessage: `Paymob refund auth failed (HTTP ${tokenRes.status})` };
+        // Authentication/token failures do not prove no refund was created.
+        return unknown(`Paymob refund auth unavailable (HTTP ${tokenRes.status}) — outcome unknown`);
       }
-      const tokenData = await tokenRes.json() as any;
-      const authToken = tokenData.token;
+      let tokenData: any;
+      try { tokenData = await tokenRes.json(); } catch { return unknown('Paymob refund auth response was malformed — outcome unknown'); }
+      const authToken = tokenData?.token;
+      if (!authToken) return unknown('Paymob refund auth token missing — outcome unknown');
 
       const refundRes = await fetch(`${this.baseUrl}/api/acceptance/void_refund/refund`, {
         method: 'POST',
@@ -215,24 +301,50 @@ export class PaymobGateway implements PaymentGateway {
         },
         body: JSON.stringify({
           auth_token: authToken,
-          transaction_id: Number(request.transactionId),
-          amount_cents: Math.round(request.amount * 100),
+          transaction_id: Number(transactionId),
+          amount_cents: amountCents,
         }),
       });
-      if (!refundRes.ok) {
-        return { success: false, refundId: '', status: 'failed', errorMessage: `Paymob refund request failed (HTTP ${refundRes.status})` };
-      }
-      const refundData = await refundRes.json() as any;
 
-      return {
-        success: refundData.id ? true : false,
-        refundId: String(refundData.id || ''),
-        status: refundData.id ? 'processed' : 'failed',
-        errorMessage: refundData.message,
-      };
+      if (!refundRes.ok) {
+        // 400/422 are authoritative request rejections (nothing created).
+        // Every other HTTP status is ambiguous (5xx, 429, auth, gateway errors).
+        if (refundRes.status === 400 || refundRes.status === 422) {
+          return {
+            success: false,
+            refundId: '',
+            status: 'failed',
+            outcome: 'failed',
+            errorMessage: `Paymob refund rejected (HTTP ${refundRes.status}) — no refund was created`,
+          };
+        }
+        return unknown(`Paymob refund outcome unknown (HTTP ${refundRes.status})`);
+      }
+
+      let refundData: any;
+      try { refundData = await refundRes.json(); } catch { return unknown('Paymob refund response was malformed — outcome unknown'); }
+
+      const refundId = normalisePaymobRefundId(refundData?.id);
+      const outcome = classifyRefundPayload(refundData ?? {}, refundId);
+
+      if (outcome === 'success' && refundId) {
+        return { success: true, refundId, status: 'processed', outcome: 'success' };
+      }
+      if (outcome === 'failed') {
+        return {
+          success: false,
+          refundId: '',
+          status: 'failed',
+          outcome: 'failed',
+          errorMessage: typeof refundData?.message === 'string' ? refundData.message : 'Paymob refund rejected',
+        };
+      }
+      // Pending, ambiguous, contradictory or id-without-status: never finalize.
+      return unknown('Paymob refund response is not conclusive — outcome unknown', refundId ?? '');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Paymob refund failed';
-      return { success: false, refundId: '', status: 'failed', errorMessage: message };
+      // Timeouts / resets / DNS failures never prove the refund was not created.
+      return unknown(`Paymob refund outcome unknown: ${message}`);
     }
   }
 
@@ -347,23 +459,34 @@ export class PaymobGateway implements PaymentGateway {
    *  classify it via the existing field reader. A refund child transaction
    *  (`is_refund === true`, `parent_transaction` set) is NEVER selected as the
    *  match target — only the parent charge carries the cumulative refund
-   *  evidence used by the recovery branch. */
+   *  evidence used by the recovery branch.
+   *
+   *  PY-01-B — when more than one DISTINCT original transaction matches, the
+   *  evidence is ambiguous: return `unknown` instead of picking an arbitrary
+   *  record. */
   private _classifyOriginalFromList(list: any[], subject: string): RefundState | null {
-    const original = list.find((t) => {
+    const originals = list.filter((t) => {
       if (!t || typeof t !== 'object') return false;
       if (t.is_refund === true) return false; // never match a refund child
       return String(t.id) === subject || String(t?.order?.id) === subject;
     });
-    if (!original) return null;
-    return this._readRefundFields(original);
+    if (originals.length === 0) return null;
+    const distinctIds = new Set(originals.map((t) => String(t.id)));
+    if (distinctIds.size > 1) {
+      return { outcome: 'unknown', reason: `multiple original transactions matched ${subject}` };
+    }
+    return this._readRefundFields(originals[0]);
   }
 
   /**
    * Interpret a Paymob order/transaction object for refund evidence.
-   * Returns null when the payload is inconclusive (so the caller reports
-   * 'unknown' instead of guessing). Explicit refund flags without an amount
-   * are returned as 'refunded' with 0 cents — the caller's satisfied-check then
-   * rejects (fail-closed) rather than risk a second refund.
+   *
+   * PY-01-B — conservative by construction: a refund is only reported when the
+   * provider exposes a consistent refund amount, and "no refund" is only
+   * reported from an explicit zero refund amount on the matching ORIGINAL
+   * transaction. Success/paid markers alone are NOT proof that no refund
+   * happened, so they now yield `unknown` (which the refund service treats as
+   * "never execute, never finalize").
    */
   private _readRefundFields(data: Record<string, any>): RefundState | null {
     const rawCents = data.refunded_amount_cents;
@@ -372,32 +495,47 @@ export class PaymobGateway implements PaymentGateway {
       refundedCents = rawCents;
     } else if (typeof rawCents === 'string' && /^\d+$/.test(rawCents)) {
       refundedCents = Number(rawCents);
+    } else if (rawCents !== undefined && rawCents !== null) {
+      // Present but malformed (negative, fractional, non-numeric, object, ...).
+      return { outcome: 'unknown', reason: 'malformed refunded_amount_cents' };
     }
 
     const paymentStatus = typeof data.payment_status === 'string' ? data.payment_status.toLowerCase() : '';
     const isRefunded = data.is_refunded === true;
     const refundFlag = isRefunded || paymentStatus === 'refunded' || paymentStatus === 'fully_refunded' || paymentStatus === 'partially_refunded';
 
+    const capturedCents = Number(data.amount_cents);
+    const capturedValid = Number.isInteger(capturedCents) && capturedCents > 0;
+
+    // A refund larger than the captured amount is contradictory evidence.
+    if (!Number.isNaN(refundedCents) && capturedValid && refundedCents > capturedCents) {
+      return { outcome: 'unknown', reason: 'refunded amount exceeds the captured amount' };
+    }
+
     if (refundFlag) {
-      const cents = Number.isNaN(refundedCents) ? 0 : refundedCents;
-      return { outcome: 'refunded', refundedCents: cents, isFullyRefunded: cents > 0 };
-    }
-    if (Number.isNaN(refundedCents)) {
-      // No refund field present: only conclusive if the transaction positively
-      // shows as paid (then: definitely not refunded). Anything else → unknown.
-      if (data.success === true || data.paid === true || paymentStatus === 'paid') {
-        return { outcome: 'not_refunded', refundedCents: 0 };
+      if (Number.isNaN(refundedCents) || refundedCents <= 0) {
+        // A refund flag without a usable amount cannot prove how much moved.
+        return { outcome: 'unknown', reason: 'refund flag present without a valid refunded amount' };
       }
-      return null;
+      // `isFullyRefunded` keeps the historical formula (unused by financial
+      // decisions); the OUTCOME is what the recovery logic consumes.
+      return { outcome: 'refunded', refundedCents, isFullyRefunded: refundedCents > 0 };
     }
+
+    if (Number.isNaN(refundedCents)) {
+      // No refund amount AND no refund flag: absence of evidence is not evidence
+      // of absence. Paid/success markers do not rule out a refund.
+      return { outcome: 'unknown', reason: 'no refund amount or refund flag in the provider record' };
+    }
+
     if (refundedCents > 0) {
-      const capturedCents = Number(data.amount_cents);
       return {
         outcome: 'refunded',
         refundedCents,
-        isFullyRefunded: Number.isInteger(capturedCents) && capturedCents > 0 && refundedCents >= capturedCents,
+        isFullyRefunded: capturedValid && refundedCents >= capturedCents,
       };
     }
+    // Explicit, valid zero refund amount on the matched original transaction.
     return { outcome: 'not_refunded', refundedCents: 0 };
   }
 
@@ -462,9 +600,9 @@ export class PaymobGateway implements PaymentGateway {
       const expected = typeof signature === 'string' ? signature : '';
       const match = safeEqualHex(computed, expected);
       if (!match) {
+        // Never log HMAC material (computed or supplied). Length + failure
+        // reason are sufficient for diagnostics.
         console.error('Intention API HMAC mismatch', {
-          computed: computed.slice(0, 20),
-          expected: expected.slice(0, 20),
           concatStrLength: concatStr.length,
         });
       }
@@ -494,7 +632,10 @@ export class PaymobGateway implements PaymentGateway {
     const expected = typeof signature === 'string' ? signature : '';
     const match = safeEqualHex(computed, expected);
     if (!match) {
-      console.error('Accept API HMAC mismatch', { computed: computed.slice(0, 20), received: expected.slice(0, 20) });
+      // Never log HMAC material (computed or supplied).
+      console.error('Accept API HMAC mismatch', {
+        concatStrLength: concatStr.length,
+      });
     }
     return match;
   }

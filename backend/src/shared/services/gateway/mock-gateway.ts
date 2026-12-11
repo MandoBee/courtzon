@@ -67,13 +67,14 @@ export class MockGateway implements PaymentGateway {
     const captured = this.captureLedger.get(this.keyOf(request.transactionId)) || 0;
     // R5-D2-B — never refund more than the captured amount for a transaction.
     if (captured > 0 && existing + cents > captured) {
-      return { success: false, refundId: '', status: 'failed', errorMessage: 'Mock gateway: refund exceeds captured amount' };
+      return { success: false, refundId: '', status: 'failed', outcome: 'failed', errorMessage: 'Mock gateway: refund exceeds captured amount' };
     }
     this.refundLedger.set(this.keyOf(request.transactionId), existing + cents);
     return {
       success: true,
       refundId: `mock_ref_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       status: 'processed',
+      outcome: 'success',
     };
   }
 

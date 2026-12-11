@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { paymentRepository, type RefundIntent } from '../infrastructure/repositories/payment.repository.js';
 import { paymentStatusRepository } from '../infrastructure/repositories/payment-status.repository.js';
 import { paymentGateway } from '../../../shared/services/gateway/gateway-factory.js';
-import type { RefundState, PaymentResult } from '../../../shared/services/gateway/payment-gateway.types.js';
+import type { RefundState, PaymentResult, RefundResult } from '../../../shared/services/gateway/payment-gateway.types.js';
 import { walletService } from '../../wallet/application/wallet.service.js';
 import { walletRepository } from '../../wallet/infrastructure/repositories/wallet.repository.js';
 import { transactionService } from '../../financial/application/transaction.service.js';
@@ -17,6 +17,10 @@ import { commandPipeline } from '../../../shared/command/command-pipeline.js';
 import { isFeatureEnabled } from '../../../shared/utils/feature-flags.js';
 import { processPaymentHandler, type ProcessPaymentPayload } from '../commands/process-payment.command.js';
 import type { Command } from '../../../shared/command/command-base.js';
+import {
+  classifyPaymobWebhookTransaction,
+  type PaymobWebhookClassification,
+} from '../domain/paymob-webhook-classification.js';
 
 
 const log = createModuleLogger('payment');
@@ -37,6 +41,22 @@ function classifyPaymentOutcome(result: PaymentResult | null | undefined): 'succ
     // A producer that also claims a definitive failure is contradictory → never trust it.
     return result.outcome === 'failed' ? 'unknown' : 'success';
   }
+  if (result.outcome === 'failed') return 'failed';
+  return 'unknown';
+}
+
+/**
+ * A-1 — conservative refund-outcome classification.
+ *
+ * Only `success: true` (without a contradictory failed marker) is a success.
+ * Only an explicit `outcome: 'failed'` is a definitive rejection that proves no
+ * refund was created (and may therefore clear a refund arm). Everything else —
+ * timeout, reset, 5xx, 429, malformed body, pending, ambiguous, or a missing
+ * outcome — is `unknown` and MUST preserve the armed intent.
+ */
+function classifyRefundOutcome(result: RefundResult | null | undefined): 'success' | 'failed' | 'unknown' {
+  if (!result) return 'unknown';
+  if (result.success === true) return result.outcome === 'failed' ? 'unknown' : 'success';
   if (result.outcome === 'failed') return 'failed';
   return 'unknown';
 }
@@ -81,7 +101,10 @@ const REFUND_DEFER_MAX_ITERATIONS = 40;
 /** Parameters describing one card-refund operation (crash-window hardened). */
 type CardRefundOp = {
   paymentId: number;
+  /** Paymob ORDER id (correlation / refund-state order lookup). NEVER a refund target. */
   gatewayRef: string;
+  /** Paymob TRANSACTION id — the only identifier the refund API accepts (PY-01). */
+  transactionId: string;
   currency: string;
   amount: number;
   amountCents: number;
@@ -655,21 +678,49 @@ export class PaymentService {
     const isIntentionWebhook = !!data.obj;
     const obj = data.obj ?? data;
 
-    // ── Replay protection (Redis-based dedup, 24h TTL) ────────────────
-    // Non-blocking: if Redis is unavailable, webhook still processes
+    // ── R2-1..R2-3 — Paymob transaction classification ───────────────────
+    // Only values that belong to the SIGNED Transaction HMAC contract may
+    // classify a callback (Round 2.1: is_refunded / is_voided / is_capture /
+    // has_parent_transaction). `is_refund` and `parent_transaction` are NOT
+    // signed, so they can only make an otherwise unclassifiable payload
+    // ambiguous — they never turn a payload into a refund and never let a
+    // refund-related payload fall through to the charge path.
+    //
+    // Refund / Void / Capture / child / ambiguous callbacks are QUARANTINED:
+    // acknowledged (so Paymob stops retrying), logged with their signed fields
+    // and left without any financial state change. The provider contract
+    // available to this repository cannot identify the local refund intent
+    // (no signed refund id, no signed allocation id, and the durable intent
+    // does not persist its allocation id), so automatic reconciliation would
+    // guess. Signature verification already ran above, before this branch.
+    const classification = classifyPaymobWebhookTransaction(obj);
+    if (classification.kind !== 'charge') {
+      return this._quarantineWebhookCallback(classification, obj);
+    }
+
+    // ── Replay protection (Redis "done" marker, 24h TTL) ─────────────
+    // B39 — the marker is written only AFTER the webhook has been applied.
+    // Writing it before processing turned any crash, any processing failure and
+    // even a still-pending delivery into a 24h duplicate, so the gateway's retry
+    // was answered "duplicate" and the payment was never processed.
+    // Redis is an optimisation, not the authority: the durable guarantee is the
+    // conditional payment-status update in _processPaymentOutcome (a final state
+    // is written exactly once and its events are emitted once). Unavailability
+    // is therefore logged with an explicit code instead of a silent bypass.
     const webhookId = obj.id || data.id || obj.merchant_order_id || obj.intention_id || data.transaction_id;
     if (webhookId) {
       try {
-        const replayKey = `webhook:processed:${webhookId}`;
         const redis = getRedisClient();
-        const alreadyProcessed = await redis.get(replayKey);
+        const alreadyProcessed = await redis.get(`webhook:processed:${webhookId}`);
         if (alreadyProcessed) {
           log.info({ webhookId }, 'Duplicate webhook rejected (replay protection)');
           return { received: true, note: 'duplicate (replay protected)' };
         }
-        await redis.set(replayKey, '1', 'EX', 86400);
       } catch (err) {
-        log.warn({ err, webhookId }, 'Replay protection unavailable — processing webhook anyway');
+        log.warn(
+          { err, webhookId, code: 'WEBHOOK_REPLAY_DEGRADED' },
+          'Webhook replay protection unavailable — continuing on the durable payment-status guard',
+        );
       }
     }
 
@@ -691,6 +742,13 @@ export class PaymentService {
     const rootOrderId = data.order?.id;
     const txnId = obj.id;
     const merchantOrderId = obj.order?.merchant_order_id;
+
+    // PY-01 / PY-10 — `obj.id` is the Paymob TRANSACTION id; `obj.order.id` is
+    // the Paymob ORDER id. They are semantically distinct and neither is ever
+    // derived from the other. Only the transaction id may be used for refunds.
+    const providerTransactionId = txnId != null && String(txnId).trim().length > 0
+      ? String(txnId).trim()
+      : '';
 
     const possibleRefs = [...new Set(
       [intentionOrderId, intentionId, orderId, rootOrderId, txnId]
@@ -862,6 +920,7 @@ export class PaymentService {
         }
         return { idempotent: updateResult.affectedRows === 0 };
       });
+      await this.markWebhookProcessed(webhookId);
       return result;
     }
 
@@ -873,6 +932,40 @@ export class PaymentService {
         ? await paymentRepository.lockByGatewayRef(resolvedGatewayRef, conn)
         : await paymentRepository.lockById(preCheck.id, conn);
       if (!transaction) throw new NotFoundError('Payment transaction');
+
+      // PY-01 — record the provider TRANSACTION id from the callback (`obj.id`).
+      //   - only a PAID callback is recorded: a later failed attempt must never
+      //     replace the transaction that actually captured the money;
+      //   - the id is never the order id, and a payload whose `obj.id` equals the
+      //     order id is treated as ambiguous and skipped;
+      //   - stored inside `gateway_response` (existing JSON) — no schema change —
+      //     and first-write-wins inside the write helper.
+      if (newStatus === 'paid' && providerTransactionId
+        && providerTransactionId !== String(orderId ?? '')
+        && providerTransactionId !== String(rootOrderId ?? '')) {
+        const recordOutcome = await paymentRepository.writeGatewayTransactionId(
+          transaction.id,
+          providerTransactionId,
+          conn,
+        );
+        if (recordOutcome === 'already_recorded') {
+          log.info(
+            { paymentId: transaction.id },
+            'Provider transaction id already recorded — keeping the first one',
+          );
+        } else if (recordOutcome === 'unsupported_shape') {
+          log.warn(
+            { paymentId: transaction.id },
+            'Legacy gateway_response is not a JSON object — transaction id not recorded (refund will fail closed)',
+          );
+        } else if (recordOutcome === 'missing_row') {
+          log.warn(
+            { paymentId: transaction.id },
+            'Payment row disappeared while recording the provider transaction id',
+          );
+        }
+      }
+
       return this._processPaymentOutcome(
         conn, transaction, newStatus as 'paid' | 'failed',
         resolvedGatewayRef, traceId, 'webhook', obj.status, obj.success,
@@ -881,7 +974,90 @@ export class PaymentService {
 
     // Events already emitted inside _processPaymentOutcome — no duplicate needed here.
 
+    await this.markWebhookProcessed(webhookId);
     return paidResult;
+  }
+
+  /**
+   * R2-1..R2-6 — acknowledge and quarantine a non-charge Paymob callback.
+   *
+   * Guarantees: no database access, no provider request, no payment /
+   * allocation / refund / accounting mutation, and no Redis replay marker.
+   * Duplicate and out-of-order deliveries are therefore safe by construction:
+   * the result is derived only from the callback's signed fields, so it is
+   * stable and side-effect free. Not writing the marker is deliberate (R2-7):
+   * a quarantined delivery must stay investigable, and a later delivery for
+   * the same id must not be answered "duplicate" by a marker written for an
+   * event that was never reconciled.
+   *
+   * No correlation against local rows is attempted: this repository has no
+   * signed field that identifies the original payment or the durable refund
+   * intent. The minimum evidence required is documented in
+   * docs/payment/paymob.md ("Refund callback correlation").
+   */
+  private _quarantineWebhookCallback(
+    classification: PaymobWebhookClassification,
+    obj: Record<string, any>,
+  ) {
+    // `obj.id` is the callback's own transaction id (the refund/capture/void
+    // transaction). The original transaction is recorded separately and never
+    // substituted for it (R2-3).
+    const transactionId = obj?.id != null ? String(obj.id) : null;
+    const parentTransactionId = obj?.parent_transaction != null ? String(obj.parent_transaction) : null;
+    const amountCents = Number(obj?.amount_cents);
+    const currency = typeof obj?.currency === 'string' ? obj.currency : null;
+    const pending = obj?.pending === true;
+    const providerStatus = typeof obj?.status === 'string' ? obj.status.toLowerCase() : '';
+    const failed = obj?.success === false
+      || ['failed', 'declined', 'rejected', 'cancelled', 'canceled', 'voided', 'expired'].includes(providerStatus);
+
+    const quarantine = {
+      kind: classification.kind,
+      reason: classification.reason,
+      transactionId,
+      parentTransactionId,
+      amountCents: Number.isFinite(amountCents) ? amountCents : null,
+      currency,
+      providerStatus: providerStatus || null,
+      pending,
+      failed,
+      signed: classification.signed,
+      unsignedHints: classification.unsignedHints,
+    };
+
+    log.warn(
+      quarantine,
+      'Paymob callback quarantined — no financial reconciliation is performed',
+    );
+
+    return {
+      received: true,
+      note: `${classification.kind} callback acknowledged (quarantined; no financial reconciliation is performed)`,
+      quarantine,
+    };
+  }
+
+  /**
+   * B39 — mark a webhook id as fully processed, AFTER its outcome was applied.
+   *
+   * Best effort by design: the durable guarantee is the conditional payment
+   * status update (a final state and its events are written exactly once), so a
+   * Redis failure must neither fail the delivery nor be treated as missing
+   * protection. Only terminal outcomes call this; `ignored` (still pending) and
+   * `ambiguous correlation` deliveries deliberately do not, so a later,
+   * meaningful delivery for the same id is still processed.
+   */
+  private async markWebhookProcessed(webhookId: unknown): Promise<void> {
+    if (!webhookId) return;
+    try {
+      const redis = getRedisClient();
+      await redis.set(`webhook:processed:${webhookId}`, 'done', 'EX', 86400);
+    } catch (err) {
+      log.warn(
+        { err, webhookId, code: 'WEBHOOK_REPLAY_MARK_FAILED' },
+        'Webhook processed but the replay marker could not be stored',
+      );
+    }
   }
 
   /**
@@ -1480,6 +1656,145 @@ export class PaymentService {
   }
 
   /**
+   * D-1 (B) — enforce AT MOST ONE unresolved refund operation per original
+   * payment.
+   *
+   * MUST be called while holding the payment row lock (`lockById`, i.e. inside
+   * the transaction that is about to create or arm an intent). Because every
+   * intent write happens under that lock, the invariant holds across multiple
+   * application instances — no in-process mutex is used.
+   *
+   * "Unresolved" means: armed for provider execution (`executedAt != null`) but
+   * not completed. An intent that was never armed (`executedAt == null`) has no
+   * provider effect and does not block.
+   *
+   * Fails closed when the intent collection cannot be interpreted.
+   */
+  private assertNoUnresolvedRefundOperation(
+    raw: unknown,
+    options: { excludeAllocationKey?: string; excludeLegacyIntent?: boolean } = {},
+  ): void {
+    const intents = paymentRepository.readAllocationRefundIntents(raw);
+    if (intents === null) {
+      throw new ConflictError(
+        'Cannot determine the allocation refund state for this payment (gateway_response.allocRefunds is unreadable) — reconcile before retrying',
+      );
+    }
+
+    const unresolvedAllocation = Object.entries(intents).filter(([key, intent]) =>
+      key !== options.excludeAllocationKey
+      && intent?.executedAt != null
+      && intent?.status !== 'completed');
+
+    const legacy = options.excludeLegacyIntent ? null : paymentRepository.readRefundIntent(raw);
+    const legacyUnresolved = !!legacy && legacy.executedAt != null && legacy.status !== 'completed';
+
+    if (unresolvedAllocation.length > 0 || legacyUnresolved) {
+      throw new ConflictError(
+        'Another refund operation for this payment is unresolved (armed but not completed) — reconcile it before starting a new refund',
+      );
+    }
+  }
+
+  /**
+   * D-1 (C) — recompute the local completed-refund baseline at recovery time.
+   *
+   * The stored `priorRefundedCents` is a snapshot and can miss refunds completed
+   * afterwards, so it is NOT the decisive financial baseline. This reads the
+   * authoritative local total while holding the payment row lock and re-checks
+   * the B invariant (no other unresolved refund operation).
+   *
+   * `includeAllocations` is true only for recurring-series payments, the only
+   * payments that can own `payment_allocations` rows.
+   */
+  private async localCompletedRefundCents(
+    paymentId: number,
+    options: { excludeAllocationKey?: string; includeAllocations: boolean },
+  ): Promise<{ cents: number; latestAllocationIntent: RefundIntent | null }> {
+    return withTransaction(async (conn) => {
+      const locked = await paymentRepository.lockById(paymentId, conn);
+      if (!locked) throw new NotFoundError('Payment transaction');
+      this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, {
+        excludeAllocationKey: options.excludeAllocationKey,
+        excludeLegacyIntent: true,
+      });
+      // D-1/B — re-read the latest durable intent under the payment row lock.
+      const latestAllocationIntent = options.excludeAllocationKey
+        ? await paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, options.excludeAllocationKey)
+        : null;
+      if (!options.includeAllocations) return { cents: 0, latestAllocationIntent };
+      const { paymentAllocationRepository } = await import('../../booking/infrastructure/repositories/payment-allocation.repository.js');
+      const total = await paymentAllocationRepository.sumRefundedByPayment(paymentId, conn);
+      const cents = Math.round(Number(total) * 100);
+      if (!Number.isFinite(cents) || cents < 0) {
+        throw new ConflictError(
+          `Cannot recover the refund for payment ${paymentId}: the local completed refund total is invalid — reconcile before retry`,
+        );
+      }
+      return { cents, latestAllocationIntent };
+    });
+  }
+
+  /**
+   * M1 — re-read the durable card-refund intent under the payment row lock.
+   * Recovery decisions (status / completed / execution window) must never be
+   * based on a pre-lock snapshot.
+   */
+  private async lockCurrentCardRefundState(
+    paymentId: number,
+  ): Promise<{ payment: any; legacyIntent: RefundIntent | null }> {
+    return withTransaction(async (conn) => {
+      const locked = await paymentRepository.lockById(paymentId, conn);
+      if (!locked) throw new NotFoundError('Payment transaction');
+      return {
+        payment: locked,
+        legacyIntent: paymentRepository.readRefundIntent((locked as any).gateway_response),
+      };
+    });
+  }
+
+  /**
+   * B-2 — persist the provider refund identity into the durable intent as soon
+   * as it is known, BEFORE local finalization. Never overwrites an existing,
+   * different id. Best effort: a failed write keeps the intent armed and the
+   * refund is finalized only on authoritative success (recovery remains
+   * available), so it must not block completion.
+   */
+  private async persistRefundIdentity(
+    paymentId: number,
+    scope: { allocationKey?: string },
+    refundId: string | null | undefined,
+  ): Promise<void> {
+    const id = typeof refundId === 'string' ? refundId.trim() : '';
+    if (!id) return;
+    try {
+      await withTransaction(async (conn) => {
+        const locked = await paymentRepository.lockById(paymentId, conn);
+        if (!locked) return;
+        if (scope.allocationKey) {
+          const cur = await paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, scope.allocationKey);
+          if (!cur || cur.gatewayRefundId) return;
+          const updated: RefundIntent = { ...cur, gatewayRefundId: id, updatedAt: new Date().toISOString() };
+          await paymentRepository.writeAllocationRefundIntent(
+            paymentId, (locked as any).gateway_response, scope.allocationKey, updated, conn,
+          );
+          return;
+        }
+        const cur = paymentRepository.readRefundIntent((locked as any).gateway_response);
+        if (!cur || cur.gatewayRefundId) return;
+        const updated: RefundIntent = { ...cur, gatewayRefundId: id, updatedAt: new Date().toISOString() };
+        await paymentStatusRepository.writeRefundIntent(
+          paymentId,
+          paymentRepository.writeGatewayResponse((locked as any).gateway_response, updated),
+          conn,
+        );
+      });
+    } catch (err: unknown) {
+      log.error({ err, paymentId, scope }, 'Failed to persist provider refund id — finalization continues; recovery remains available');
+    }
+  }
+
+  /**
    * Card/gateway refund with crash-window hardening (T1 + resolution loop +
    * T2 arm / T3 finalize). See refund() for the full rationale.
    */
@@ -1493,6 +1808,8 @@ export class PaymentService {
     const op: CardRefundOp = {
       paymentId,
       gatewayRef: String((payment as any).gateway_reference || paymentId),
+      // Resolved from the locked row (PY-01) before any intent is written.
+      transactionId: '',
       currency: String((payment as any).currency || (payment as any).currency_code || 'EGP'),
       amount,
       amountCents: Math.round(amount * 100),
@@ -1510,6 +1827,26 @@ export class PaymentService {
       if ((locked as any).payment_status !== 'paid') {
         throw new ConflictError(`Payment ${paymentId} is not refundable from status '${(locked as any).payment_status}'`);
       }
+
+      // D-1 (B) — a normal refund must not start while an allocation refund on
+      // the same original payment is unresolved (its provider effect would be
+      // indistinguishable). This operation's own legacy intent is excluded so a
+      // crashed attempt can still be resumed/recovered.
+      this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, { excludeLegacyIntent: true });
+
+      // PY-01 / PY-10 — the gateway refund API accepts ONLY the Paymob
+      // TRANSACTION id. The order reference (`gateway_reference`) is a different
+      // identifier and is never substituted. Missing → fail closed BEFORE any
+      // durable refund intent is armed, so nothing can be executed blindly.
+      const transactionId = paymentRepository.readGatewayTransactionId((locked as any).gateway_response);
+      if (!transactionId) {
+        throw new ConflictError(
+          `Cannot refund payment ${paymentId}: the provider TRANSACTION id is not recorded (only the order reference is available). `
+          + 'No refund was requested — reconcile the payment so the transaction callback is recorded, then retry.',
+        );
+      }
+      op.transactionId = transactionId;
+
       const existing = paymentRepository.readRefundIntent((locked as any).gateway_response);
       if (existing) return existing;
       const intent = paymentRepository.newRefundIntent({
@@ -1535,8 +1872,10 @@ export class PaymentService {
 
     // ── Resolution loop ──────────────────────────────────────────────────
     for (let iteration = 0; iteration <= REFUND_DEFER_MAX_ITERATIONS; iteration++) {
-      const row = await paymentRepository.findById(paymentId);
-      if (!row) throw new NotFoundError('Payment transaction');
+      // M1 — status and intent are read together, under the payment row lock.
+      // A stale pre-lock intent must never authorize a provider refund or a
+      // finalization decision.
+      const { payment: row, legacyIntent } = await this.lockCurrentCardRefundState(paymentId);
       const rowStatus = (row as any).payment_status;
       if (rowStatus === 'refunded') {
         log.info({ traceId, paymentId }, 'Payment already refunded by concurrent execution — idempotent');
@@ -1545,7 +1884,19 @@ export class PaymentService {
       if (rowStatus !== 'paid') {
         throw new ConflictError(`Payment ${paymentId} is not refundable from status '${rowStatus}'`);
       }
-      intent = paymentRepository.readRefundIntent((row as any).gateway_response) ?? intent;
+      if (!legacyIntent) {
+        throw new ConflictError(
+          `Cannot recover the refund for payment ${paymentId}: the durable refund intent is missing — reconcile before retry`,
+        );
+      }
+      intent = legacyIntent;
+
+      // M1 — a durable intent that is already completed means the refund was
+      // finalized by another execution: stop without any provider call.
+      if (intent.status === 'completed') {
+        log.info({ traceId, paymentId, opId: intent.opId }, 'Refund intent already completed under lock — idempotent');
+        return idempotentResult;
+      }
 
       if (intent.executedAt == null) {
         // Clean slate — execute (or re-execute after an explicit gateway
@@ -1582,13 +1933,28 @@ export class PaymentService {
       }
 
       if (state.outcome === 'refunded') {
-        if (state.refundedCents - intent.priorRefundedCents < op.amountCents) {
+        // D-1 (C) — recompute the local completed baseline at recovery time.
+        // The stored `intent.priorRefundedCents` is a snapshot and may miss
+        // refunds completed afterwards (e.g. a completed allocation refund on
+        // the same original payment), so it is not decisive.
+        // M1-L1 — the booking-series decision must come from the LOCKED row,
+        // never from the pre-loop payment snapshot.
+        const includeAllocations = String((row as any).reference_type) === 'booking_series';
+        const { cents: localCompletedCents } = await this.localCompletedRefundCents(paymentId, { includeAllocations });
+        if (state.refundedCents < localCompletedCents) {
+          throw new ConflictError(
+            `Gateway shows ${state.refundedCents}¢ refunded for payment ${paymentId} but the local completed refund total is ${localCompletedCents}¢ — reconcile before retry`,
+          );
+        }
+        const coveredByThisOperation = state.refundedCents - localCompletedCents;
+        if (coveredByThisOperation < op.amountCents) {
           log.error({
             traceId, paymentId, opId: intent.opId,
-            gatewayRefundedCents: state.refundedCents, priorRefundedCents: intent.priorRefundedCents, expectedCents: op.amountCents,
+            gatewayRefundedCents: state.refundedCents, priorRefundedCents: intent.priorRefundedCents,
+            localCompletedCents, expectedCents: op.amountCents,
           }, 'Gateway refund amount insufficient for recovery — reconciling');
           throw new ConflictError(
-            `Gateway shows ${state.refundedCents}¢ refunded for payment ${paymentId} but the operation needs ${op.amountCents}¢ — reconcile before retry`,
+            `Gateway shows ${state.refundedCents}¢ refunded for payment ${paymentId} (baseline ${localCompletedCents}¢ locally completed) but the operation needs ${op.amountCents}¢ — reconcile before retry`,
           );
         }
         await this._finalizeCardRefund(op, intent, {
@@ -1653,6 +2019,8 @@ export class PaymentService {
       allocationId,
       idempotencyKey,
       gatewayRef,
+      // Resolved from the locked row (PY-01) before any intent is written.
+      transactionId: '',
       currency,
       amount,
       amountCents: Math.round(amount * 100),
@@ -1681,6 +2049,11 @@ export class PaymentService {
       }
       if (op.amount <= 0) throw new ConflictError('Refund amount must be positive');
 
+      // D-1 (B) — at most one unresolved refund operation per original payment.
+      // The allocation guard excludes only THIS operation's key; a legacy
+      // ordinary-refund intent on the same payment blocks as well.
+      this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, { excludeAllocationKey: idempotencyKey });
+
       const allocation = await paymentAllocationRepository.findByIdForUpdate(allocationId, conn);
       if (!allocation) throw new ConflictError(`Allocation ${allocationId} not found`);
       if (allocation.paymentTransactionId !== paymentId) throw new ConflictError('Allocation does not belong to this payment');
@@ -1694,12 +2067,26 @@ export class PaymentService {
         throw new ConflictError('Refund amount exceeds the payment remaining refundable balance');
       }
 
+      // PY-01 / PY-10 — refunds require the Paymob TRANSACTION id; the order
+      // reference is never substituted. Fail closed before arming any intent.
+      const transactionId = paymentRepository.readGatewayTransactionId((locked as any).gateway_response);
+      if (!transactionId) {
+        throw new ConflictError(
+          `Cannot refund payment ${paymentId}: the provider TRANSACTION id is not recorded (only the order reference is available). `
+          + 'No refund was requested — reconcile the payment so the transaction callback is recorded, then retry.',
+        );
+      }
+      op.transactionId = transactionId;
+
       const existing = await paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, idempotencyKey);
       if (existing) return existing;
-
       const fresh = paymentRepository.newAllocationRefundIntent({
         idempotencyKey, amount, currency,
         allocationId, seriesId: op.seriesId, paymentAmount: op.paymentAmount,
+        // PY-01-F — baseline for recovery: everything already refunded on this
+        // payment BEFORE this operation. Recovery compares the provider's
+        // cumulative refunded amount against (baseline + this operation).
+        priorRefundedCents: Math.round(totalRefunded * 100),
       });
       await paymentRepository.writeAllocationRefundIntent(paymentId, (locked as any).gateway_response, idempotencyKey, fresh, conn);
       return fresh;
@@ -1755,12 +2142,31 @@ export class PaymentService {
       }
 
       if (state.outcome === 'refunded') {
-        if (state.refundedCents < op.amountCents) {
+        // D-1 (C) — the provider reports the CUMULATIVE refunded amount for the
+        // original transaction while `op.amountCents` describes THIS operation
+        // only. The decisive baseline is the local completed total recomputed
+        // NOW (never the snapshot captured when the intent was created): a later
+        // completed refund on another allocation would otherwise be attributed
+        // to this intent.
+        const { cents: localCompletedCents, latestAllocationIntent } = await this.localCompletedRefundCents(paymentId, {
+          excludeAllocationKey: idempotencyKey,
+          includeAllocations: true,
+        });
+        // D-1/B — the recovery decision uses the latest durable intent read
+        // under the payment row lock (never a stale in-memory copy).
+        if (latestAllocationIntent) intent = latestAllocationIntent;
+        if (state.refundedCents < localCompletedCents) {
           throw new ConflictError(
-            `Gateway shows ${state.refundedCents}¢ refunded for payment ${paymentId} but the operation needs ${op.amountCents}¢ — reconcile before retry`,
+            `Gateway shows ${state.refundedCents}¢ refunded for payment ${paymentId} but the local completed refund total is ${localCompletedCents}¢ — reconcile before retry`,
           );
         }
-        await this._finalizeAllocationRefund(op, intent, { gatewayRefundId: null });
+        const coveredByThisOperation = state.refundedCents - localCompletedCents;
+        if (coveredByThisOperation < op.amountCents) {
+          throw new ConflictError(
+            `Gateway shows ${state.refundedCents}¢ refunded in total for payment ${paymentId} (baseline ${localCompletedCents}¢ locally completed) but this operation needs ${op.amountCents}¢ — reconcile before retry`,
+          );
+        }
+        await this._finalizeAllocationRefund(op, { gatewayRefundId: null });
         return { success: true, idempotent: true, refundId: intent.gatewayRefundId ?? `existing_refund_${paymentId}`, paymentId };
       }
 
@@ -1784,7 +2190,7 @@ export class PaymentService {
 
   /** T2 arm + external gateway call for one allocation partial refund. */
   private async _executeAllocationRefund(
-    op: { paymentId: number; allocationId: number; idempotencyKey: string; gatewayRef: string; amount: number; amountCents: number; reason?: string; traceId: string; currency: string; seriesId: number | null; paymentAmount: number },
+    op: { paymentId: number; allocationId: number; idempotencyKey: string; gatewayRef: string; transactionId: string; amount: number; amountCents: number; reason?: string; traceId: string; currency: string; seriesId: number | null; paymentAmount: number },
     intent: RefundIntent,
   ): Promise<{ deferred: true } | { result: any }> {
     const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -1798,6 +2204,8 @@ export class PaymentService {
       if ((locked as any).payment_status !== 'paid') {
         throw new ConflictError(`Payment ${op.paymentId} is not refundable from status '${(locked as any).payment_status}'`);
       }
+      // D-1 (B) — re-check immediately before arming (defence in depth).
+      this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, { excludeAllocationKey: op.idempotencyKey });
       const cur = (await paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, op.idempotencyKey)) ?? intent;
       if (cur.executedAt != null && Date.now() - new Date(cur.executedAt).getTime() < REFUND_RESOLUTION_WINDOW_MS) {
         return { kind: 'deferred' as const };
@@ -1831,13 +2239,25 @@ export class PaymentService {
 
     // External gateway call (no transaction held; the arm is durable).
     const result = await paymentGateway.refund({
-      transactionId: op.gatewayRef,
+      transactionId: op.transactionId,
       amount: op.amount,
       reason: op.reason,
     });
+    const outcome = classifyRefundOutcome(result);
 
-    if (!result.success) {
-      // Explicit gateway refusal — clear the arm so a retry can re-execute.
+    if (outcome === 'unknown') {
+      // A-1 — preserve the armed intent; never re-issue on an uncertain result.
+      log.warn(
+        { traceId: op.traceId, paymentId: op.paymentId, gatewayError: result?.errorMessage },
+        'Allocation refund outcome unknown — armed intent preserved; no second request',
+      );
+      throw new ConflictError(
+        `Refund for payment ${op.paymentId} has an UNKNOWN provider outcome — the armed intent is preserved; reconcile before retrying`,
+      );
+    }
+
+    if (outcome === 'failed') {
+      // Authoritative rejection (nothing created) — clear the arm.
       await withTransaction(async (conn) => {
         const locked = await paymentRepository.lockById(op.paymentId, conn);
         if (!locked) return;
@@ -1848,8 +2268,11 @@ export class PaymentService {
       throw new ConflictError(`Gateway refund failed for payment ${op.paymentId}: ${result.errorMessage || 'unknown error'} — retry`);
     }
 
+    // B-2 — capture the provider refund identity before finalization.
+    await this.persistRefundIdentity(op.paymentId, { allocationKey: op.idempotencyKey }, result.refundId);
+
     // T3 — finalize atomically with money movement.
-    await this._finalizeAllocationRefund(op, intent, { gatewayRefundId: result.refundId || null });
+    await this._finalizeAllocationRefund(op, { gatewayRefundId: result.refundId || null });
     return { result: { success: true, refundId: result.refundId || null, paymentId: op.paymentId } };
   }
 
@@ -1863,7 +2286,6 @@ export class PaymentService {
    */
   private async _finalizeAllocationRefund(
     op: { paymentId: number; allocationId: number; idempotencyKey: string; gatewayRef: string; amount: number; amountCents: number; reason?: string; traceId: string; currency: string; seriesId: number | null; paymentAmount: number },
-    intent: RefundIntent,
     info: { gatewayRefundId: string | null },
   ): Promise<void> {
     const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -1872,6 +2294,47 @@ export class PaymentService {
     await withTransaction(async (conn) => {
       const payment = await paymentRepository.lockById(op.paymentId, conn);
       if (!payment) throw new NotFoundError('Payment transaction');
+
+      // H1 — the FINALIZATION decision must use the latest durable intent read
+      // in this transaction, under the payment row lock. A stale pre-lock intent
+      // must never authorize a second application of the same refund.
+      const latest = await paymentRepository.readAllocationRefundIntent(
+        (payment as any).gateway_response,
+        op.idempotencyKey,
+      );
+      if (!latest) {
+        throw new ConflictError(
+          `Cannot finalize allocation refund for payment ${op.paymentId}: the durable refund intent is missing — reconcile before retry`,
+        );
+      }
+      if (latest.status === 'completed') {
+        // A concurrent/previous finalization already applied this operation.
+        // Do NOT increase the allocation, do NOT emit accounting again.
+        log.info(
+          { traceId: op.traceId, paymentId: op.paymentId, idempotencyKey: op.idempotencyKey },
+          'Allocation refund already finalized — idempotent, no second application',
+        );
+        return;
+      }
+      if (latest.status !== 'confirmed' || latest.executedAt == null) {
+        // Contradictory durable state (e.g. an arm cleared by a provider
+        // refusal) must never be converted into `completed`.
+        throw new ConflictError(
+          `Cannot finalize allocation refund for payment ${op.paymentId}: refund intent is in state '${latest.status}' — reconcile before retry`,
+        );
+      }
+
+      // H1-L2 — the durable intent amount is the amount authorized for this
+      // operation. Both values are currency-unit numbers; compare them in
+      // integer minor units to avoid floating-point drift. A mismatch means the
+      // operation cannot be proven to be the one the intent describes.
+      const intentAmountCents = Math.round(Number(latest.amount) * 100);
+      if (!Number.isFinite(intentAmountCents) || intentAmountCents <= 0 || intentAmountCents !== op.amountCents) {
+        throw new ConflictError(
+          `Cannot finalize allocation refund for payment ${op.paymentId}: the durable intent amount (${Number.isFinite(intentAmountCents) ? intentAmountCents : 'invalid'}¢) `
+          + `does not match the operation amount (${op.amountCents}¢) — reconcile before retry`,
+        );
+      }
 
       const allocation = await paymentAllocationRepository.findByIdForUpdate(op.allocationId, conn);
       if (!allocation) throw new ConflictError(`Allocation ${op.allocationId} not found`);
@@ -1890,11 +2353,10 @@ export class PaymentService {
       const paymentAmount = Number(payment.amount || 0);
       const remaining = r2(paymentAmount - totalRefunded);
 
-      const cur = (await paymentRepository.readAllocationRefundIntent(payment.gateway_response, op.idempotencyKey)) ?? intent;
       const completed: RefundIntent = {
-        ...cur,
+        ...latest,
         status: 'completed',
-        gatewayRefundId: info.gatewayRefundId ?? cur.gatewayRefundId,
+        gatewayRefundId: latest.gatewayRefundId ?? info.gatewayRefundId,
         updatedAt: new Date().toISOString(),
       };
       await paymentRepository.writeAllocationRefundIntent(op.paymentId, payment.gateway_response, op.idempotencyKey, completed, conn);
@@ -1945,6 +2407,9 @@ export class PaymentService {
       if ((locked as any).payment_status !== 'paid') {
         throw new ConflictError(`Payment ${op.paymentId} is not refundable from status '${(locked as any).payment_status}'`);
       }
+      // D-1 (B) — re-check immediately before arming: no other unresolved
+      // refund operation may exist for this original payment.
+      this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, { excludeLegacyIntent: true });
       const cur = paymentRepository.readRefundIntent((locked as any).gateway_response) ?? intent;
       if (cur.executedAt != null && Date.now() - new Date(cur.executedAt).getTime() < REFUND_RESOLUTION_WINDOW_MS) {
         // A concurrent caller armed first — we must not double-execute.
@@ -1973,14 +2438,28 @@ export class PaymentService {
     // ── External gateway call (no transaction held; the arm is already
     //    committed, so a crash here is recoverable via getRefundState) ──
     const result = await paymentGateway.refund({
-      transactionId: op.gatewayRef,
+      transactionId: op.transactionId,
       amount: op.amount,
       reason: op.reason,
     });
+    const outcome = classifyRefundOutcome(result);
 
-    if (!result.success) {
-      // Explicit gateway refusal: clear the arm in its OWN committed update so
-      // a retry re-executes immediately instead of waiting out the window.
+    if (outcome === 'unknown') {
+      // A-1 — never clear the arm and never re-issue on timeout/5xx/429/
+      // malformed/pending/ambiguous outcomes. The committed arm is the only
+      // durable protection against a second provider refund.
+      log.warn(
+        { traceId: op.traceId, paymentId: op.paymentId, gatewayError: result?.errorMessage },
+        'Refund outcome unknown — armed intent preserved; no second request',
+      );
+      throw new ConflictError(
+        `Refund for payment ${op.paymentId} has an UNKNOWN provider outcome — the armed intent is preserved; reconcile before retrying`,
+      );
+    }
+
+    if (outcome === 'failed') {
+      // Authoritative rejection that proves no refund was created: clear the arm
+      // in its OWN committed update so a retry re-executes immediately.
       await withTransaction(async (conn) => {
         const locked = await paymentRepository.lockById(op.paymentId, conn);
         if (!locked) {
@@ -2003,6 +2482,9 @@ export class PaymentService {
       log.error({ traceId: op.traceId, paymentId: op.paymentId, gatewayError: result.errorMessage }, 'Gateway refund failed (arm cleared)');
       return { result };
     }
+
+    // B-2 — capture the provider refund identity before finalization.
+    await this.persistRefundIdentity(op.paymentId, {}, result.refundId);
 
     // ── T3: finalize atomically under the row lock ──
     const finalized = await this._finalizeCardRefund(op, intent, {

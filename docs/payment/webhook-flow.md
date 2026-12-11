@@ -27,13 +27,24 @@ Customer completes payment on Paymob
            │
            ▼
    verifyWebhook(payload, signature)
-   Intention API: HMAC-SHA512(JSON.stringify(obj), secret)
-   Accept API:   HMAC-SHA512(concatFields, secret)
+   Intention API: HMAC-SHA512(20 signed field values, no separators)
+   Accept API:   HMAC-SHA512(23 signed field values, no separators)
            │
       ┌────┴────┐
       │ Invalid  │────▶ 401 Unauthorized
       └────┬────┘
       │ Valid
+      ▼
+   classifyPaymobWebhookTransaction(obj)
+   Signed indicators only: is_refunded / is_voided / is_capture /
+   has_parent_transaction. `is_refund` and `parent_transaction` are unsigned.
+           │
+      ┌────┴───────────────┐
+      │ refund / void /    │────▶ 200 (quarantined: no financial state change,
+      │ capture / child /  │          no local correlation, no replay marker)
+      │ ambiguous          │
+      └────┬───────────────┘
+      │ charge
       ▼
    Extract gateway_reference from payload
            │
@@ -84,7 +95,12 @@ const signature = (
 | 400 | Missing gateway reference | Validation error |
 | 200 | Transaction not found | Idempotent response (no error) |
 | 200 | Already processed | Idempotent response |
+| 200 | Non-charge callback (refund/void/capture/child/ambiguous) | Quarantined: acknowledged, signed fields logged, no state change |
 | 500 | Unexpected error | Log error, return 500 |
+
+> Refund, Void, Capture, child and ambiguous callbacks are **quarantined** (Round 2.2, R2-1..R2-6). They never reach
+> `_processPaymentOutcome`, never change payment/allocation/refund/accounting state, never call the provider and never
+> write the Redis replay marker. See `paymob.md` → "Callback classification".
 
 ## Verification
 

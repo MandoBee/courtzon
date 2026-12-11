@@ -32,19 +32,37 @@ export const depositWalletHandler: CommandHandler<Command, DepositWalletResult> 
 
   execute: async (command, conn: PoolConnection) => {
     const p = command.payload as unknown as DepositWalletPayload;
-    const wallet = await walletRepository.findById(p.walletId, conn);
-    if (!wallet) throw new NotFoundError('Wallet');
+
+    // U1 — serialize deposits per wallet with a row lock instead of an
+    // optimistic read-then-update. Two different payments crediting the same
+    // wallet used to read the same `version`; the loser threw a version
+    // conflict (which the payment listener swallowed) and its deposit was lost.
+    // `lockAndGetBalance` issues `SELECT ... FOR UPDATE`, so concurrent deposits
+    // to the same wallet serialize on the row until this transaction ends.
+    //
+    // It returns null for a missing OR locked wallet (the WHERE clause requires
+    // `is_locked = FALSE`), so the two cases are separated here to preserve the
+    // existing error semantics ('Wallet not found' vs 'Wallet is locked').
+    const locked = await walletRepository.lockAndGetBalance(p.walletId, conn);
+    if (!locked) {
+      const existing = await walletRepository.findById(p.walletId, conn);
+      if (!existing) throw new NotFoundError('Wallet');
+      throw new Error('Wallet is locked');
+    }
 
     const transition = planBalanceUpdate({
       type: 'deposit',
       direction: 'credit',
       amount: p.amount,
-      currentBalance: Number(wallet.balance),
-      currentVersion: wallet.version || 1,
-      isLocked: !!wallet.is_locked,
+      currentBalance: Number(locked.balance),
+      currentVersion: locked.version,
+      isLocked: false,
     });
 
-    await walletRepository.persistBalanceUpdate(p.walletId, transition.newBalance, wallet.version || 1, conn);
+    // The row lock already serializes writers; the version predicate stays as a
+    // defensive assertion (zero rows affected would mean the lock contract was
+    // violated) and still commits atomically with the surrounding transaction.
+    await walletRepository.persistBalanceUpdate(p.walletId, transition.newBalance, locked.version, conn);
 
     if (isLowBalance(transition.newBalance)) {
       log.warn({ walletId: p.walletId, balance: transition.newBalance }, 'wallet.low_balance_after_deposit');
