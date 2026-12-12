@@ -15,6 +15,18 @@ const mocks = vi.hoisted(() => ({
   emit: vi.fn(),
 }));
 
+const logMocks = vi.hoisted(() => ({
+  error: vi.fn(),
+  warn: vi.fn(),
+  info: vi.fn(),
+  debug: vi.fn(),
+}));
+
+vi.mock('../../../shared/utils/logger.js', () => ({
+  createModuleLogger: () => logMocks,
+  logger: logMocks,
+}));
+
 vi.mock('../../../database/mysql.js', () => ({
   getPool: vi.fn(() => ({ execute: vi.fn(), query: vi.fn(), getConnection: vi.fn() })),
   closePool: vi.fn(),
@@ -95,5 +107,34 @@ describe('P5-02 invalid signature — no payment side effects', () => {
     );
     expect(mocks.findByGatewayRef).not.toHaveBeenCalled();
     expect(mocks.emit).not.toHaveBeenCalled();
+  });
+
+  it('F-4 — logs signature length but never the supplied signature (no prefix/suffix/full)', async () => {
+    const signature = 'deadbeef'.repeat(16); // 128 hex chars, SHA-512 shape
+    const payload = { obj: { id: 1001, success: true, pending: false } };
+
+    await expect(paymentService.handleWebhook(payload, signature)).rejects.toThrow(
+      /Invalid webhook signature/i,
+    );
+
+    expect(logMocks.error).toHaveBeenCalledTimes(1);
+    const entry: any = logMocks.error.mock.calls[0][0];
+
+    expect(entry).toMatchObject({
+      msg: 'HMAC verification failed',
+      hasObj: true,
+      signatureLength: signature.length,
+    });
+    expect(entry.payloadKeys).toEqual(['obj']);
+
+    // No signature material survives in any field of the failure log.
+    expect(entry.signaturePreview).toBeUndefined();
+    const serialized = JSON.stringify(entry);
+    expect(serialized).not.toContain(signature);
+    expect(serialized).not.toContain(signature.slice(0, 20));
+    expect(serialized).not.toContain(signature.slice(-20));
+    expect(serialized).not.toContain('deadbeef');
+    // Nor any computed HMAC-shaped hex digest.
+    expect(serialized).not.toMatch(/[0-9a-f]{128}/i);
   });
 });

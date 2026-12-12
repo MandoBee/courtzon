@@ -669,7 +669,6 @@ export class PaymentService {
         payloadKeys: Object.keys(payload as any),
         hasObj: !!(payload as any)?.obj,
         signatureLength: signature?.length,
-        signaturePreview: signature?.slice(0, 20),
       });
       throw new Error('Invalid webhook signature');
     }
