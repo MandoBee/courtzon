@@ -1754,6 +1754,30 @@ export class PaymentService {
   }
 
   /**
+   * F-2 — re-read the allocation refund state under the payment row lock.
+   *
+   * The recovery loop must decide (completed / armed / defer / re-execute) from
+   * the CURRENT durable state, never from a pre-lock `findById` snapshot. The
+   * lock is released before `getRefundState`, so no database lock is ever held
+   * across a provider call. Only the payment row is locked here (never the
+   * allocation row first), preserving the established lock order
+   * payment -> payment_allocations used by T1/T2/T3.
+   */
+  private async lockCurrentAllocationRefundState(
+    paymentId: number,
+    idempotencyKey: string,
+  ): Promise<{ payment: any; intent: RefundIntent | null }> {
+    return withTransaction(async (conn) => {
+      const locked = await paymentRepository.lockById(paymentId, conn);
+      if (!locked) throw new NotFoundError('Payment transaction');
+      return {
+        payment: locked,
+        intent: paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, idempotencyKey),
+      };
+    });
+  }
+
+  /**
    * B-2 — persist the provider refund identity into the durable intent as soon
    * as it is known, BEFORE local finalization. Never overwrites an existing,
    * different id. Best effort: a failed write keeps the intent armed and the
@@ -2099,8 +2123,11 @@ export class PaymentService {
 
     // ── Resolution loop (same semantics as the normal card refund) ──
     for (let iteration = 0; iteration <= REFUND_DEFER_MAX_ITERATIONS; iteration++) {
-      const row = await paymentRepository.findById(paymentId);
-      if (!row) throw new NotFoundError('Payment transaction');
+      // F-2 — the recovery decision must use the CURRENT durable state under
+      // the payment row lock, never a pre-lock `findById` snapshot. The lock is
+      // released here, before `getRefundState`, so no lock is held across the
+      // provider call.
+      const { payment: row, intent: latest } = await this.lockCurrentAllocationRefundState(paymentId, idempotencyKey);
       const rowStatus = (row as any).payment_status;
       if (rowStatus === 'refunded') {
         return { success: true, idempotent: true, refundId: intent.gatewayRefundId ?? `existing_refund_${paymentId}`, paymentId };
@@ -2108,7 +2135,6 @@ export class PaymentService {
       if (rowStatus !== 'paid') {
         throw new ConflictError(`Payment ${paymentId} is not refundable from status '${rowStatus}'`);
       }
-      const latest = await paymentRepository.readAllocationRefundIntent((row as any).gateway_response, idempotencyKey);
       if (latest) intent = latest;
 
       if (intent.status === 'completed') {

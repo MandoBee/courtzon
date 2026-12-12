@@ -620,3 +620,76 @@ describe('H1 — allocation finalization is idempotent under the payment row loc
     expect(state.raw.allocRefunds[KEY].gatewayRefundId).toBe('prov-OLD');
   });
 });
+
+describe('F-2 — recovery decisions use the CURRENT state under the payment lock', () => {
+  function recovery(options: {
+    entryIntent: Record<string, unknown>;
+    locked: Record<string, unknown>[];
+  }) {
+    const entryRow = paidSeriesPayment(options.entryIntent);
+    mocks.findById.mockResolvedValue(entryRow);
+    const [first, ...rest] = options.locked;
+    const sequence = mocks.lockById.mockResolvedValueOnce(first);
+    for (const next of rest) sequence.mockResolvedValueOnce(next);
+    mocks.allocFindByIdForUpdate.mockResolvedValue({ ...ALLOCATION });
+    mocks.allocSumRefunded.mockResolvedValue(0);
+    mocks.getRefundState.mockResolvedValue({ outcome: 'not_refunded', refundedCents: 0 });
+
+    return new PaymentService().refund(PAYMENT_ID, 100, 'f2 recovery', {
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+    });
+  }
+
+  it('short-circuits a completed intent re-read under the lock before any provider call', async () => {
+    const confirmed = staleIntent();
+    const done = completedIntent(KEY, 100);
+
+    const result: any = await recovery({
+      entryIntent: confirmed,
+      locked: [paidSeriesPayment(confirmed), paidSeriesPayment(done)],
+    });
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    // The loop reads the locked row; only refund()'s entry read uses findById.
+    expect(mocks.findById).toHaveBeenCalledTimes(1);
+    expect(mocks.getRefundState).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(mocks.markAllocationRefunded).not.toHaveBeenCalled();
+  });
+
+  it('uses the locked payment status (refunded) even when the entry snapshot says paid', async () => {
+    const confirmed = staleIntent();
+
+    const result: any = await recovery({
+      entryIntent: confirmed,
+      locked: [
+        paidSeriesPayment(confirmed),
+        { ...paidSeriesPayment(confirmed), payment_status: 'refunded' },
+      ],
+    });
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    expect(mocks.getRefundState).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('observes a concurrent arm and completion between iterations without calling the gateway', async () => {
+    const oldArmed = staleIntent({ executedAt: new Date(Date.now() - 120_000).toISOString() });
+    const freshArmed = staleIntent({ executedAt: new Date().toISOString() });
+    const done = completedIntent(KEY, 100);
+
+    const result: any = await recovery({
+      entryIntent: oldArmed,
+      locked: [
+        paidSeriesPayment(oldArmed),      // T1
+        paidSeriesPayment(freshArmed),    // iteration 0 → defer
+        paidSeriesPayment(done),          // iteration 1 → completed
+      ],
+    });
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    expect(mocks.getRefundState).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+});

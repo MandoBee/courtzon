@@ -446,11 +446,11 @@ describe('F-1 — a COMPLETED allocation intent can never be re-armed', () => {
     expect(stateRaw.allocRefunds['k-1'].attempts).toBe(1);
   });
 
-  it('a stale recovery result cannot override the completed database state', async () => {
+  it('a stale pre-lock snapshot cannot override the completed database state', async () => {
     const done = completedAllocationIntent();
     stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': done } };
     const stale = { ...done, status: 'confirmed', gatewayRefundId: null };
-    // The loop's unlocked read is stale; the provider says "not refunded".
+    // The pre-lock snapshot is stale (confirmed); the locked state is completed.
     mocks.findById.mockResolvedValue(
       row({}, { paymobTransactionId: '910001', allocRefunds: { 'k-1': stale } }),
     );
@@ -459,7 +459,8 @@ describe('F-1 — a COMPLETED allocation intent can never be re-armed', () => {
     const result: any = await allocationRefund();
 
     expect(result).toMatchObject({ success: true, idempotent: true });
-    expect(mocks.getRefundState).toHaveBeenCalledWith('810001');
+    // F-2 — the locked re-read short-circuits before the provider lookup.
+    expect(mocks.getRefundState).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
     expect(mocks.markAllocationRefunded).not.toHaveBeenCalled();
     expect(mocks.finalizeRefund).not.toHaveBeenCalled();
