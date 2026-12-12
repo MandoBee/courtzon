@@ -89,6 +89,7 @@ vi.mock('../infrastructure/repositories/payment-status.repository.js', () => ({
 }));
 
 import { PaymentService } from '../application/payment.service.js';
+import { paymentRepository } from '../infrastructure/repositories/payment.repository.js';
 
 const PAYMENT_ID = 901;
 const ALLOC_ID = 55;
@@ -691,5 +692,176 @@ describe('F-2 — recovery decisions use the CURRENT state under the payment loc
     expect(result).toMatchObject({ success: true, idempotent: true });
     expect(mocks.getRefundState).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
+  });
+});
+
+describe('F-3 — allocation intent correlation metadata (gateway_response JSON)', () => {
+  const F3_BASE = {
+    id: PAYMENT_ID,
+    user_id: 1,
+    amount: '1000.00',
+    currency: 'EGP',
+    payment_method: 'card',
+    payment_status: 'paid',
+    reference_type: 'booking_series',
+    reference_id: 77,
+    gateway_reference: ORDER_REF,
+    gateway_settlement_id: null,
+  };
+  const rowFor = (raw: any) => ({ ...F3_BASE, gateway_response: JSON.stringify(raw) });
+
+  function stateful(raw: any) {
+    const state = { raw };
+    mocks.lockById.mockImplementation(async () => rowFor(state.raw));
+    mocks.findById.mockImplementation(async () => rowFor(state.raw));
+    mocks.allocFindByIdForUpdate.mockResolvedValue({ ...ALLOCATION });
+    mocks.allocSumRefunded.mockResolvedValue(0);
+    db.execute.mockImplementation(async (sql: string, params: any[]) => {
+      if (String(sql).includes('gateway_response')) state.raw = JSON.parse(String(params[0]));
+      return [{ affectedRows: 1 }, []];
+    });
+    return state;
+  }
+
+  const options = { allocationId: ALLOC_ID, idempotencyKey: KEY, seriesId: 77 };
+
+  it('persists allocationId, idempotencyKey and seriesId on a new allocation intent', () => {
+    const intent = paymentRepository.newAllocationRefundIntent({
+      idempotencyKey: KEY,
+      amount: 100,
+      currency: 'EGP',
+      allocationId: ALLOC_ID,
+      seriesId: 77,
+      paymentAmount: 1000,
+    });
+
+    expect(intent).toMatchObject({
+      opId: KEY,
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+      seriesId: 77,
+    });
+  });
+
+  it('keeps legacy intents readable without metadata', () => {
+    const raw = JSON.stringify({
+      paymobTransactionId: '910001',
+      allocRefunds: { [KEY]: staleIntent() },
+    });
+
+    const read = paymentRepository.readAllocationRefundIntent(raw, KEY);
+
+    expect(read).toMatchObject({ opId: KEY, amount: 100 });
+    expect(read?.allocationId).toBeUndefined();
+    expect(read?.idempotencyKey).toBeUndefined();
+    expect(read?.seriesId).toBeUndefined();
+  });
+
+  it('reads the new metadata back from the stored JSON', () => {
+    const raw = JSON.stringify({
+      allocRefunds: {
+        [KEY]: { ...staleIntent(), allocationId: ALLOC_ID, idempotencyKey: KEY, seriesId: 77 },
+      },
+    });
+
+    expect(paymentRepository.readAllocationRefundIntent(raw, KEY)).toMatchObject({
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+      seriesId: 77,
+    });
+  });
+
+  it('persists metadata through arm, provider-id capture and finalization (unrelated keys preserved)', async () => {
+    const state = stateful({ paymobTransactionId: '910001', provider: { id: 'pi_1' } });
+    mocks.refund.mockResolvedValue({ success: true, refundId: 'prov-1', status: 'processed', outcome: 'success' });
+
+    const result: any = await new PaymentService().refund(PAYMENT_ID, 100, 'f3', options);
+
+    expect(result.success).toBe(true);
+    const stored = state.raw.allocRefunds[KEY];
+    expect(stored).toMatchObject({
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+      seriesId: 77,
+      status: 'completed',
+      attempts: 1,
+      gatewayRefundId: 'prov-1',
+    });
+    expect(state.raw.provider).toEqual({ id: 'pi_1' });
+    expect(state.raw.paymobTransactionId).toBe('910001');
+
+    // The earlier provider-id capture write already carried the metadata.
+    const writes = db.execute.mock.calls
+      .filter((c: any[]) => String(c[0]).includes('gateway_response'))
+      .map((c: any[]) => JSON.parse(String(c[1][0])));
+    const idWrite = writes.find((w: any) => w.allocRefunds?.[KEY]?.gatewayRefundId === 'prov-1');
+    expect(idWrite.allocRefunds[KEY]).toMatchObject({
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+      seriesId: 77,
+    });
+    expect(idWrite.provider).toEqual({ id: 'pi_1' });
+  });
+
+  it('preserves metadata through recovery/finalization', async () => {
+    const armed = { ...staleIntent(), allocationId: ALLOC_ID, idempotencyKey: KEY, seriesId: 77 };
+    const state = stateful({
+      paymobTransactionId: '910001',
+      provider: { id: 'pi_1' },
+      allocRefunds: { [KEY]: armed },
+    });
+    mocks.getRefundState.mockResolvedValue({ outcome: 'refunded', refundedCents: 10000, isFullyRefunded: false });
+
+    const result: any = await new PaymentService().refund(PAYMENT_ID, 100, 'f3 recover', options);
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(state.raw.allocRefunds[KEY]).toMatchObject({
+      allocationId: ALLOC_ID,
+      idempotencyKey: KEY,
+      seriesId: 77,
+      status: 'completed',
+    });
+    expect(state.raw.provider).toEqual({ id: 'pi_1' });
+  });
+
+  it('supports recovery of a legacy intent that has no metadata', async () => {
+    const state = stateful({
+      paymobTransactionId: '910001',
+      allocRefunds: { [KEY]: staleIntent() },
+    });
+    mocks.getRefundState.mockResolvedValue({ outcome: 'refunded', refundedCents: 10000, isFullyRefunded: false });
+
+    const result: any = await new PaymentService().refund(PAYMENT_ID, 100, 'f3 legacy', options);
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    const stored = state.raw.allocRefunds[KEY];
+    expect(stored.status).toBe('completed');
+    expect(stored.allocationId).toBeUndefined();
+    expect(stored.idempotencyKey).toBeUndefined();
+    expect(stored.seriesId).toBeUndefined();
+  });
+
+  it('does not regenerate metadata or re-execute for a duplicate idempotency key', async () => {
+    const state = stateful({ paymobTransactionId: '910001' });
+    mocks.refund.mockResolvedValue({ success: true, refundId: 'prov-1', status: 'processed', outcome: 'success' });
+
+    const first: any = await new PaymentService().refund(PAYMENT_ID, 100, 'f3', options);
+    expect(first.success).toBe(true);
+    const snapshot = JSON.parse(JSON.stringify(state.raw.allocRefunds[KEY]));
+
+    const second: any = await new PaymentService().refund(PAYMENT_ID, 100, 'f3 retry', options);
+
+    expect(second).toMatchObject({ success: true, idempotent: true });
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(state.raw.allocRefunds[KEY]).toEqual(snapshot);
+  });
+
+  it('leaves ordinary card intents without allocation metadata', () => {
+    const intent = paymentRepository.newRefundIntent({ amount: 100, currency: 'EGP', paymentAmount: 1000 });
+
+    expect(intent.allocationId).toBeUndefined();
+    expect(intent.idempotencyKey).toBeUndefined();
+    expect(intent.seriesId).toBeUndefined();
   });
 });

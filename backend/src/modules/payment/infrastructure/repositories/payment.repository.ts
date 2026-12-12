@@ -297,6 +297,20 @@ export interface RefundIntent {
   createdAt: string;
   updatedAt: string;
   gatewayRefundId: string | null;
+  /**
+   * F-3 — durable allocation correlation metadata (JSON only, no schema).
+   *
+   * Present on allocation partial-refund intents. Optional so legacy intents
+   * (written before this field existed) and ordinary card intents (stored in
+   * the single `refundIntent` slot) remain readable without migration.
+   *
+   * These values identify the local operation; they are NOT signed provider
+   * data and must never be treated as proof of a Paymob callback's
+   * authenticity.
+   */
+  allocationId?: number;
+  idempotencyKey?: string;
+  seriesId?: number | null;
 }
 
 /** PY-01-C — outcome of a first-write-wins transaction-id persistence attempt. */
@@ -841,6 +855,14 @@ export const paymentRepository = {
       createdAt: now,
       updatedAt: now,
       gatewayRefundId: null,
+      // F-3 — persist the correlation metadata with the intent itself. The
+      // intent is keyed by `idempotencyKey` in `allocRefunds`, so a later
+      // recovery/finalization can map the durable operation to its allocation
+      // and series without relying on the in-memory `op`. Existing writers
+      // spread the intent (`{ ...cur, ... }`) and preserve these fields.
+      allocationId: input.allocationId,
+      idempotencyKey: input.idempotencyKey,
+      seriesId: input.seriesId,
     };
   },
 
