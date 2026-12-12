@@ -2207,6 +2207,16 @@ export class PaymentService {
       // D-1 (B) — re-check immediately before arming (defence in depth).
       this.assertNoUnresolvedRefundOperation((locked as any).gateway_response, { excludeAllocationKey: op.idempotencyKey });
       const cur = (await paymentRepository.readAllocationRefundIntent((locked as any).gateway_response, op.idempotencyKey)) ?? intent;
+      // F-1 — a COMPLETED intent must never be re-armed, no matter what the
+      // caller's (possibly stale) recovery snapshot says. `cur` is re-read here
+      // inside the T2 transaction under the payment row lock, so it is the
+      // authoritative durable state. Re-arming it would increment attempts,
+      // advance executedAt and submit a SECOND refund to the provider (a partial
+      // allocation refund keeps the payment `paid`, so the status guard above
+      // does not catch it). Return the existing idempotent result instead.
+      if (cur.status === 'completed') {
+        return { kind: 'idempotent' as const };
+      }
       if (cur.executedAt != null && Date.now() - new Date(cur.executedAt).getTime() < REFUND_RESOLUTION_WINDOW_MS) {
         return { kind: 'deferred' as const };
       }

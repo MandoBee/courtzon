@@ -380,3 +380,136 @@ describe('M1-L1 — includeAllocations is derived from the locked row', () => {
     expect(mocks.finalizeRefund).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('F-1 — a COMPLETED allocation intent can never be re-armed', () => {
+  function completedAllocationIntent(overrides: Record<string, unknown> = {}) {
+    const past = new Date(Date.now() - 120_000).toISOString();
+    return {
+      opId: 'k-1', amount: 100, currency: 'EGP', type: 'partial',
+      priorRefundedCents: 0, status: 'completed', attempts: 1,
+      executedAt: past, createdAt: past, updatedAt: past,
+      gatewayRefundId: 'prov-1',
+      ...overrides,
+    };
+  }
+
+  const op = {
+    paymentId: PAYMENT_ID,
+    allocationId: ALLOC_ID,
+    idempotencyKey: 'k-1',
+    gatewayRef: '810001',
+    transactionId: '910001',
+    amount: 100,
+    amountCents: 10000,
+    reason: 'f1',
+    traceId: 'trace-f1',
+    currency: 'EGP',
+    seriesId: 77,
+    paymentAmount: 1000,
+  };
+
+  const executeAllocation = (stale: any) =>
+    (new PaymentService() as any)._executeAllocationRefund(op, stale);
+
+  it('returns idempotent without re-arming, re-stamping or calling the gateway', async () => {
+    const done = completedAllocationIntent();
+    stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': done } };
+
+    const result = await executeAllocation({ ...done, status: 'confirmed', gatewayRefundId: null });
+
+    expect(result).toEqual({
+      result: {
+        success: true,
+        idempotent: true,
+        refundId: `existing_refund_${PAYMENT_ID}`,
+        paymentId: PAYMENT_ID,
+      },
+    });
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(mocks.allocFindByIdForUpdate).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
+    // attempts / executedAt / status were not touched.
+    expect(stateRaw.allocRefunds['k-1']).toEqual(done);
+  });
+
+  it('uses the freshly locked state, not the caller-supplied stale intent', async () => {
+    const done = completedAllocationIntent();
+    stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': done } };
+    // The caller's object still says "confirmed" — a stale recovery snapshot.
+    const stale = { ...done, status: 'confirmed', attempts: 0, executedAt: null, gatewayRefundId: null };
+
+    const result = await executeAllocation(stale);
+
+    expect(result.result.idempotent).toBe(true);
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(stateRaw.allocRefunds['k-1'].status).toBe('completed');
+    expect(stateRaw.allocRefunds['k-1'].attempts).toBe(1);
+  });
+
+  it('a stale recovery result cannot override the completed database state', async () => {
+    const done = completedAllocationIntent();
+    stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': done } };
+    const stale = { ...done, status: 'confirmed', gatewayRefundId: null };
+    // The loop's unlocked read is stale; the provider says "not refunded".
+    mocks.findById.mockResolvedValue(
+      row({}, { paymobTransactionId: '910001', allocRefunds: { 'k-1': stale } }),
+    );
+    mocks.getRefundState.mockResolvedValue({ outcome: 'not_refunded', refundedCents: 0 });
+
+    const result: any = await allocationRefund();
+
+    expect(result).toMatchObject({ success: true, idempotent: true });
+    expect(mocks.getRefundState).toHaveBeenCalledWith('810001');
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(mocks.markAllocationRefunded).not.toHaveBeenCalled();
+    expect(mocks.finalizeRefund).not.toHaveBeenCalled();
+  });
+
+  it('still executes a confirmed intent that is not completed', async () => {
+    const confirmed = completedAllocationIntent({ status: 'confirmed', gatewayRefundId: null });
+    stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': confirmed } };
+    mocks.getRefundState.mockResolvedValue({ outcome: 'not_refunded', refundedCents: 0 });
+    mocks.refund.mockResolvedValue({ success: true, refundId: 'prov-2', status: 'processed', outcome: 'success' });
+
+    const result: any = await allocationRefund();
+
+    expect(result.success).toBe(true);
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(mocks.markAllocationRefunded).toHaveBeenCalledTimes(1);
+    expect(stateRaw.allocRefunds['k-1'].status).toBe('completed');
+  });
+
+  it('still executes an initiated intent', async () => {
+    const initiated = completedAllocationIntent({
+      status: 'initiated', executedAt: null, attempts: 0, gatewayRefundId: null,
+    });
+    stateRaw = { paymobTransactionId: '910001', allocRefunds: { 'k-1': initiated } };
+    mocks.refund.mockResolvedValue({ success: true, refundId: 'prov-3', status: 'processed', outcome: 'success' });
+
+    const result: any = await allocationRefund();
+
+    expect(result.success).toBe(true);
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(stateRaw.allocRefunds['k-1'].status).toBe('completed');
+    expect(stateRaw.allocRefunds['k-1'].attempts).toBe(1);
+  });
+
+  it('leaves the ordinary (non-allocation) card refund path unchanged', async () => {
+    const initiated = {
+      opId: 'legacy-op', amount: 100, currency: 'EGP', type: 'full', priorRefundedCents: 0,
+      status: 'initiated', attempts: 0, executedAt: null,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), gatewayRefundId: null,
+    };
+    stateRaw = { paymobTransactionId: '910001', refundIntent: initiated };
+    mocks.refund.mockResolvedValue({ success: true, refundId: 'prov-card', status: 'processed', outcome: 'success' });
+
+    const result: any = await ordinaryRefund();
+
+    expect(result.success).toBe(true);
+    expect(mocks.refund).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeRefund).toHaveBeenCalledTimes(1);
+    expect(mocks.allocFindByIdForUpdate).not.toHaveBeenCalled();
+    const persisted = JSON.parse(String(mocks.finalizeRefund.mock.calls[0][1]));
+    expect(persisted.refundIntent.status).toBe('completed');
+  });
+});
