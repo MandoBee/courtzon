@@ -249,3 +249,228 @@ describe('cancelForRefund — operational staff authorization and single booking
     expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Round 2.10I/J + 2.10M — automated Paymob outbound compensation isolation', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    mocks.findById.mockResolvedValue({ ...BOOKING });
+    mocks.commandExecute.mockResolvedValue({ status: 'ok', data: {} });
+    mocks.preflight.mockResolvedValue(undefined);
+    mocks.refund.mockResolvedValue({ success: true });
+    // Default: no captured gateway payment for the booking.
+    mocks.poolExecute.mockImplementation(async (sql: any) => {
+      if (typeof sql === 'string' && sql.includes('wallet_transactions')) return [[], []] as any;
+      return [[{ paid: 0 }], []] as any;
+    });
+  });
+
+  function installCompensationSpies(moneyMoved: boolean) {
+    const money = vi
+      .spyOn(bookingService as any, '_moneyMovedForBooking')
+      .mockResolvedValue(moneyMoved);
+    const gateway = vi
+      .spyOn(bookingService as any, '_processGatewayRefund')
+      .mockResolvedValue(undefined);
+    const cod = vi
+      .spyOn(bookingService as any, '_refundCODWallet')
+      .mockResolvedValue(undefined);
+    const wallet = vi
+      .spyOn(bookingService as any, '_processRefund')
+      .mockResolvedValue(true);
+    return { money, gateway, cod, wallet };
+  }
+
+  /** Route the Round 2.10M captured-payment-method lookup. */
+  function scriptCapturedMethods(methods: Array<string | null>) {
+    mocks.poolExecute.mockImplementation(async (sql: any) => {
+      if (typeof sql === 'string' && sql.includes('SELECT DISTINCT payment_method')) {
+        return [methods.map((m) => ({ payment_method: m })), []] as any;
+      }
+      if (typeof sql === 'string' && sql.includes('wallet_transactions')) return [[], []] as any;
+      return [[{ paid: 0 }], []] as any;
+    });
+  }
+
+  it('defers a card/gateway compensation BEFORE cancellation, refund or accounting', async () => {
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toEqual({
+      cancelled: false,
+      refunded: false,
+      refundAmount: 0,
+      deferred: true,
+      deferredReason: 'automated_paymob_outbound_disabled',
+    });
+    // The deferral must NOT consult local money-moved state at all.
+    expect(spies.money).not.toHaveBeenCalled();
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(mocks.emit).not.toHaveBeenCalled();
+    // The suppression decision is taken before the settlement preflight.
+    expect(mocks.preflight).not.toHaveBeenCalled();
+  });
+
+  it('defers a card booking even when local money-moved reports false', async () => {
+    const spies = installCompensationSpies(false);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toEqual({
+      cancelled: false,
+      refunded: false,
+      refundAmount: 0,
+      deferred: true,
+      deferredReason: 'automated_paymob_outbound_disabled',
+    });
+    // A local `false` never authorises a cancellation.
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+    expect(spies.money).not.toHaveBeenCalled();
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('defers a missing payment method as ambiguous (never assumes non-payment)', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: null });
+    const spies = installCompensationSpies(false);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toMatchObject({
+      cancelled: false,
+      refunded: false,
+      refundAmount: 0,
+      deferred: true,
+      deferredReason: 'payment_method_ambiguous',
+    });
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+    expect(spies.money).not.toHaveBeenCalled();
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(spies.cod).not.toHaveBeenCalled();
+  });
+
+  it('defers an unrecognised payment method as ambiguous', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: 'cheque' });
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result.deferred).toBe(true);
+    expect(result.deferredReason).toBe('payment_method_ambiguous');
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(spies.cod).not.toHaveBeenCalled();
+  });
+
+  it('defers a wallet/cash booking whose money was captured through a gateway', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: 'wallet' });
+    scriptCapturedMethods(['card']);
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toMatchObject({
+      cancelled: false,
+      refunded: false,
+      refundAmount: 0,
+      deferred: true,
+      deferredReason: 'payment_method_ambiguous',
+    });
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(spies.cod).not.toHaveBeenCalled();
+  });
+
+  it('remains recoverable once the flag is disabled (deferred is not completed)', async () => {
+    const spies = installCompensationSpies(true);
+
+    const deferred = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+    expect(deferred.deferred).toBe(true);
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+
+    const recovered = await bookingService.compensateFailedBooking(501, 'saga compensation');
+    expect(recovered).toMatchObject({ cancelled: true, refunded: true, refundAmount: 300 });
+    expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
+    expect(spies.gateway).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps wallet compensation local while suppressed', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: 'wallet' });
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toMatchObject({ cancelled: true, refunded: true, refundAmount: 300 });
+    expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
+    expect(spies.gateway).toHaveBeenCalledTimes(1);
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('keeps COD compensation local while suppressed', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: 'cash' });
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toMatchObject({ cancelled: true, refunded: true, refundAmount: 300 });
+    expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
+    expect(spies.cod).toHaveBeenCalledTimes(1);
+    expect(spies.gateway).not.toHaveBeenCalled();
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('preserves the existing card compensation behaviour when not suppressed', async () => {
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'manual compensation');
+
+    expect(result).toMatchObject({ cancelled: true, refunded: true, refundAmount: 300 });
+    expect(result.deferred).toBeUndefined();
+    expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
+    expect(spies.gateway).toHaveBeenCalledTimes(1);
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+
+  it('manual compensation with an ambiguous method keeps existing behaviour (no suppression option)', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, payment_method: null });
+    const spies = installCompensationSpies(false);
+
+    const result = await bookingService.compensateFailedBooking(501, 'manual compensation');
+
+    expect(result).toMatchObject({ cancelled: true, refunded: false, refundAmount: 0 });
+    expect(result.deferred).toBeUndefined();
+    expect(mocks.commandExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not defer an already-cancelled booking (idempotent no-op)', async () => {
+    mocks.findById.mockResolvedValue({ ...BOOKING, booking_status: 'cancelled' });
+    const spies = installCompensationSpies(true);
+
+    const result = await bookingService.compensateFailedBooking(501, 'saga compensation', {
+      suppressGatewayOutbound: true,
+    });
+
+    expect(result).toEqual({ cancelled: false, refunded: false, refundAmount: 0 });
+    expect(spies.money).not.toHaveBeenCalled();
+    expect(mocks.commandExecute).not.toHaveBeenCalled();
+  });
+});

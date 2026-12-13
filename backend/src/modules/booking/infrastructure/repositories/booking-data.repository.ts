@@ -379,6 +379,26 @@ export class BookingDataRepository {
     return rows;
   }
 
+  /**
+   * Round 2.10M — read-only classification aid for automated saga compensation.
+   *
+   * Returns the DISTINCT payment methods of the booking's CAPTURED payments,
+   * using the same "captured" definition as sumCapturedPaymentsForBooking
+   * (paid/refunded). It lets the compensation path detect a booking whose
+   * stored payment_method says wallet/cash while the money was actually
+   * collected through a gateway — such a case must never be compensated
+   * locally while automated Paymob outbound is disabled.
+   */
+  async findCapturedPaymentMethodsForBooking(bookingId: number): Promise<RowData> {
+    const [rows] = await this.pool.execute<RowData>(
+      `SELECT DISTINCT payment_method
+       FROM payment_transactions
+       WHERE booking_id = ? AND payment_status IN ('paid', 'refunded')`,
+      [bookingId],
+    );
+    return rows;
+  }
+
   async findBookingForRefundUpdate(conn: mysql.PoolConnection, bookingId: number): Promise<RowData> {
     const [rows] = await conn.execute<RowData>(
       `SELECT id, refunded_amount, total_amount, tax_amount, payment_method, payment_status, user_id, organisation_id, branch_id

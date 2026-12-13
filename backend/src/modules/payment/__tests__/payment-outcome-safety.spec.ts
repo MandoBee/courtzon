@@ -272,6 +272,73 @@ describe('syncPendingPayments — never convert unknown into failure', () => {
   });
 });
 
+describe('syncPendingPayments — automated outbound permission', () => {
+  it('checks permission before every provider request and stops the remaining batch', async () => {
+    const second = { ...PENDING_ROW, id: 902, gateway_reference: '9002' };
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW, second]);
+    mocks.gatewayStatus.mockResolvedValue(UNKNOWN);
+    const permission = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+
+    await svc.syncPendingPayments(permission);
+
+    expect(mocks.gatewayStatus).toHaveBeenCalledTimes(1);
+    expect(permission).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops before the first provider request when permission is already false', async () => {
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW]);
+    const permission = vi.fn(() => false);
+
+    await svc.syncPendingPayments(permission);
+
+    expect(mocks.gatewayStatus).not.toHaveBeenCalled();
+    expect(permission).toHaveBeenCalledTimes(1);
+  });
+
+  it('without the optional callback preserves the existing behaviour', async () => {
+    const second = { ...PENDING_ROW, id: 902, gateway_reference: '9002' };
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW, second]);
+    mocks.gatewayStatus.mockResolvedValue(UNKNOWN);
+
+    await svc.syncPendingPayments();
+
+    expect(mocks.gatewayStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('expireStalePayments — automated outbound permission', () => {
+  it('checks permission before every provider request and stops the remaining batch', async () => {
+    const second = { ...PENDING_ROW, id: 902, gateway_reference: '9002' };
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW, second]);
+    mocks.gatewayStatus.mockResolvedValue(UNKNOWN);
+    const permission = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+
+    await svc.expireStalePayments(15, permission);
+
+    expect(mocks.gatewayStatus).toHaveBeenCalledTimes(1);
+    expect(permission).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops before the first provider request when permission is already false', async () => {
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW]);
+    const permission = vi.fn(() => false);
+
+    await svc.expireStalePayments(15, permission);
+
+    expect(mocks.gatewayStatus).not.toHaveBeenCalled();
+  });
+
+  it('without the optional callback preserves the existing behaviour', async () => {
+    const second = { ...PENDING_ROW, id: 902, gateway_reference: '9002' };
+    mocks.findPendingPayments.mockResolvedValueOnce([PENDING_ROW, second]);
+    mocks.gatewayStatus.mockResolvedValue(UNKNOWN);
+
+    await svc.expireStalePayments(15);
+
+    expect(mocks.gatewayStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('recoverPayment — never convert unknown into failure', () => {
   it('an unknown lookup performs no local state change', async () => {
     mocks.findByGatewayRef.mockResolvedValueOnce(PENDING_ROW);

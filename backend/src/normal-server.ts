@@ -27,6 +27,7 @@ import { processMatchResultDeadlines, scheduleMatchResultDeadlines } from "./mod
 import { processMatchLifecycle, scheduleMatchLifecycle } from "./modules/match/infrastructure/match-lifecycle.worker.js";
 import { handleComplaintReceiptTimeout, handleComplaintCollectionEscalation } from "./modules/marketplace/infrastructure/marketplace-complaint.worker.js";
 import { handleSyncPendingPayments, handleExpireStalePayments } from "./modules/payment/infrastructure/payment-cron.worker.js";
+import { isAutomatedPaymobOutboundDisabled } from "./config/automated-paymob-outbound.js";
 import { handleMembershipSubscriptionExpiry, handleMembershipInstallmentOverdue, handleMembershipSubscriptionReminders } from "./modules/membership/infrastructure/membership-subscription-lifecycle.worker.js";
 import { runDatabaseBackup } from "./infrastructure/backup/backup.service.js";
 import {
@@ -378,19 +379,27 @@ export async function startNormalServer(): Promise<void> {
       removeOnFail: { age: 86400 },
     });
 
-    // Payment sync — every 5 minutes
-    await queueService.add('sync_pending_payments', {}, {
-      repeat: { every: 300_000 },
-      removeOnComplete: true,
-      removeOnFail: { age: 86400 },
-    });
+    // Payment sync/expiry — automated Paymob outbound. When isolation is
+    // enabled, do not register NEW repeat schedules. Existing BullMQ repeat
+    // jobs may remain in Redis; the execution-time guards in
+    // payment-cron.worker.ts stop them before any provider request.
+    if (isAutomatedPaymobOutboundDisabled()) {
+      app.log.info('Automated Paymob outbound disabled — sync/expire repeat schedules not registered');
+    } else {
+      // Payment sync — every 5 minutes
+      await queueService.add('sync_pending_payments', {}, {
+        repeat: { every: 300_000 },
+        removeOnComplete: true,
+        removeOnFail: { age: 86400 },
+      });
 
-    // Payment expiry — every 2 minutes
-    await queueService.add('expire_stale_payments', { timeoutMinutes: 5 }, {
-      repeat: { every: 120_000 },
-      removeOnComplete: true,
-      removeOnFail: { age: 86400 },
-    });
+      // Payment expiry — every 2 minutes
+      await queueService.add('expire_stale_payments', { timeoutMinutes: 5 }, {
+        repeat: { every: 120_000 },
+        removeOnComplete: true,
+        removeOnFail: { age: 86400 },
+      });
+    }
 
     // Abandoned marketplace orders — every 5 minutes
     await queueService.add('cancel_abandoned_orders', { timeoutMinutes: 30 }, {

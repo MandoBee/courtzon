@@ -1,4 +1,5 @@
 import { bookingService } from '../../booking/application/booking.service.js';
+import type { CompensationResult } from '../../booking/application/booking.service.js';
 import { commissionService } from '../../financial/application/commission.service.js';
 import { resourceRepository } from '../../organisations/infrastructure/repositories/resource.repository.js';
 import { activitiesRepository } from '../../activities/infrastructure/repositories/activities.repository.js';
@@ -8,6 +9,7 @@ import { NotFoundError, ConflictError, ForbiddenError } from '../../../shared/er
 import { createModuleLogger } from '../../../shared/utils/logger.js';
 import { schedulingBookingDataRepository } from '../infrastructure/repositories/scheduling-booking-data.repository.js';
 import { calculateCoachSessionPrice, calculateCoachEarningsSplit } from './coach-pricing.js';
+import { isAutomatedPaymobOutboundDisabled } from '../../../config/automated-paymob-outbound.js';
 
 const log = createModuleLogger('scheduling');
 
@@ -204,6 +206,18 @@ export class SchedulingBookingService {
 
         const compensation = await this.compensateBooking(bookingId, userId, 'Coach session creation failed');
 
+        if (compensation.deferred) {
+          // Round 2.10M — payment safety guard deferred the compensation. The
+          // booking is intentionally left unchanged (no cancel, no refund) and
+          // will be reconciled by saga_repair once provider verification is
+          // restored. Never claim a refund that did not happen.
+          log.warn(
+            { bookingId, userId, deferredReason: compensation.deferredReason },
+            'Booking compensation deferred for payment safety — booking left unchanged for later reconciliation',
+          );
+          throw new ConflictError('Booking could not be completed. Please try again later or contact support.');
+        }
+
         if (compensation.refunded) {
           log.warn({ bookingId, refundAmount: compensation.refundAmount }, 'Booking cancelled and refunded after coach session failure');
           throw new ConflictError('Booking could not be completed. Please try again. Your payment has been refunded.');
@@ -229,6 +243,16 @@ export class SchedulingBookingService {
         }
 
         const compensation = await this.compensateBooking(bookingId, userId, 'Session-booking link failed');
+
+        if (compensation.deferred) {
+          // Round 2.10M — same payment-safety deferral as above: leave the
+          // booking untouched for later reconciliation (no cancel, no refund).
+          log.warn(
+            { bookingId, userId, deferredReason: compensation.deferredReason },
+            'Booking compensation deferred for payment safety — booking left unchanged for later reconciliation',
+          );
+          throw new ConflictError('Booking could not be completed. Please try again later or contact support.');
+        }
 
         if (compensation.refunded) {
           log.warn({ bookingId, refundAmount: compensation.refundAmount }, 'Booking cancelled and refunded after session-booking link failure');
@@ -278,9 +302,15 @@ export class SchedulingBookingService {
    * duplicate wallet/ledger logic. A failure here is surfaced (never reported
    * as a successful refund).
    */
-  private async compensateBooking(bookingId: number, userId: number, reason: string): Promise<{ cancelled: boolean; refunded: boolean; refundAmount: number }> {
+  private async compensateBooking(bookingId: number, userId: number, reason: string): Promise<CompensationResult> {
     try {
-      const result = await bookingService.compensateFailedBooking(bookingId, reason);
+      // Round 2.10M — this in-request saga compensation is an AUTOMATED path
+      // that bypasses saga_repair. While automated Paymob outbound is disabled
+      // it must use the same pre-cancel payment-safety guard, so a card/gateway
+      // booking is never cancelled on local-state assumptions alone.
+      const result = await bookingService.compensateFailedBooking(bookingId, reason, {
+        suppressGatewayOutbound: isAutomatedPaymobOutboundDisabled(),
+      });
       log.info({ bookingId, ...result, reason }, 'Compensation completed');
       return result;
     } catch (err) {

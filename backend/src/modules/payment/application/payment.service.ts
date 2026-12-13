@@ -1063,7 +1063,7 @@ export class PaymentService {
    * Synchronize pending payments by polling Paymob.
    * Should be called by a scheduled job every ~5 minutes.
    */
-  async syncPendingPayments() {
+  async syncPendingPayments(shouldCallGateway?: () => boolean) {
     const payments = await paymentRepository.findPendingPayments(1);
     if (payments.length === 0) return { synced: 0 };
 
@@ -1072,6 +1072,17 @@ export class PaymentService {
     let synced = 0;
     for (const ptx of payments as any[]) {
       try {
+        // Round 2.10I/J — the scheduled caller may revoke permission at any
+        // time. Re-check immediately before EVERY provider request so a
+        // mid-batch change stops the remaining batch instead of issuing more
+        // outbound calls. Manual callers omit the callback and are unchanged.
+        if (shouldCallGateway && !shouldCallGateway()) {
+          log.info(
+            { code: 'AUTOMATED_PAYMOB_OUTBOUND_DISABLED', processed: synced, total: payments.length },
+            'Automated Paymob outbound disabled — stopping payment sync batch',
+          );
+          break;
+        }
         const remoteStatus = await paymentGateway.getTransactionStatus(ptx.gateway_reference, ptx.order_id);
         const traceId = ptx.trace_id || '';
         const outcome = classifyPaymentOutcome(remoteStatus);
@@ -2604,7 +2615,7 @@ export class PaymentService {
    *   - Paymob pending / unknown / unreachable → do NOT expire (leave for the
    *     webhook / sync job to resolve; never race-cancel a possibly-paid booking).
    */
-  async expireStalePayments(timeoutMinutes: number = 15) {
+  async expireStalePayments(timeoutMinutes: number = 15, shouldCallGateway?: () => boolean) {
     const payments = await paymentRepository.findPendingPayments(timeoutMinutes);
     if (payments.length === 0) return { expired: 0, recovered: 0 };
 
@@ -2614,6 +2625,16 @@ export class PaymentService {
     let recovered = 0;
     for (const ptx of payments as any[]) {
       try {
+        // Round 2.10I/J — re-check immediately before EVERY provider request.
+        // Without provider evidence there is no safe local expiry/transition,
+        // so the remaining batch is left untouched (never a false expiry).
+        if (shouldCallGateway && !shouldCallGateway()) {
+          log.info(
+            { code: 'AUTOMATED_PAYMOB_OUTBOUND_DISABLED', expired, recovered, total: payments.length },
+            'Automated Paymob outbound disabled — stopping payment expiry batch',
+          );
+          break;
+        }
         // ── Paymob verification BEFORE expiring ──
         // getTransactionStatus is keyed on the stored gateway_reference. For
         // booking_prepare the stored ref is the INTENTION order id — Paymob's

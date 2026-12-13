@@ -4,6 +4,7 @@ import { getRedisClient } from '../../../infrastructure/redis/redis.client.js';
 import { bookingService } from '../../booking/application/booking.service.js';
 import { activitiesRepository } from '../../activities/infrastructure/repositories/activities.repository.js';
 import { ConflictError } from '../../../shared/errors/app-error.js';
+import { isAutomatedPaymobOutboundDisabled } from '../../../config/automated-paymob-outbound.js';
 import type { SagaRepairJob } from '../../../infrastructure/queue/queue.service.js';
 
 const log = createModuleLogger('saga-repair');
@@ -114,11 +115,12 @@ export type R3RefreshCandidate = (sessionId: number, bookingId: number) => Promi
  */
 export async function runR3Reconciliation(
   refreshCandidate: R3RefreshCandidate = refreshR3Candidate,
-): Promise<{ reconciledBookings: number; skippedStateChanged: number; failedReconciliations: number }> {
+): Promise<{ reconciledBookings: number; skippedStateChanged: number; failedReconciliations: number; deferredCompensations: number }> {
   const pool = getPool();
   let reconciledBookings = 0;
   let skippedStateChanged = 0;
   let failedReconciliations = 0;
+  let deferredCompensations = 0;
   const [cancelledSessionBookings] = await pool.execute<any[]>(
     `SELECT cs.id AS session_id, cs.booking_id AS booking_id
      FROM coach_sessions cs
@@ -144,8 +146,23 @@ export async function runR3Reconciliation(
         continue;
       }
       // Canonical system cancellation/refund path (same as R2) — R3 never
-      // performs refund/accounting/wallet logic itself.
-      const result = await bookingService.compensateFailedBooking(bookingId, 'Saga repair: linked coach session cancelled');
+      // performs refund/accounting/wallet logic itself. When automated Paymob
+      // outbound is disabled, the canonical compensation defers a paid
+      // card/gateway booking BEFORE cancelling it (no cancel without refund).
+      const suppressGatewayOutbound = isAutomatedPaymobOutboundDisabled();
+      const result = await bookingService.compensateFailedBooking(
+        bookingId,
+        'Saga repair: linked coach session cancelled',
+        { suppressGatewayOutbound },
+      );
+      if (result.deferred) {
+        deferredCompensations++;
+        log.info(
+          { sessionId, bookingId, deferredReason: result.deferredReason },
+          'Saga repair (R3): compensation deferred — payment safety guard (no cancellation, no refund)',
+        );
+        continue;
+      }
       reconciledBookings++;
       log.info({ sessionId, bookingId, ...result }, 'Saga repair (R3): reconciled active booking for cancelled linked session');
     } catch (err) {
@@ -163,7 +180,7 @@ export async function runR3Reconciliation(
     }
   }
 
-  return { reconciledBookings, skippedStateChanged, failedReconciliations };
+  return { reconciledBookings, skippedStateChanged, failedReconciliations, deferredCompensations };
 }
 
 export async function handleSagaRepair(job: SagaRepairJob = {}): Promise<void> {
@@ -205,6 +222,7 @@ export async function handleSagaRepair(job: SagaRepairJob = {}): Promise<void> {
 
     // ── R2: session-less coach_session bookings stuck beyond the grace window ──
     let compensatedBookings = 0;
+    let deferredCompensations = 0;
     const [stuckBookings] = await pool.execute<any[]>(
       `SELECT b.id
        FROM bookings b
@@ -220,7 +238,22 @@ export async function handleSagaRepair(job: SagaRepairJob = {}): Promise<void> {
       try {
         // Canonical compensation: cancels + refunds ONLY if authoritative
         // money-moved state says so (idempotent, single booking:refunded).
-        const result = await bookingService.compensateFailedBooking(Number(row.id), 'Saga repair: coach session missing');
+        // Re-evaluate the isolation flag for EVERY item; a deferred card/gateway
+        // compensation leaves the booking untouched and retries on a later run.
+        const suppressGatewayOutbound = isAutomatedPaymobOutboundDisabled();
+        const result = await bookingService.compensateFailedBooking(
+          Number(row.id),
+          'Saga repair: coach session missing',
+          { suppressGatewayOutbound },
+        );
+        if (result.deferred) {
+          deferredCompensations++;
+          log.info(
+            { bookingId: Number(row.id), deferredReason: result.deferredReason },
+            'Saga repair: compensation deferred — payment safety guard (no cancellation, no refund)',
+          );
+          continue;
+        }
         compensatedBookings++;
         log.info({ bookingId: Number(row.id), ...result }, 'Saga repair: compensated coach booking without a linked session');
       } catch (err) {
@@ -232,7 +265,13 @@ export async function handleSagaRepair(job: SagaRepairJob = {}): Promise<void> {
     const r3 = await runR3Reconciliation();
 
     log.info(
-      { cancelledSessions, compensatedBookings, ...r3, graceMinutes },
+      {
+        cancelledSessions,
+        compensatedBookings,
+        ...r3,
+        deferredCompensations: deferredCompensations + r3.deferredCompensations,
+        graceMinutes,
+      },
       'Saga repair run complete',
     );
   } finally {

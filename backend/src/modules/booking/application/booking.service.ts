@@ -135,6 +135,47 @@ function splitTimeRange(startTime: string, endTime: string, durationMinutes: num
   return slots;
 }
 
+/**
+ * Round 2.10M — canonical LOCAL (non-gateway) booking payment methods.
+ * Compared EXACTLY against the stored value: `bookings.payment_method` is a
+ * nullable varchar, so anything else (NULL, empty, unknown, case variant) is
+ * treated as ambiguous instead of guessed.
+ */
+const LOCAL_BOOKING_PAYMENT_METHODS = new Set(['wallet', 'cash', 'cod']);
+
+/** Round 2.10M — payment methods whose money is collected through Paymob. */
+const GATEWAY_BOOKING_PAYMENT_METHODS = new Set(['card', 'online', 'bank_transfer']);
+
+export interface CompensationOptions {
+  /**
+   * Round 2.10I/J + Round 2.10M — automated callers (saga repair) set this
+   * while automated Paymob outbound is disabled.
+   *
+   * Round 2.10M hardening: a card/gateway compensation is ALWAYS deferred —
+   * regardless of what local financial state says — because a missing local
+   * payment/webhook is not proof that Paymob did not collect the money. Any
+   * unclassifiable/ambiguous payment method is deferred too. Only a positively
+   * identified LOCAL method (wallet / cash / COD) keeps its existing local
+   * behaviour, and even then only when no captured gateway payment exists for
+   * the booking. Manual callers omit this option and are unchanged.
+   */
+  suppressGatewayOutbound?: boolean;
+}
+
+export interface CompensationResult {
+  cancelled: boolean;
+  refunded: boolean;
+  refundAmount: number;
+  /** Set when the compensation was left untouched for payment safety. */
+  deferred?: boolean;
+  /**
+   * Stable, non-sensitive deferral code:
+   *   'automated_paymob_outbound_disabled' — card/gateway payment method
+   *   'payment_method_ambiguous'           — missing/unknown/inconsistent method
+   */
+  deferredReason?: string;
+}
+
 export class BookingService {
   /**
    * Authoritative matchmaking-deadline guard.
@@ -1534,7 +1575,11 @@ export class BookingService {
    * Returns the actual outcome so callers never claim a refund that did not
    * happen. Throws on refund failure (surfaced, never swallowed).
    */
-  async compensateFailedBooking(bookingId: number, reason: string): Promise<{ cancelled: boolean; refunded: boolean; refundAmount: number }> {
+  async compensateFailedBooking(
+    bookingId: number,
+    reason: string,
+    options?: CompensationOptions,
+  ): Promise<CompensationResult> {
     const booking = await bookingRepository.findById(bookingId!);
     if (!booking) throw new NotFoundError('Booking');
     if (['cancelled', 'cancelled_with_fee'].includes(booking.booking_status)) {
@@ -1542,7 +1587,7 @@ export class BookingService {
       return { cancelled: false, refunded: false, refundAmount: 0 };
     }
 
-    return this._cancelAndFullRefund(booking, reason || CancellationReason.COMPENSATION, booking.user_id);
+    return this._cancelAndFullRefund(booking, reason || CancellationReason.COMPENSATION, booking.user_id, options);
   }
 
   /**
@@ -1585,7 +1630,78 @@ export class BookingService {
    * `_refundCODWallet` → `_emitBookingRefunded` exactly once). Never performs
    * accounting entries directly.
    */
-  private async _cancelAndFullRefund(booking: any, reason: string, actorId: number): Promise<{ cancelled: boolean; refunded: boolean; refundAmount: number }> {
+  private async _cancelAndFullRefund(
+    booking: any,
+    reason: string,
+    actorId: number,
+    options?: CompensationOptions,
+  ): Promise<CompensationResult> {
+    // Round 2.10I/J + Round 2.10M — automated outbound isolation. This check
+    // MUST run BEFORE the cancel transition: cancelling first and suppressing
+    // the refund later would cancel a paid booking without returning the money.
+    //
+    // Round 2.10M: local financial state is NOT evidence of non-payment. While
+    // outbound is disabled, ANY card/gateway-related booking is deferred
+    // unconditionally, and any unclassifiable payment method is deferred rather
+    // than guessed. Only a POSITIVELY identified local method (wallet/cash/COD)
+    // with no captured gateway payment keeps its existing local behaviour.
+    if (options?.suppressGatewayOutbound === true) {
+      const storedMethod = booking.payment_method == null ? '' : String(booking.payment_method);
+      const isGatewayMethod = GATEWAY_BOOKING_PAYMENT_METHODS.has(storedMethod);
+      const isLocalMethod = LOCAL_BOOKING_PAYMENT_METHODS.has(storedMethod);
+
+      if (!isLocalMethod) {
+        // Card/gateway OR missing/unknown method → defer before ANY cancel,
+        // refund, accounting event or financial mutation. `isGatewayMethod`
+        // only selects the more specific log reason.
+        const deferredReason = isGatewayMethod
+          ? 'automated_paymob_outbound_disabled'
+          : 'payment_method_ambiguous';
+        log.warn(
+          {
+            bookingId: booking.id,
+            reason,
+            paymentMethodClassification: isGatewayMethod ? 'gateway' : 'ambiguous',
+            deferredReason,
+          },
+          'Automated Paymob outbound disabled — compensation deferred before cancellation (no cancel, no refund)',
+        );
+        return {
+          cancelled: false,
+          refunded: false,
+          refundAmount: 0,
+          deferred: true,
+          deferredReason,
+        };
+      }
+
+      // Positively identified local method — still require CONSISTENCY with the
+      // captured payment records. A booking labelled wallet/cash whose money
+      // was actually captured through a gateway cannot be compensated locally.
+      const capturedRows = await bookingDataRepository.findCapturedPaymentMethodsForBooking(booking.id);
+      const hasGatewayCapture = (capturedRows as any[]).some((row) =>
+        GATEWAY_BOOKING_PAYMENT_METHODS.has(String(row?.payment_method ?? '')),
+      );
+      if (hasGatewayCapture) {
+        log.warn(
+          {
+            bookingId: booking.id,
+            reason,
+            paymentMethodClassification: 'inconsistent',
+            deferredReason: 'payment_method_ambiguous',
+          },
+          'Automated Paymob outbound disabled — compensation deferred (payment method inconsistent with captured payments)',
+        );
+        return {
+          cancelled: false,
+          refunded: false,
+          refundAmount: 0,
+          deferred: true,
+          deferredReason: 'payment_method_ambiguous',
+        };
+      }
+    }
+
     // LAYER B — provider/saga full refunds must not run while the booking's
     // entitlements are reserved by an active settlement (COD always reverses the
     // recognised economics, so the guard applies before the cancel transition).
