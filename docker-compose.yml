@@ -50,12 +50,7 @@ services:
       start_period: 30s
     volumes:
       - mysql_data:/var/lib/mysql
-      - type: bind
-        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/mysql
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: false
+      - ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/mysql:/run/secrets:ro
     command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     deploy:
       resources:
@@ -119,12 +114,7 @@ services:
       retries: 3
     volumes:
       - redis_data:/data
-      - type: bind
-        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/redis
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: false
+      - ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/redis:/run/secrets:ro
     deploy:
       resources:
         limits:
@@ -238,12 +228,7 @@ services:
     volumes:
       - ./backend/uploads:/app/uploads
       - backend_backups:/app/backups
-      - type: bind
-        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/backend
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: false
+      - ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/backend:/run/secrets:ro
     deploy:
       resources:
         limits:
@@ -290,12 +275,7 @@ services:
       - prometheus_data:/prometheus
       # CZ-035-B: only Prometheus receives the metrics token, via the existing
       # credentials_file mechanism. The file is bind-mounted read-only.
-      - type: bind
-        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/prometheus
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: false
+      - ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/prometheus:/run/secrets:ro
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -321,12 +301,7 @@ services:
     volumes:
       - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - grafana_data:/var/lib/grafana
-      - type: bind
-        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/grafana
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: false
+      - ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/grafana:/run/secrets:ro
     depends_on:
       - prometheus
     profiles:
