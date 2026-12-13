@@ -34,6 +34,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      # The CLI handoff tests spawn backend/scripts/migrate.js and seed.js,
+      # which import mysql2. Install backend dependencies in this job too.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --ignore-scripts
 
       - name: Run G4 Node tests as the default runner user
         run: |
