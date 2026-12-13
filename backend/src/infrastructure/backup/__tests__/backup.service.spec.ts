@@ -938,6 +938,24 @@ describe('buildDumpArgs', () => {
     expect(args.indexOf('--ssl')).toBeGreaterThan(args.indexOf('--events'));
     expect(args.indexOf('--ssl')).toBeLessThan(args.indexOf('--host=db.internal'));
   });
+
+  it('prepends the protected option file before every other argument', () => {
+    const optionFile = '/tmp/cz-backup-cred-test/client.cnf';
+    const args = service.buildDumpArgs(db, [], optionFile);
+
+    expect(args[0]).toBe(`--defaults-extra-file=${optionFile}`);
+    expect(args.filter((arg) => arg.startsWith('--defaults-extra-file='))).toHaveLength(1);
+    expect(args.slice(1)).toEqual([
+      '--single-transaction',
+      '--routines',
+      '--triggers',
+      '--events',
+      '--host=db.internal',
+      '--port=3306',
+      '--user=courtzon_backup',
+      'courtzon_v3',
+    ]);
+  });
 });
 
 describe('parseRequireSidecar', () => {

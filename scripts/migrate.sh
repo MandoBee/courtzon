@@ -24,6 +24,42 @@ fi
 # shellcheck source=../backend/scripts/migration-guard.sh
 source "$GUARD_FILE"
 
+# CZ-035-B: when this runner is invoked outside the backend entrypoint, load
+# the same file secret implementation. The entrypoint already loaded it, so
+# this is a no-op for those variables.
+SECRET_LOADER="$PROJECT_ROOT/backend/scripts/load-file-secrets.sh"
+if [ ! -f "$SECRET_LOADER" ]; then
+  SECRET_LOADER="$SCRIPT_DIR/load-file-secrets.sh"
+fi
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ] && [ -z "${COURTZON_SECRET_ROOT:-}" ]; then
+  echo "ERROR: CZ_REQUIRE_FILE_SECRETS=1 requires COURTZON_SECRET_ROOT" >&2
+  exit 1
+fi
+if [ -n "${COURTZON_SECRET_ROOT:-}" ]; then
+  if [ ! -r "$SECRET_LOADER" ]; then
+    echo "ERROR: secret loader not found: $SECRET_LOADER" >&2
+    exit 1
+  fi
+  . "$SECRET_LOADER"
+  : "${DB_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_password}"
+  cz_load_file_secret DB_PASSWORD
+  # CZ-035-B (G4-04): the secret is now held in this shell; close the inherited
+  # descriptor before the mysql client or any helper is started.
+  cz_close_inherited_secret_fd DB_PASSWORD || exit 1
+fi
+
+# CZ-035-B (F1/F8): delegated handoff self-check invoked by
+# `migrate.js --check-secrets-only`. The loader above has already resolved the
+# secret through the same contract used at runtime (inherited descriptor or
+# validated file); no database connection is opened.
+for _cz_arg in "$@"; do
+  if [ "$_cz_arg" = "--check-secrets-only" ]; then
+    echo "SECRET_MODE_OK"
+    exit 0
+  fi
+done
+unset _cz_arg
+
 DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-3306}"
 DB_USER="${DB_USER:-root}"
@@ -66,11 +102,14 @@ else
 fi
 
 mysql() {
-  "$MYSQL_BIN" "$@"
+  if [ -n "$DB_PASSWORD" ]; then
+    MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" "$@"
+  else
+    "$MYSQL_BIN" "$@"
+  fi
 }
 
 MYSQL_OPTS="-h $DB_HOST -P $DB_PORT -u $DB_USER $DB_TLS_CLI_ARGS"
-[ -n "$DB_PASSWORD" ] && MYSQL_OPTS="$MYSQL_OPTS -p$DB_PASSWORD"
 MYSQL="$MYSQL_OPTS $DB_NAME"
 MYSQL_ADMIN="$MYSQL_OPTS"
 

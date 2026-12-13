@@ -11,10 +11,23 @@ import https from 'https';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_DIR = path.resolve(__dirname, '..');
 const ROOT = path.resolve(BACKEND_DIR, '..');
+
+// CZ-035-B: resolve required secrets before any DB/Redis connection.
+try {
+  applyCliSecrets(process.env, [
+    { key: 'DB_PASSWORD', required: true },
+    { key: 'REDIS_PASSWORD', required: true },
+  ]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
 
 // ── Config ────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -28,6 +41,7 @@ const DB_USER = process.env.DB_USER || 'root';
 const DB_PASS = process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '';
 const REDIS_HOST = process.env.REDIS_HOST || 'localhost';
 const REDIS_PORT = parseInt(process.env.REDIS_PORT || '6379', 10);
+const REDIS_PASSWORD = process.env.REDIS_PASSWORD || '';
 const UPLOAD_DIR = path.join(BACKEND_DIR, 'uploads');
 
 // ── State ─────────────────────────────────────────────────────────
@@ -111,14 +125,27 @@ hdr('3. Redis');
 
 try {
   const net = await import('net');
-  const redis = await new Promise((resolve) => {
-    const s = net.createConnection(REDIS_PORT, REDIS_HOST, () => { s.write('PING\r\n'); });
-    s.on('data', d => { s.destroy(); resolve(d.toString()); });
+  // CZ-035-B: authenticate without exposing the secret on a command line.
+  // AUTH and PING are sent as a RESP pipeline; the password never appears in
+  // this process's argv.
+  const resp = (parts) =>
+    `*${parts.length}\r\n` +
+    parts.map((p) => `$${Buffer.byteLength(String(p))}\r\n${p}\r\n`).join('');
+  const reply = await new Promise((resolve) => {
+    const s = net.createConnection(REDIS_PORT, REDIS_HOST, () => {
+      s.write(REDIS_PASSWORD ? resp(['AUTH', REDIS_PASSWORD]) + resp(['PING']) : resp(['PING']));
+    });
+    let buf = '';
+    s.on('data', (d) => {
+      buf += d.toString();
+      if (buf.includes('+PONG')) { s.destroy(); resolve('PONG'); }
+      else if (buf.startsWith('-') || buf.includes('\r\n-')) { s.destroy(); resolve(buf.trim()); }
+    });
     s.on('error', () => resolve(''));
     setTimeout(() => { s.destroy(); resolve(''); }, 3000);
   });
-  if (redis.includes('PONG')) ok('Redis PING');
-  else info('Redis check skipped (use /health/ready for Redis)');
+  if (reply === 'PONG') ok(`Redis PING${REDIS_PASSWORD ? ' (authenticated)' : ' (no password configured)'}`);
+  else info(`Redis check skipped: ${reply || 'no response'} (use /health/ready for Redis)`);
 } catch { info('Redis check skipped'); }
 
 // ── 4. Marketplace API Endpoints ──────────────────────────────────

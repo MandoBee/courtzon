@@ -13,6 +13,32 @@
 set -euo pipefail
 
 #####################################################################
+# CZ-035-B: required-mode secret validation before any connection
+#####################################################################
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+SECRET_LOADER="$SCRIPT_DIR/../backend/scripts/load-file-secrets.sh"
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ] && [ -z "${COURTZON_SECRET_ROOT:-}" ]; then
+  echo "ERROR: CZ_REQUIRE_FILE_SECRETS=1 requires COURTZON_SECRET_ROOT" >&2
+  exit 1
+fi
+if [ -n "${COURTZON_SECRET_ROOT:-}" ]; then
+  if [ ! -r "$SECRET_LOADER" ]; then
+    echo "ERROR: secret loader not found: $SECRET_LOADER" >&2
+    exit 1
+  fi
+  . "$SECRET_LOADER"
+  : "${DB_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_password}"
+  : "${REDIS_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/redis_password}"
+  cz_load_file_secret DB_PASSWORD
+  cz_load_file_secret REDIS_PASSWORD
+fi
+DB_PASS="${DB_PASSWORD:-${DB_PASS:-}}"
+if [ "${1:-}" = "--check-secrets-only" ]; then
+  echo "SECRET_MODE_OK"
+  exit 0
+fi
+
+#####################################################################
 # Configuration
 #####################################################################
 : "${FRONTEND_URL:-http://localhost:5173}"
@@ -24,6 +50,7 @@ set -euo pipefail
 : "${DB_PASS:-}"
 : "${REDIS_HOST:-localhost}"
 : "${REDIS_PORT:-6379}"
+: "${REDIS_PASSWORD:-}"
 : "${UPLOAD_DIR:-./backend/uploads}"
 
 FAIL=0
@@ -68,13 +95,15 @@ fi
 #####################################################################
 hdr "2. Database"
 
-if [ -n "$DB_PASS" ]; then
-  MYSQL_CMD="mysql -h ${DB_HOST} -P ${DB_PORT} -u ${DB_USER} -p${DB_PASS} ${DB_NAME} -N -e"
-else
-  MYSQL_CMD="mysql -h ${DB_HOST} -P ${DB_PORT} -u ${DB_USER} ${DB_NAME} -N -e"
-fi
+mysql_query() {
+  if [ -n "$DB_PASS" ]; then
+    MYSQL_PWD="$DB_PASS" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" -N -e "$@"
+  else
+    mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" -N -e "$@"
+  fi
+}
 
-TABLE_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${DB_NAME}';" 2>/dev/null || echo "0")
+TABLE_COUNT=$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${DB_NAME}';" 2>/dev/null || echo "0")
 if [ "$TABLE_COUNT" -ge 150 ]; then
   pass "Database schema — ${TABLE_COUNT} tables (expected ≥150)"
 else
@@ -82,7 +111,7 @@ else
 fi
 
 # Roles
-ROLE_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM roles;" 2>/dev/null || echo "0")
+ROLE_COUNT=$(mysql_query "SELECT COUNT(*) FROM roles;" 2>/dev/null || echo "0")
 if [ "$ROLE_COUNT" -ge 8 ]; then
   pass "Roles — ${ROLE_COUNT} (expected ≥8)"
 else
@@ -90,7 +119,7 @@ else
 fi
 
 # Super admin permissions
-SA_PERMS=$($MYSQL_CMD "SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id WHERE r.slug='super_admin';" 2>/dev/null || echo "0")
+SA_PERMS=$(mysql_query "SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id WHERE r.slug='super_admin';" 2>/dev/null || echo "0")
 if [ "$SA_PERMS" -ge 500 ]; then
   pass "Super admin permissions — ${SA_PERMS} (expected ≥500)"
 else
@@ -98,7 +127,7 @@ else
 fi
 
 # Countries
-CC_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM countries;" 2>/dev/null || echo "0")
+CC_COUNT=$(mysql_query "SELECT COUNT(*) FROM countries;" 2>/dev/null || echo "0")
 if [ "$CC_COUNT" -ge 1 ]; then
   pass "Countries — ${CC_COUNT}"
 else
@@ -106,7 +135,7 @@ else
 fi
 
 # Sports
-SP_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM sports;" 2>/dev/null || echo "0")
+SP_COUNT=$(mysql_query "SELECT COUNT(*) FROM sports;" 2>/dev/null || echo "0")
 if [ "$SP_COUNT" -ge 1 ]; then
   pass "Sports — ${SP_COUNT}"
 else
@@ -119,7 +148,16 @@ fi
 hdr "3. Redis"
 
 if command -v redis-cli &>/dev/null; then
-  if redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" ping 2>/dev/null | grep -q PONG; then
+  # CZ-035-B: REDISCLI_AUTH keeps the secret out of the process argument list
+  # (never use `redis-cli -a` here; it exposes the password in `ps`).
+  redis_ping() {
+    if [ -n "${REDIS_PASSWORD}" ]; then
+      REDISCLI_AUTH="${REDIS_PASSWORD}" redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" ping 2>/dev/null
+    else
+      redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" ping 2>/dev/null
+    fi
+  }
+  if redis_ping | grep -q PONG; then
     pass "Redis PING"
   else
     fail "Redis PING"
@@ -254,14 +292,14 @@ fi
 #####################################################################
 hdr "10. Marketplace Data"
 
-PROD_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM products;" 2>/dev/null || echo "0")
+PROD_COUNT=$(mysql_query "SELECT COUNT(*) FROM products;" 2>/dev/null || echo "0")
 if [ "$PROD_COUNT" -ge 1 ]; then
   pass "Products table has data — ${PROD_COUNT} rows"
 else
   echo "  INFO  Products table empty (${PROD_COUNT} rows) — seed if needed"
 fi
 
-CAT_COUNT=$($MYSQL_CMD "SELECT COUNT(*) FROM product_categories;" 2>/dev/null || echo "0")
+CAT_COUNT=$(mysql_query "SELECT COUNT(*) FROM product_categories;" 2>/dev/null || echo "0")
 if [ "$CAT_COUNT" -ge 1 ]; then
   pass "Product categories — ${CAT_COUNT}"
 else

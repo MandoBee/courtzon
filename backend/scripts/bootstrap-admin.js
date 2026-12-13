@@ -30,15 +30,26 @@
 
 import mysql from 'mysql2/promise';
 import { pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
-import { loadFileEnv, envFrom } from './load-file-env.js';
-
-const fileEnv = loadFileEnv([
-  resolve(process.cwd(), '.env'),
-]);
+import { resolveBootstrapSecrets } from './bootstrap-secret-mode.js';
 
 function env(key, fallback) {
-  return envFrom(fileEnv, key, fallback);
+  return process.env[key] ?? fallback;
+}
+
+const bootstrapSecrets = resolveBootstrapSecrets(process.env);
+if (!bootstrapSecrets.ok) {
+  console.error(bootstrapSecrets.error);
+  process.exit(1);
+}
+if (bootstrapSecrets.dbPassword) {
+  process.env.DB_PASSWORD = bootstrapSecrets.dbPassword;
+}
+if (bootstrapSecrets.adminPassword) {
+  process.env.SUPER_ADMIN_PASSWORD = bootstrapSecrets.adminPassword;
+}
+if (process.argv.includes('--check-secrets-only')) {
+  console.log('SECRET_MODE_OK');
+  process.exit(0);
 }
 
 const CONFIRM_FLAGS = {

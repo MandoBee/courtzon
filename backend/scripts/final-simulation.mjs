@@ -25,9 +25,27 @@ import { pbkdf2Sync, randomBytes, createHmac } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
+
+// CZ-035-B: resolve required credentials before creating output artifacts or
+// opening a DB/payment connection.
+try {
+  applyCliSecrets(process.env, [
+    { key: 'DB_PASSWORD', required: true },
+    {
+      key: 'PAYMOB_HMAC_SECRET',
+      required: process.env.PAYMENT_GATEWAY_PROVIDER === 'paymob',
+    },
+  ]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
+
 const OUT_DIR = resolve(ROOT, 'test-results/simulation');
 mkdirSync(OUT_DIR, { recursive: true });
 
@@ -787,11 +805,12 @@ async function simulateCardPayment(paymentId, { success = true, amountCents = nu
     obj.is_standalone_payment, obj.is_voided, obj.order.id, obj.owner, obj.pending,
     obj.source_data.pan, obj.source_data.sub_type, obj.source_data.type, obj.success,
   ].map((v) => v ?? '').join('');
-  const secret = process.env.PAYMOB_HMAC_SECRET || await (async () => {
+  let secret = process.env.PAYMOB_HMAC_SECRET;
+  if (!secret && process.env.CZ_REQUIRE_FILE_SECRETS !== '1') {
     const envTxt = readFileSync(resolve(ROOT, '.env'), 'utf8');
     const line = envTxt.split(/\r?\n/).find((l) => l.startsWith('PAYMOB_HMAC_SECRET='));
-    return line ? line.slice('PAYMOB_HMAC_SECRET='.length).trim() : '';
-  })();
+    secret = line ? line.slice('PAYMOB_HMAC_SECRET='.length).trim() : '';
+  }
   if (!secret) throw new Error('PAYMOB_HMAC_SECRET unavailable for webhook simulation');
   const sig = createHmac('sha512', secret).update(concat).digest('hex');
   const res = await api('POST', `/payments/webhook?hmac=${sig}`, null, { type: 'TRANSACTION', obj });

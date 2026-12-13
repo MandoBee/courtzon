@@ -1,0 +1,22 @@
+# CZ-035-B: production-like validation override.
+#
+# This file ONLY turns on required-file mode. It does not add secret values,
+# does not change service identities, and does not reference the production
+# Redis volume. Never apply it on a workstation that does not have the
+# owner-provisioned secret files.
+#
+# Usage (after the owner provisions files):
+#   sh scripts/compose-with-preflight.sh \
+#     -f docker-compose.yml -f docker-compose.production-like.yml up -d
+# Direct `docker compose` bypasses the mandatory preflight; do not use it for
+# production-like validation.
+services:
+  mysql:
+    environment:
+      CZ_REQUIRE_FILE_SECRETS: "1"
+  redis:
+    environment:
+      CZ_REQUIRE_FILE_SECRETS: "1"
+  backend:
+    environment:
+      CZ_REQUIRE_FILE_SECRETS: "1"

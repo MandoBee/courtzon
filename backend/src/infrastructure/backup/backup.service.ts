@@ -26,6 +26,11 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { X509Certificate, createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { createModuleLogger } from '../../shared/utils/logger.js';
+import {
+  buildDumpChildEnv,
+  createDumpOptionFile,
+  type DumpCredentialFile,
+} from './dump-credentials.js';
 
 const log = createModuleLogger('backup');
 
@@ -116,6 +121,14 @@ export interface BackupResult {
   integrity: 'ok' | 'degraded';
   s3: 'skipped' | 'succeeded' | 'partial' | 'failed';
   s3Error?: string;
+  /**
+   * CZ-035-B (G4-03) credential-file lifecycle:
+   *   not-created — no database password / no option file
+   *   removed     — the 0700 directory was CONFIRMED absent (lstat ENOENT)
+   *   retained    — deletion failed or could not be confirmed; manual cleanup
+   *   preserved   — child closure was not confirmed (failure path only)
+   */
+  credentialCleanup: 'not-created' | 'removed' | 'retained' | 'preserved';
 }
 
 export class BackupConfigurationError extends Error {
@@ -877,8 +890,14 @@ export function createBackupSizeLimiter(maxBytes: number, initialBytes = 0): Tra
   });
 }
 
-export function buildDumpArgs(db: BackupIdentity, tlsCliArgs: string[] = []): string[] {
+export function buildDumpArgs(
+  db: BackupIdentity,
+  tlsCliArgs: string[] = [],
+  optionFilePath?: string,
+): string[] {
   return [
+    // MySQL/MariaDB require --defaults-extra-file to be the FIRST argument.
+    ...(optionFilePath ? [`--defaults-extra-file=${optionFilePath}`] : []),
     '--single-transaction',
     '--routines',
     '--triggers',
@@ -891,6 +910,10 @@ export function buildDumpArgs(db: BackupIdentity, tlsCliArgs: string[] = []): st
   ];
 }
 
+interface DumpStreamOutcome {
+  credentialCleanup: 'not-created' | 'removed' | 'retained' | 'preserved';
+}
+
 async function streamDumpToFile(
   tmpPath: string,
   db: BackupIdentity,
@@ -898,7 +921,7 @@ async function streamDumpToFile(
   key: Buffer,
   lock: BackupLockHandle,
   maxBackupBytes: number,
-): Promise<void> {
+): Promise<DumpStreamOutcome> {
   const nonce = randomBytes(GCM_NONCE_BYTES);
   const header = Buffer.concat([GCM_MAGIC, nonce]);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
@@ -908,6 +931,11 @@ async function streamDumpToFile(
   }
 
   let child: ChildProcess | null = null;
+  const outcome: DumpStreamOutcome = { credentialCleanup: 'not-created' };
+  // CZ-035-B (G4-03): the credential file may be removed only after the child
+  // is CONFIRMED closed. It starts true because no child exists yet.
+  let credentials: DumpCredentialFile | null = null;
+  let credentialsSafeToRemove = true;
   let gzip: ReturnType<typeof createGzip> | null = null;
   let out: ReturnType<typeof createWriteStream> | null = null;
   let closed = false;
@@ -916,9 +944,18 @@ async function streamDumpToFile(
   try {
     writeFileSync(tmpPath, header, { mode: 0o600 });
 
-    child = spawn('mysqldump', buildDumpArgs(db, tlsCliArgs), {
+    // CZ-035-B (G4-03): the password goes through a 0600 option file, never
+    // MYSQL_PWD, and the child receives only the explicit non-secret allowlist
+    // instead of the backend process environment.
+    if (db.password) {
+      credentials = createDumpOptionFile(db.password);
+      // Pessimistic until cleanup is confirmed; an early throw keeps this.
+      outcome.credentialCleanup = 'retained';
+    }
+
+    child = spawn('mysqldump', buildDumpArgs(db, tlsCliArgs, credentials?.path), {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, MYSQL_PWD: db.password },
+      env: buildDumpChildEnv(),
     });
 
     const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -966,6 +1003,8 @@ async function streamDumpToFile(
       throw new Error(`Unexpected GCM authentication tag length: ${tag.length}`);
     }
     appendFileSync(tmpPath, tag);
+
+    return outcome;
   } catch (error) {
     let childClosed = child === null || closed;
     if (child !== null && !closed) {
@@ -976,6 +1015,9 @@ async function streamDumpToFile(
       }
     }
 
+    // CZ-035-B (G4-03): the credential file may still be needed by a live child.
+    credentialsSafeToRemove = childClosed;
+
     const closedResults = await Promise.all([
       awaitStreamClose(out, STREAM_CLOSE_TIMEOUT_MS),
       awaitStreamClose(gzip, STREAM_CLOSE_TIMEOUT_MS),
@@ -985,10 +1027,27 @@ async function streamDumpToFile(
     const streamsClosed = closedResults.every(Boolean);
 
     if (shouldPreserveArtifacts(childClosed, streamsClosed)) {
+      if (!credentialsSafeToRemove && credentials) {
+        // Path only. The directory is 0700 and client.cnf is 0600; its content
+        // is never read, logged or returned.
+        log.error(
+          {
+            event: 'backup.credential_directory_preserved',
+            credentialDirectory: credentials.directory,
+            childPid: child?.pid ?? null,
+          },
+          'mysqldump closure was not confirmed; the protected credential directory was preserved. ' +
+            'After confirming that no mysqldump process is still running, remove that directory manually',
+        );
+      }
+
       throw new BackupCleanupUnsafeError(
         'Backup cleanup is unsafe ' +
           `(mysqldump closed=${childClosed}, streams closed=${streamsClosed}). ` +
-          `The temporary file and the lock were preserved for manual recovery: ${tmpPath}`,
+          `The temporary file and the lock were preserved for manual recovery: ${tmpPath}` +
+          (!credentialsSafeToRemove && credentials
+            ? `. The protected credential directory was also preserved: ${credentials.directory}`
+            : ''),
         tmpPath,
         { cause: error },
       );
@@ -1002,6 +1061,33 @@ async function streamDumpToFile(
     throw error;
   } finally {
     if (removeLostListener) removeLostListener();
+
+    if (credentials) {
+      if (!credentialsSafeToRemove) {
+        // BackupCleanupUnsafeError path: the child may still need the file.
+        outcome.credentialCleanup = 'preserved';
+      } else {
+        const cleanup = credentials.cleanup();
+        if (cleanup.ok) {
+          outcome.credentialCleanup = 'removed';
+        } else {
+          // Never fail the backup because of this. The artifact may already be
+          // valid; the 0700 directory is the only residual. Safe metadata only.
+          outcome.credentialCleanup = 'retained';
+          log.error(
+            {
+              event: 'backup.credential_cleanup_failed',
+              credentialDirectory: credentials.directory,
+              errorCode: cleanup.errorCode ?? null,
+              errorName: cleanup.errorName ?? null,
+            },
+            'The mysqldump credential directory could not be confirmed removed. ' +
+              'The backup artifact is unaffected; the directory is 0700 and the option file 0600. ' +
+              'Remove it manually only after confirming that no mysqldump process is running',
+          );
+        }
+      }
+    }
   }
 }
 
@@ -1519,7 +1605,14 @@ async function performBackup(): Promise<BackupResult> {
 
     log.info({ database: db.database, dir: BACKUP_DIR }, 'Starting encrypted database backup');
 
-    await streamDumpToFile(tmpPath, db, tls.cliArgs, key, lock, maxBackupBytes);
+    const dumpOutcome = await streamDumpToFile(
+      tmpPath,
+      db,
+      tls.cliArgs,
+      key,
+      lock,
+      maxBackupBytes,
+    );
 
     if (!lock.isOwned()) {
       throw new BackupLockError(
@@ -1560,6 +1653,7 @@ async function performBackup(): Promise<BackupResult> {
       sidecarPath,
       integrity,
       s3: 'skipped',
+      credentialCleanup: dumpOutcome.credentialCleanup,
     };
     log.info(
       { path: finalPath, sha256: localSha256, integrity },
@@ -1664,7 +1758,21 @@ export async function runDatabaseBackup(): Promise<void> {
       integrity: result.integrity,
       s3: result.s3,
       s3Error: result.s3Error,
+      credentialCleanup: result.credentialCleanup,
     },
     'Backup job finished',
   );
+
+  if (result.credentialCleanup === 'retained') {
+    // Operational error, not a backup failure: throwing here would mark the
+    // BullMQ job failed and could trigger a duplicate backup. The detailed
+    // directory path was already logged as backup.credential_cleanup_failed.
+    log.error(
+      {
+        event: 'backup.credential_cleanup_incomplete',
+        localPath: result.localPath,
+      },
+      'Backup completed but the mysqldump credential directory was retained; manual cleanup is required',
+    );
+  }
 }

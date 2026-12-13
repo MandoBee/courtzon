@@ -64,7 +64,7 @@ The dump client reuses the same policy as the application and the migration runn
 | `require` | `--ssl --skip-ssl-verify-server-cert` |
 | `verify-ca` | `--ssl --ssl-ca=<DB_TLS_CA_PATH> --ssl-verify-server-cert` |
 
-`DB_TLS_MODE` must be set outside a local environment; an unset or unclassifiable environment fails the job rather than defaulting to plaintext. `verify-ca` requires a readable PEM CA. The database password is passed only through `MYSQL_PWD`.
+`DB_TLS_MODE` must be set outside a local environment; an unset or unclassifiable environment fails the job rather than defaulting to plaintext. `verify-ca` requires a readable PEM CA. The in-process backup passes the database password through a protected `0600` MySQL option file, never `MYSQL_PWD`; other documented client paths use `MYSQL_PWD` only where explicitly stated.
 
 ### Local sidecar integrity
 
@@ -899,6 +899,170 @@ All backup results are written to `backups/backup.log`:
 [2026-06-24 01:00:45] [INFO] Backup completed successfully: /opt/courtzon/backups/courtzon_courtzon_v2_20260624_010000.sql.gz (234.56 MB)
 [2026-06-24 01:00:46] [INFO] Auto-rotation: removed 2 backup(s) older than 30 days
 ```
+
+### Preserved mysqldump credential directories
+
+> **IMPLEMENTED IN SOURCE — NOT YET DEPLOYED OR PRODUCTION-VERIFIED.**
+>
+> The G4-03 source remediation is present on the current branch and is covered by focused unit tests. The backup service now passes the dump password through a protected `0600` option file, does not use `MYSQL_PWD` for that child, gives the child a minimal environment allowlist, and uses closure-gated credential cleanup. The `credentialCleanup` result, `listCredentialDirectories()` helper, and `cz-backup-cred-*` lifecycle exist in source.
+>
+> This has **not** been deployed to production and has **not** been independently verified against a deployed build. Do not assume the deployed production service has these behaviors until the G4-03 build is deployed and verified.
+
+The procedure below applies only after the G4-03 build is deployed and independently verified. Until then, do not execute it against a deployed environment.
+
+The in-process backup removes the option-file directory only after it confirms the child is closed and the directory is absent. If cleanup cannot be confirmed, it preserves the directory and logs `backup.credential_cleanup_failed`, `backup.credential_directory_preserved`, or `backup.credential_cleanup_incomplete`, with `credentialCleanup: 'retained'` in `BackupResult`.
+
+Never delete these directories automatically or by age. Once G4-03 is verified in the deployed build, use the exact absolute path returned by `listCredentialDirectories()` and follow the procedure below.
+
+#### 1. Stop every mechanism that can start a backup
+
+Keep all backup producers disabled until deletion and final absence verification are complete:
+
+- the BullMQ `database_backup` worker/scheduler (or the backend process that registers it);
+- the host cron entry that runs `scripts/backup-cron.sh`;
+- any manual or automated trigger that can enqueue `database_backup`.
+
+Record the previous state before disabling them.
+
+#### 2. Confirm that no backup is running and that the lock is absent
+
+The in-process backup holds `${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock` for the whole operation. If the lock exists, stop and do not delete anything. Also check the backend logs for an active `database_backup` job; wait for it to finish before continuing.
+
+#### 3. Discover the exact directory (after verified G4-03 deployment only)
+
+`listCredentialDirectories()` exists in the G4-03 source. It is available in a deployed build only after that build is installed and verified. Run inside the backend environment (the image includes Node):
+
+```bash
+cd /app
+node --input-type=module -e "
+import { listCredentialDirectories } from './dist/infrastructure/backup/dump-credentials.js';
+for (const entry of listCredentialDirectories()) console.log(entry.directory);
+"
+```
+
+In a repository checkout, use `./backend/dist/infrastructure/backup/dump-credentials.js`. Copy one exact absolute path. Never use a wildcard or an age-based rule.
+
+#### 4. Run the cleanup procedure (after verified deployment only)
+
+These instructions become applicable only after the G4-03 build is deployed and independently verified. Run as **root** in the **same PID namespace** as the backend (for a container, `docker exec -u 0 courtzon-backend sh`). Set `CRED_DIR` to the exact path from step 3.
+
+```sh
+#!/bin/sh
+# CZ-035-B G4-03 procedure. Run only after the G4-03 build has been deployed
+# and independently verified.
+# Run as root in the same PID namespace as the backend. Keep backup workers/cron
+# disabled until this procedure and the final absence check have completed.
+set -u
+
+CRED_DIR=${CRED_DIR:-}
+case "$CRED_DIR" in
+  /*) ;;
+  *) echo "REFUSE: absolute CRED_DIR required" >&2; exit 2 ;;
+esac
+
+if [ ! -d "$CRED_DIR" ] || [ -L "$CRED_DIR" ]; then
+  echo "REFUSE: not a real credential directory: $CRED_DIR" >&2
+  exit 2
+fi
+
+OPTION_FILE="$CRED_DIR/client.cnf"
+
+# 1) Never clean while the backup lock is present.
+if [ -e "${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock" ]; then
+  echo "REFUSE: backup lock present — do not delete" >&2
+  exit 3
+fi
+
+# 2) PRIMARY detection: NUL-delimited argv from /proc, exact complete argument.
+#    Prints matching PIDs only; never prints argv, command lines or file contents.
+#    Exit: 0 = no match; 1 = match; 2 = inspection unavailable/inconclusive.
+node -e '
+const fs = require("fs");
+const expected = "--defaults-extra-file=" + process.argv[1];
+
+if (typeof process.geteuid === "function" && process.geteuid() !== 0) {
+  console.error("REFUSE: root is required in the backend PID namespace");
+  process.exit(2);
+}
+
+let pids;
+try {
+  pids = fs.readdirSync("/proc").filter((n) => /^[0-9]+$/.test(n));
+} catch {
+  console.error("REFUSE: cannot enumerate /proc");
+  process.exit(2);
+}
+if (pids.length === 0) {
+  console.error("REFUSE: /proc enumeration returned no PIDs");
+  process.exit(2);
+}
+
+// Restricted visibility makes completeness unprovable: refuse.
+try {
+  const mounts = fs.readFileSync("/proc/mounts", "utf8");
+  if (/hidepid=[12]/.test(mounts)) {
+    console.error("REFUSE: /proc is mounted with hidepid; visibility is restricted");
+    process.exit(2);
+  }
+} catch {
+  console.error("REFUSE: cannot verify /proc mount options");
+  process.exit(2);
+}
+
+let matches = 0;
+for (const pid of pids) {
+  let raw;
+  try {
+    raw = fs.readFileSync(`/proc/${pid}/cmdline`);
+  } catch {
+    // Any uninspectable process makes the result inconclusive.
+    console.error(`REFUSE: cannot inspect /proc/${pid}/cmdline`);
+    process.exit(2);
+  }
+  const argv = raw.toString("utf8").split("\0").filter((s) => s.length > 0);
+  if (argv.includes(expected)) {
+    console.log(`IN_USE pid=${pid}`); // PID only, never argv
+    matches += 1;
+  }
+}
+
+process.exit(matches > 0 ? 1 : 0);
+' "$OPTION_FILE"
+rc=$?
+
+case "$rc" in
+  0) ;;
+  1) echo "REFUSE: a matching mysqldump process is still running" >&2; exit 3 ;;
+  *) echo "REFUSE: process inspection unavailable or inconclusive" >&2; exit 2 ;;
+esac
+
+# 3) Delete only the exact approved path.
+rm -rf -- "$CRED_DIR"
+
+# 4) Confirm absence with lstat: only ENOENT confirms removal.
+node -e '
+const fs = require("fs");
+try {
+  fs.lstatSync(process.argv[1]);
+  process.exit(1);
+} catch (e) {
+  process.exit(e && e.code === "ENOENT" ? 0 : 2);
+}
+' "$CRED_DIR"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "ALERT: credential directory is not confirmed absent" >&2
+  exit 4
+fi
+
+echo "REMOVED: $CRED_DIR"
+```
+
+`ps -ww -eo pid=,args=` may be used only as a secondary cross-check; a mismatch is a reason to refuse, never to proceed.
+
+#### 5. Restore the backup mechanisms (after successful cleanup)
+
+Restore the backup worker, scheduler, and cron entries to their recorded previous state only after the cleanup procedure has completed successfully and the credential directory's absence has been positively confirmed. If the procedure refuses cleanup, process inspection is inconclusive, deletion fails, or absence cannot be confirmed, keep every backup-start mechanism disabled and escalate for investigation. Do not resume backup scheduling until the underlying condition has been resolved and it is safe to do so.
 
 ### Cron health check
 

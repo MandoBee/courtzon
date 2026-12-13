@@ -10,6 +10,16 @@
 // ============================================================================
 
 import { createPool } from 'mysql2/promise'
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js'
+
+// CZ-035-B: resolve required DB credentials before createPool can connect.
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }])
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed')
+  process.exit(1)
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly()
 
 const DB_CONFIG = {
   host: process.env.DB_HOST || process.env.MYSQL_HOST || 'localhost',

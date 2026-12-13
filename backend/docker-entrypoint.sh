@@ -1,6 +1,14 @@
 #!/bin/sh
 set -e
 
+# CZ-035-B: exporting validated secrets as inherited descriptors needs bash
+# dynamic fd allocation. Re-exec under bash when it is available (the backend
+# image installs it). Without bash the export is a no-op and unprivileged CLI
+# consumers fail closed instead of receiving an unproven value.
+if [ -z "${BASH_VERSION:-}" ] && command -v bash >/dev/null 2>&1; then
+  exec bash "$0" "$@"
+fi
+
 # ── CZ-022 explicit no-database diagnostic mode ─────────────────────
 # Only the exact value 1 activates this mode. The branch is placed before
 # EVERY database-dependent operation: migration/TLS shell libraries, MySQL
@@ -15,6 +23,12 @@ if [ "${COURTZON_NO_DB_MODE:-0}" = "1" ]; then
   # directly would only define functions and exit silently with code 0.
   exec su-exec appuser:appgroup node /app/dist/server.js
 fi
+
+# CZ-035-B: load file-based secrets before migrations and before dropping
+# privileges. The loader never prints values; it fails closed in production.
+# shellcheck source=./load-file-secrets.sh
+. /app/scripts/load-file-secrets.sh
+cz_load_file_secrets
 
 # ── Load the shared startup DB-sync policy ──────────────────────────
 # Single source of truth for COURTZON_SKIP_STARTUP_DB_SYNC. The application
@@ -117,12 +131,16 @@ if startup_db_sync_skipped; then
 else
   echo "Checking database state..."
   _PASS="${DB_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
-_MYSQL="/usr/bin/mariadb -h $DB_HOST -P $DB_PORT -u $DB_USER -p$_PASS $DB_TLS_CLI_ARGS"
-_TABLE_COUNT=$($_MYSQL -N -e \
+  # CZ-035-B: keep the password out of process arguments. MYSQL_PWD is set
+  # only for the mariadb client invoked by this function.
+  _MYSQL() {
+    MYSQL_PWD="$_PASS" /usr/bin/mariadb -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" $DB_TLS_CLI_ARGS "$@"
+  }
+_TABLE_COUNT=$(_MYSQL -N -e \
   "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DB_NAME'" 2>/dev/null)
 if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   echo "Database is empty — importing baseline schema..."
-  $_MYSQL "$DB_NAME" < /app/database/baseline/001_courtzon_v3.sql
+  _MYSQL "$DB_NAME" < /app/database/baseline/001_courtzon_v3.sql
   echo "Baseline schema imported."
 
   echo "Importing seed data..."
@@ -143,7 +161,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
       echo "ERROR: required seed artifact missing: $_CZ_SEED_FILE" >&2
       exit 1
     fi
-    $_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"
+    _MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"
   done
   # CZ-FRESH_SEED_END
   echo "Seed data imported."
@@ -191,7 +209,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
     exit 1
   fi
 
-  $_MYSQL "$DB_NAME" -e \
+  _MYSQL "$DB_NAME" -e \
     "CREATE TABLE IF NOT EXISTS migration_history (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       filename VARCHAR(255) NOT NULL,
@@ -206,7 +224,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
     )"
 
   _cz_history_count() {
-    $_MYSQL "$DB_NAME" -N -B -e \
+    _MYSQL "$DB_NAME" -N -B -e \
       "SELECT COUNT(*) FROM migration_history WHERE filename='$1';"
   }
 
@@ -219,7 +237,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
       exit 1
       ;;
     0)
-      $_MYSQL "$DB_NAME" -e \
+      _MYSQL "$DB_NAME" -e \
         "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$_CZ_BASELINE_NAME', 'up', '$_CZ_BASELINE_HASH', '$_CZ_BASELINE_KIND', 0)"
       ;;
     *)
@@ -228,7 +246,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   esac
 
   # Prove the database actually stored the fingerprint we computed.
-  _CZ_PROVENANCE=$($_MYSQL "$DB_NAME" -N -B -e \
+  _CZ_PROVENANCE=$(_MYSQL "$DB_NAME" -N -B -e \
     "SELECT CONCAT(hash, '|', hash_kind) FROM migration_history WHERE filename='$_CZ_BASELINE_NAME' AND direction='up' ORDER BY id DESC LIMIT 1;")
   if [ "$_CZ_PROVENANCE" != "$_CZ_BASELINE_HASH|$_CZ_BASELINE_KIND" ]; then
     echo "ERROR: baseline provenance could not be verified in migration_history" >&2
@@ -254,7 +272,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
           exit 1
           ;;
         0)
-          $_MYSQL "$DB_NAME" -e \
+          _MYSQL "$DB_NAME" -e \
             "INSERT IGNORE INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$fname', 'up', SHA2('$fname', 256), '$_CZ_COVERAGE_KIND', 0)"
           ;;
       esac
@@ -303,6 +321,12 @@ else
   fi # end empty/populated database branch
 fi # end single startup DB-sync gate
 # CZ-STARTUP_DB_SYNC_END
+
+# CZ-035-B: hand the descriptors of already-validated secrets to the command
+# that is about to run as appuser, so a CLI does not reopen root-only files.
+# Required mode only; no-op without bash. See load-file-secrets.sh for the
+# trust model (descriptor possession, not an environment marker).
+cz_export_secret_fds "$@"
 
 echo "Starting backend as appuser..."
 exec su-exec appuser:appgroup "$@"

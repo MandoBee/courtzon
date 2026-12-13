@@ -1,5 +1,9 @@
 name: courtzon
 
+# CZ-035-B: per-service secret files are bind-mounted read-only from
+# ${COURTZON_SECRET_ROOT}. Production must set an absolute path (for example
+# /etc/courtzon/secrets); local development defaults to
+# ./.courtzon-secrets and may keep using direct .env secrets.
 services:
   mysql:
     build:
@@ -7,19 +11,51 @@ services:
       dockerfile: Dockerfile
     container_name: courtzon-mysql
     restart: unless-stopped
+    # CZ-035-B (F2/F3): Docker executes healthchecks with the container's
+    # configured user, which is NOT the uid of the main process after the
+    # official entrypoint drops to `mysql`. The wrapper entrypoint already
+    # requires root to read `_FILE` and to gosu, so pin the container user to
+    # root explicitly instead of relying on undocumented image defaults.
+    # mysqld still runs as `mysql` after the entrypoint drops privileges.
+    user: "0:0"
     ports:
       - "127.0.0.1:${MYSQL_PUBLISH_PORT:-3307}:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # CZ-035-B: production sets MYSQL_ROOT_PASSWORD_FILE=/run/secrets/root_password.
+      # The empty local default keeps `docker compose up` usable with the legacy
+      # .env value on a developer machine.
+      MYSQL_ROOT_PASSWORD_FILE: ${MYSQL_ROOT_PASSWORD_FILE:-}
+      # Local-development fallback only. Production leaves this empty and sets
+      # MYSQL_ROOT_PASSWORD_FILE; the official entrypoint rejects both being set.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-courtzon_v3}
+      # Prevent a shared .env from accidentally creating an application user.
+      # DB_USER remains root in this phase; least-privilege is deferred.
+      MYSQL_USER: ""
+      MYSQL_PASSWORD: ""
+      # Required-file mode: the production-like override sets 1.
+      CZ_REQUIRE_FILE_SECRETS: ${CZ_REQUIRE_FILE_SECRETS:-0}
+      # CZ-035-B (F9): the in-container secret root matches the mount target and
+      # the backend's COURTZON_CONTAINER_SECRET_ROOT contract.
+      COURTZON_SECRET_ROOT: ${COURTZON_CONTAINER_SECRET_ROOT:-/run/secrets}
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      # CZ-035-B: read the password from the mounted file through a single
+      # opened descriptor and verify the kernel-resolved path, so a swapped
+      # symlink or a check-then-open race cannot substitute another file. The
+      # fallback keeps local development (direct env) working.
+      test: ['CMD-SHELL', 'f=$${COURTZON_SECRET_ROOT:-/run/secrets}/root_password; if [ -e "$$f" ]; then if [ -L "$$f" ]; then echo "MYSQL_ROOT_PASSWORD_FILE must not be a symlink" >&2; exit 1; fi; exec 3<"$$f" || { echo "MYSQL_ROOT_PASSWORD_FILE is not readable" >&2; exit 1; }; real=$$(readlink /proc/self/fd/3 2>/dev/null); if [ "$$real" != "$$f" ]; then echo "MYSQL_ROOT_PASSWORD_FILE resolved to an unexpected path" >&2; exit 1; fi; if [ ! -f /proc/self/fd/3 ]; then echo "MYSQL_ROOT_PASSWORD_FILE is not a regular file" >&2; exit 1; fi; MYSQL_PWD=$$(cat <&3; printf x); exec 3<&-; MYSQL_PWD=$${MYSQL_PWD%x}; nl=$$(printf "\nx"); nl=$${nl%x}; case "$$MYSQL_PWD" in *"$$nl") MYSQL_PWD=$${MYSQL_PWD%"$$nl"};; esac; else MYSQL_PWD="$${MYSQL_ROOT_PASSWORD:-}"; fi; [ -n "$$MYSQL_PWD" ] || { echo "MySQL password is empty" >&2; exit 1; }; export MYSQL_PWD; mysqladmin ping -h localhost -u root']
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
     volumes:
       - mysql_data:/var/lib/mysql
+      - type: bind
+        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/mysql
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     deploy:
       resources:
@@ -34,16 +70,61 @@ services:
     image: redis:7-alpine
     container_name: courtzon-redis
     restart: unless-stopped
+    # CZ-035-B (F2): Docker runs healthchecks with the container's configured
+    # user, which is not the uid of redis-server after the official entrypoint
+    # drops via setpriv. The init shell already requires root (chown, chmod,
+    # setpriv hand-off), so pin the container user to root explicitly. The
+    # server still runs as `redis`; only the short-lived init and the
+    # healthcheck run as root.
+    user: "0:0"
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    command: sh -c 'exec redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec ${REDIS_PASSWORD:+--requirepass $REDIS_PASSWORD}'
+    environment:
+      # CZ-035-B: the password is read from the mounted file. The path is not
+      # a secret; REDIS_PASSWORD is never placed in Config.Env.
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      # Local-development fallback only. Production leaves this empty; the file
+      # takes precedence whenever it exists.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # Required-file mode: production-like config sets 1; a missing or
+      # unreadable file then fails closed instead of using the direct fallback.
+      CZ_REQUIRE_FILE_SECRETS: ${CZ_REQUIRE_FILE_SECRETS:-0}
+      # CZ-035-B (F9): in-container root matches the mount target and the
+      # backend's COURTZON_CONTAINER_SECRET_ROOT contract.
+      COURTZON_SECRET_ROOT: ${COURTZON_CONTAINER_SECRET_ROOT:-/run/secrets}
+    # CZ-035-B: Redis never receives the plaintext password. The initialization
+    # shell runs as root only to prepare the ACL file: it derives a SHA-256
+    # hash from the exact bytes in the environment, writes an ACL file that
+    # contains only that hash into a dedicated tmpfs directory, hands the file
+    # to the redis user, and then executes the official image entrypoint with
+    # "redis-server" as its first argument. That triggers the upstream
+    # privilege-drop path: the entrypoint corrects /data ownership for existing
+    # root-owned AOF/RDB files and drops to redis (UID 999/GID 1000) via
+    # setpriv before scanning data. "$$" escapes Compose interpolation so every
+    # value is expanded by the container shell at runtime, never by Compose.
+    # List form is required: Compose rejects this script as a string command.
+    command:
+      - sh
+      - -c
+      - 'set -eu; if [ "$${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ] && [ -n "$${REDIS_PASSWORD:-}" ]; then echo "ERROR: direct REDIS_PASSWORD is forbidden when CZ_REQUIRE_FILE_SECRETS=1" >&2; exit 1; fi; f=$${COURTZON_SECRET_ROOT:-/run/secrets}/redis_password; if [ -e "$$f" ]; then if [ -L "$$f" ]; then echo "REDIS_PASSWORD_FILE must not be a symlink" >&2; exit 1; fi; exec 3<"$$f" || { echo "REDIS_PASSWORD_FILE is not readable" >&2; exit 1; }; real=$$(readlink /proc/self/fd/3 2>/dev/null); if [ "$$real" != "$$f" ]; then echo "REDIS_PASSWORD_FILE resolved to an unexpected path" >&2; exit 1; fi; if [ ! -f /proc/self/fd/3 ]; then echo "REDIS_PASSWORD_FILE is not a regular file" >&2; exit 1; fi; REDIS_PASSWORD=$$(cat <&3; printf x); exec 3<&-; REDIS_PASSWORD=$${REDIS_PASSWORD%x}; nl=$$(printf "\nx"); nl=$${nl%x}; case "$$REDIS_PASSWORD" in *"$$nl") REDIS_PASSWORD=$${REDIS_PASSWORD%"$$nl"};; esac; elif [ "$${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ]; then echo "REDIS_PASSWORD_FILE is required but missing" >&2; exit 1; elif [ -n "$${REDIS_PASSWORD:-}" ]; then :; else echo "REDIS_PASSWORD_FILE is missing and REDIS_PASSWORD is empty" >&2; exit 1; fi; [ -n "$$REDIS_PASSWORD" ] || { echo "Redis password is empty" >&2; exit 1; }; hash=$$(printf "%s" "$$REDIS_PASSWORD" | sha256sum | cut -d" " -f1); case "$$hash" in ""|*[!0-9a-f]*) echo "Redis ACL hash is invalid" >&2; exit 1;; esac; [ "$$(printf "%s" "$$hash" | wc -c | tr -d " ")" -eq 64 ] || { echo "Redis ACL hash length is invalid" >&2; exit 1; }; mkdir -p /run/courtzon-redis; chown redis:redis /run/courtzon-redis; chmod 700 /run/courtzon-redis; umask 077; printf "user default on #%s ~* &* +@all\n" "$$hash" > /run/courtzon-redis/users.acl; chown redis:redis /run/courtzon-redis/users.acl; chmod 600 /run/courtzon-redis/users.acl; unset REDIS_PASSWORD; exec /usr/local/bin/docker-entrypoint.sh redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec --aclfile /run/courtzon-redis/users.acl'
+    # Dedicated tmpfs for the generated ACL file. It is owned by the redis user
+    # (0700) so the dropped-privilege process can read the ACL after startup.
+    tmpfs:
+      - /run/courtzon-redis:mode=0700,size=1m
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ${REDIS_PASSWORD:+-a \"$REDIS_PASSWORD\"} ping | grep -q PONG"]
+      # REDISCLI_AUTH keeps the secret out of the process argument list.
+      test: ['CMD-SHELL', 'f=$${COURTZON_SECRET_ROOT:-/run/secrets}/redis_password; if [ -e "$$f" ]; then if [ -L "$$f" ]; then exit 1; fi; exec 3<"$$f" || exit 1; real=$$(readlink /proc/self/fd/3 2>/dev/null); if [ "$$real" != "$$f" ]; then exit 1; fi; if [ ! -f /proc/self/fd/3 ]; then exit 1; fi; p=$$(cat <&3; printf x); exec 3<&-; p=$${p%x}; nl=$$(printf "\nx"); nl=$${nl%x}; case "$$p" in *"$$nl") p=$${p%"$$nl"};; esac; elif [ "$${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ]; then exit 1; else p="$${REDIS_PASSWORD:-}"; fi; [ -n "$$p" ] || exit 1; REDISCLI_AUTH="$$p" redis-cli ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 3
     volumes:
       - redis_data:/data
+      - type: bind
+        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/redis
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     deploy:
       resources:
         limits:
@@ -79,6 +160,40 @@ services:
       DB_PORT: 3306
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      # CZ-035-B: file-based secrets. The paths are non-secret; the files are
+      # bind-mounted read-only from ${COURTZON_SECRET_ROOT}/backend. Production
+      # sets CZ_REQUIRE_FILE_SECRETS=1 so a missing file fails closed.
+      # In-container root for CLI validation. The bind source above remains the
+      # host path (COURTZON_SECRET_ROOT); inside the container files are mounted
+      # at /run/secrets.
+      COURTZON_SECRET_ROOT: ${COURTZON_CONTAINER_SECRET_ROOT:-/run/secrets}
+      SESSION_SECRET_FILE: /run/secrets/session_secret
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      PAYMOB_API_KEY_FILE: /run/secrets/paymob_api_key
+      PAYMOB_SECRET_FILE: /run/secrets/paymob_secret
+      PAYMOB_HMAC_SECRET_FILE: /run/secrets/paymob_hmac_secret
+      PAYMOB_PUBLIC_KEY_FILE: /run/secrets/paymob_public_key
+      PAYMOB_MERCHANT_ID_FILE: /run/secrets/paymob_merchant_id
+      METRICS_TOKEN_FILE: /run/secrets/metrics_token
+      # Optional feature secrets. Set the corresponding path when the
+      # feature is enabled; leave empty when it is intentionally disabled.
+      # Production paths: /run/secrets/{s3_secret_key,backup_encryption_key,
+      # db_backup_password,api_docs_token,mail_pass}.
+      S3_SECRET_KEY_FILE: ${S3_SECRET_KEY_FILE:-}
+      BACKUP_ENCRYPTION_KEY_FILE: ${BACKUP_ENCRYPTION_KEY_FILE:-}
+      DB_BACKUP_PASSWORD_FILE: ${DB_BACKUP_PASSWORD_FILE:-}
+      API_DOCS_TOKEN_FILE: ${API_DOCS_TOKEN_FILE:-}
+      MAIL_PASS_FILE: ${MAIL_PASS_FILE:-}
+      # One-time bootstrap only; the bootstrap wrapper enables it explicitly.
+      SUPER_ADMIN_PASSWORD_FILE: ${SUPER_ADMIN_PASSWORD_FILE:-}
+      # Backups are required in production unless explicitly disabled.
+      CZ_SECRET_BACKUP_ENABLED: ${CZ_SECRET_BACKUP_ENABLED:-1}
+      CZ_REQUIRE_FILE_SECRETS: ${CZ_REQUIRE_FILE_SECRETS:-0}
+      # CZ-035-B: inside the container every backend secret file is provisioned
+      # root:root (see scripts/preflight-secret-files.sh). Enforce that owner in
+      # required mode so a replaced file owned by another uid is rejected.
+      CZ_SECRET_ENFORCE_ROOT_OWNER: "1"
       APP_URL: ${APP_URL:-https://courtzon.cloud}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://www.courtzon.cloud,https://admin.courtzon.cloud}
       # Secure by default in production: relaxed rate limits / relaxed cookies /
@@ -123,6 +238,12 @@ services:
     volumes:
       - ./backend/uploads:/app/uploads
       - backend_backups:/app/backups
+      - type: bind
+        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/backend
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     deploy:
       resources:
         limits:
@@ -163,15 +284,18 @@ services:
     container_name: courtzon-prometheus
     restart: unless-stopped
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
-    # METRICS_TOKEN is provisioned as a Docker Compose secret file (not a bind-mounted host path).
-    # This avoids Docker creating a host directory when the file is missing; compose fails clearly if absent.
-    # Operator must create ./monitoring/secrets/metrics_token before starting monitoring profile.
-    secrets:
-      - metrics_token
+      # CZ-035-B: only Prometheus receives the metrics token, via the existing
+      # credentials_file mechanism. The file is bind-mounted read-only.
+      - type: bind
+        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/prometheus
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -188,14 +312,21 @@ services:
     container_name: courtzon-grafana
     restart: unless-stopped
     ports:
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: "${GRAFANA_USER:-admin}"
-      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-admin}"
+      # CZ-035-B: Grafana reads the admin password from the mounted file.
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin_password
       GF_INSTALL_PLUGINS: ""
     volumes:
       - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - grafana_data:/var/lib/grafana
+      - type: bind
+        source: ${COURTZON_SECRET_ROOT:-./.courtzon-secrets}/grafana
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       - prometheus
     profiles:
@@ -208,10 +339,6 @@ services:
 networks:
   default:
     name: courtzon
-
-secrets:
-  metrics_token:
-    file: ./monitoring/secrets/metrics_token
 
 volumes:
   mysql_data:

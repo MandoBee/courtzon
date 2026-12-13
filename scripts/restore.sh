@@ -40,4 +40,40 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
+# CZ-035-B (F-A3): --help must never require or load secrets. Forward it
+# straight to the Node engine, which prints usage before resolving secrets and
+# preserves the normal argument-validation behaviour.
+for _restore_arg in "$@"; do
+  if [ "$_restore_arg" = "--help" ]; then
+    exec node "$RESTORE_JS" "$@"
+  fi
+done
+unset _restore_arg
+
+# CZ-035-B: load the same file-secret implementation before handing control to
+# the Node restore engine. Only the secrets used by restore are loaded here.
+SECRET_LOADER="$PROJECT_DIR/backend/scripts/load-file-secrets.sh"
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ] && [ -z "${COURTZON_SECRET_ROOT:-}" ]; then
+  printf 'ERROR: CZ_REQUIRE_FILE_SECRETS=1 requires COURTZON_SECRET_ROOT\n' >&2
+  exit 1
+fi
+if [ -n "${COURTZON_SECRET_ROOT:-}" ]; then
+  if [ ! -r "$SECRET_LOADER" ]; then
+    printf 'ERROR: secret loader not found: %s\n' "$SECRET_LOADER" >&2
+    exit 1
+  fi
+  . "$SECRET_LOADER"
+  : "${DB_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_password}"
+  : "${BACKUP_ENCRYPTION_KEY_FILE:=$COURTZON_SECRET_ROOT/backend/backup_encryption_key}"
+  # CZ-035-B (F-H1): export only the non-secret file PATH variables so the Node
+  # engine resolves the exact same files. Secret values are never exported here.
+  # Caller-supplied paths are preserved by the ":=" defaults above.
+  export DB_PASSWORD_FILE BACKUP_ENCRYPTION_KEY_FILE
+  # F-M1: only the database password is loaded here (this also performs the
+  # required-mode direct-secret rejection). The Node engine resolves
+  # BACKUP_ENCRYPTION_KEY itself, and only for encrypted backup formats, so a
+  # plaintext restore no longer needs an encryption-key file.
+  cz_load_file_secret DB_PASSWORD
+fi
+
 exec node "$RESTORE_JS" "$@"

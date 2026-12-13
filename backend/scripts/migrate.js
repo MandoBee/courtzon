@@ -2,14 +2,43 @@
 // Canonical migration entry point. Delegates SQL execution to scripts/migrate.sh
 // (the mysql CLI is required for DELIMITER/trigger-bearing SQL) while holding a
 // persistent MySQL advisory lock for the whole operation.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 import { describeDbTlsPolicy, resolveDbTlsPolicy } from './db-tls.js';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
+import { buildCliChildEnv } from './secret-env-keys.js';
+import { planSecretFdHandoff } from './secret-fd-handoff.js';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
+
+// Build the delegated shell environment and its explicit descriptor mapping.
+// Throws (fail closed) when a supplied inherited descriptor is invalid.
+function buildShellHandoff() {
+  return planSecretFdHandoff(
+    buildCliChildEnv({
+      DB_HOST: process.env.DB_HOST || 'localhost',
+      DB_PORT: process.env.DB_PORT || '3306',
+      DB_USER: process.env.DB_USER || 'root',
+      DB_PASSWORD: process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '',
+      DB_NAME: process.env.DB_NAME || 'courtzon_v3',
+    }),
+    // The shell engine loads only DB_PASSWORD. Every other inherited descriptor
+    // is closed here so it cannot reach the mysql client or any helper.
+    { keys: ['DB_PASSWORD'] },
+  );
+}
+
+// CZ-035-B: validate file-backed DB credentials before selecting a runner or
+// opening a connection.
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
 
 /**
  * Resolve the shell engine in BOTH supported layouts:
@@ -89,6 +118,36 @@ const GROUP_DRAIN_POLL_MS = 200;
 const GROUP_DRAIN_LOG_MS = 10000;
 
 const args = process.argv.slice(2);
+
+// CZ-035-B (F1/F8): the delegated shell engine is part of the secret handoff.
+// `--check-secrets-only` must therefore exercise it too, otherwise a broken
+// handoff (propagated direct value, unreadable descriptor) is never observed by
+// the CLI self-check. The shell receives no direct secret value; it resolves
+// the inherited descriptor itself.
+if (isSecretCheckOnly()) {
+  if (process.platform !== 'win32') {
+    let handoff;
+    try {
+      handoff = buildShellHandoff();
+    } catch (error) {
+      console.error('Migration secret handoff failed: inherited descriptor validation.');
+      console.error(`  ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    const check = spawnSync('bash', [migrateSh, '--check-secrets-only'], {
+      cwd: projectRoot,
+      stdio: handoff.stdio,
+      env: handoff.env,
+    });
+    if (check.error) {
+      console.error(`Migration secret handoff failed: ${check.error.message}`);
+      process.exit(1);
+    }
+    process.exit(check.status ?? 1);
+  }
+  exitSecretCheckOnly();
+}
+
 const dbName = process.env.DB_NAME || 'courtzon_v3';
 const dbPassword = process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '';
 const lockName = `courtzon:migrate:${dbName}`;
@@ -215,20 +274,22 @@ async function waitForGroupDrain(pgid) {
 // signals, or that cannot be killed, may outlive this runner.
 function runShellEngine() {
   return new Promise((resolveRun) => {
+    let handoff;
+    try {
+      handoff = buildShellHandoff();
+    } catch (error) {
+      console.error('Migration runner failed: inherited secret descriptor validation failed.');
+      console.error(`  ${error instanceof Error ? error.message : String(error)}`);
+      resolveRun({ code: 1, lockFailure: false, terminationRequested: false, childPid: null });
+      return;
+    }
     const child = spawn('bash', [migrateSh, ...args], {
-      stdio: 'inherit',
+      stdio: handoff.stdio,
       cwd: projectRoot,
       // POSIX: own process group so termination can reach the mysql client.
       // Windows has no equivalent here, so the child stays attached.
       detached: !isWindows,
-      env: {
-        ...process.env,
-        DB_HOST: process.env.DB_HOST || 'localhost',
-        DB_PORT: process.env.DB_PORT || '3306',
-        DB_USER: process.env.DB_USER || 'root',
-        DB_PASSWORD: dbPassword,
-        DB_NAME: dbName,
-      },
+      env: handoff.env,
     });
 
     let settled = false;

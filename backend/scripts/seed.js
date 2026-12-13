@@ -5,8 +5,36 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
+import { buildCliChildEnv } from './secret-env-keys.js';
+import { planSecretFdHandoff } from './secret-fd-handoff.js';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
+
+// Build the delegated shell environment and its explicit descriptor mapping.
+// Throws (fail closed) when a supplied inherited descriptor is invalid.
+function buildSeedHandoff() {
+  return planSecretFdHandoff(
+    buildCliChildEnv({
+      DB_HOST: process.env.DB_HOST || 'localhost',
+      DB_PORT: process.env.DB_PORT || '3307',
+      DB_USER: process.env.DB_USER || 'root',
+      DB_PASSWORD: process.env.DB_PASSWORD || '',
+      DB_NAME: process.env.DB_NAME || 'courtzon_v3',
+    }),
+    // The shell engine loads only DB_PASSWORD. Every other inherited descriptor
+    // is closed here so it cannot reach the mysql client or any helper.
+    { keys: ['DB_PASSWORD'] },
+  );
+}
+
+// CZ-035-B: validate file-backed DB credentials before selecting a runner.
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
 
 /**
  * Resolve scripts/seed.sh in BOTH supported layouts:
@@ -76,17 +104,47 @@ function assertCourtzonProjectRoot(root, requiredPaths) {
 assertCourtzonProjectRoot(projectRoot, ['database/seeds']);
 
 const args = process.argv.slice(2);
+
+// CZ-035-B (F1/F8): exercise the delegated shell engine in the self-check so a
+// broken secret handoff cannot pass unnoticed. No direct secret value is
+// forwarded; the shell loader resolves the inherited descriptor itself.
+if (isSecretCheckOnly()) {
+  if (process.platform !== 'win32') {
+    let handoff;
+    try {
+      handoff = buildSeedHandoff();
+    } catch (error) {
+      console.error('Seed secret handoff failed: inherited descriptor validation.');
+      console.error(`  ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    const check = spawnSync('bash', [seedSh, '--check-secrets-only'], {
+      cwd: projectRoot,
+      stdio: handoff.stdio,
+      env: handoff.env,
+    });
+    if (check.error) {
+      console.error(`Seed secret handoff failed: ${check.error.message}`);
+      process.exit(1);
+    }
+    process.exit(check.status ?? 1);
+  }
+  exitSecretCheckOnly();
+}
+
+let handoff;
+try {
+  handoff = buildSeedHandoff();
+} catch (error) {
+  console.error('Seed runner failed: inherited secret descriptor validation failed.');
+  console.error(`  ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+
 const result = spawnSync('bash', [seedSh, ...args], {
-  stdio: 'inherit',
+  stdio: handoff.stdio,
   cwd: projectRoot,
-  env: {
-    ...process.env,
-    DB_HOST: process.env.DB_HOST || 'localhost',
-    DB_PORT: process.env.DB_PORT || '3307',
-    DB_USER: process.env.DB_USER || 'root',
-    DB_PASSWORD: process.env.DB_PASSWORD || '',
-    DB_NAME: process.env.DB_NAME || 'courtzon_v3',
-  },
+  env: handoff.env,
 });
 
 process.exit(result.status ?? 1);

@@ -1,0 +1,76 @@
+name: G4 Linux Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/courtzon-live-phase1
+    paths:
+      - '.github/workflows/g4-linux-verification.yml'
+      - 'backend/scripts/**'
+      - 'backend/src/infrastructure/backup/**'
+      - 'scripts/migrate.sh'
+      - 'scripts/seed.sh'
+      - 'scripts/tests/**'
+      - 'docs/database/backup_recovery.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g4-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  g4-node-tests:
+    name: G4 Node and shell tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run G4 Node tests as the default runner user
+        run: |
+          set -euo pipefail
+          node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs
+          node --test scripts/tests/cli-shell-secret-handoff.test.mjs scripts/tests/cli-secret-guard.test.mjs
+
+      - name: Run root-only descriptor tests
+        run: |
+          set -euo pipefail
+          sudo env "PATH=$PATH" node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs
+
+  g4-backup-tests:
+    name: G4 backup isolation and TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run G4-03 Vitest suites
+        run: |
+          set -euo pipefail
+          npx vitest run src/infrastructure/backup/__tests__/dump-credentials.spec.ts src/infrastructure/backup/__tests__/backup.service.spawn.spec.ts src/infrastructure/backup/__tests__/backup.service.spec.ts
+
+      - name: TypeScript check
+        run: npx tsc --noEmit -p tsconfig.json

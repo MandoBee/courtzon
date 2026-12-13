@@ -1,7 +1,24 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { resolveBackupPassword } from './backup-secret-mode.js';
+import { buildMysqlChildEnv, createMysqlOptionFile } from './mysql-credentials.js';
+
+// CZ-035-B: the DB password is resolved from its file at the point of
+// consumption. A forged environment marker is not trusted.
+const secretMode = resolveBackupPassword(process.env);
+if (!secretMode.ok) {
+  console.error(secretMode.error);
+  process.exit(1);
+}
+if (secretMode.value) {
+  process.env.DB_PASSWORD = secretMode.value;
+}
+if (process.argv.includes('--check-secrets-only')) {
+  console.log('SECRET_MODE_OK');
+  process.exit(0);
+}
 
 const DB_HOST = process.env.DB_HOST || 'localhost';
 const DB_PORT = process.env.DB_PORT || '3306';
@@ -18,22 +35,35 @@ if (!existsSync(BACKUP_DIR)) {
   mkdirSync(BACKUP_DIR, { recursive: true });
 }
 
-const cmd = [
-  'mariadb-dump',
+const dumpArgs = [
   `--host=${DB_HOST}`,
   `--port=${DB_PORT}`,
   `--user=${DB_USER}`,
-  DB_PASS ? `--password=${DB_PASS}` : '',
   '--skip-ssl',
   '--single-transaction',
   '--routines',
   '--triggers',
   '--events',
   DB_NAME,
-].filter(Boolean).join(' ');
+].filter(Boolean);
 
+let credentials;
 try {
-  const rawOutput = execSync(cmd, { shell: true, stdio: ['pipe', 'pipe', 'pipe'] }).toString();
+  // CZ-035-B (F-M3): authentication reaches mariadb-dump through a protected
+  // temporary option file. The dump child never receives MYSQL_PWD, DB_PASSWORD,
+  // BACKUP_ENCRYPTION_KEY or CZ_SECRET_FD_* in its environment, and the
+  // password is never placed on the command line.
+  if (DB_PASS) {
+    credentials = createMysqlOptionFile(DB_PASS);
+  }
+  const args = credentials
+    ? [`--defaults-extra-file=${credentials.path}`, ...dumpArgs]
+    : dumpArgs;
+
+  const rawOutput = execFileSync('mariadb-dump', args, {
+    env: buildMysqlChildEnv(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }).toString();
 
   // Strip VIRTUAL generated column org_id_normalized from roles INSERTs
   // (MySQL 8.0 rejects explicit values for VIRTUAL generated columns on restore)
@@ -47,5 +77,7 @@ try {
   console.log(`Backup created: ${filepath} (${(output.length / 1024 / 1024).toFixed(2)} MB)`);
 } catch (err) {
   console.error('Backup failed:', err.message);
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  credentials?.cleanup();
 }

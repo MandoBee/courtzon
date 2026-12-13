@@ -22,8 +22,26 @@ import https from 'node:https';
 import { createConnection } from 'mysql2/promise';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// CZ-035-B: resolve file-backed credentials before any DB/payment connection.
+try {
+  const paymobRequired = process.env.PAYMENT_GATEWAY_PROVIDER === 'paymob';
+  applyCliSecrets(process.env, [
+    { key: 'DB_PASSWORD', required: true },
+    { key: 'PAYMOB_API_KEY', required: paymobRequired },
+    { key: 'PAYMOB_SECRET', required: paymobRequired },
+    { key: 'PAYMOB_HMAC_SECRET', required: paymobRequired },
+    { key: 'PAYMOB_PUBLIC_KEY', required: paymobRequired },
+    { key: 'PAYMOB_MERCHANT_ID', required: paymobRequired },
+  ]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
 
 // ── State ─────────────────────────────────────────────────────────
 let pass = 0, fail = 0, warn = 0;

@@ -12,16 +12,86 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# CZ-035-B (F-M4-6): this prologue must not fork. While a pending secret
+# descriptor is open the only process allowed to inherit it is the secret
+# reader; POSIX sh cannot set close-on-exec, so no command substitution or
+# helper is started until the descriptor has been consumed and closed.
+_cz_self_path=${BASH_SOURCE[0]:-$0}
+case "$_cz_self_path" in
+  */*) _cz_self_dir=${_cz_self_path%/*} ;;
+  *) _cz_self_dir=. ;;
+esac
+[ -n "$_cz_self_dir" ] || _cz_self_dir=/
+case "$_cz_self_dir" in
+  /*|.*) ;;
+  *) _cz_self_dir=./$_cz_self_dir ;;
+esac
+if [ -z "${PWD:-}" ]; then
+  echo "ERROR: PWD is not set; cannot resolve the script directory" >&2
+  exit 1
+fi
+_cz_resume_dir=$PWD
+cd "$_cz_self_dir" 2>/dev/null || exit 1
+SCRIPT_DIR=$PWD
+cd "$SCRIPT_DIR/.." 2>/dev/null || exit 1
+PROJECT_DIR=$PWD
+cd "$_cz_resume_dir" 2>/dev/null || exit 1
+unset _cz_self_dir _cz_self_path _cz_resume_dir
+MYSQL_CRED_LIB="$PROJECT_DIR/backend/scripts/mysql-credentials.sh"
+if [ ! -r "$MYSQL_CRED_LIB" ]; then
+  echo "ERROR: mysql credential library not found: $MYSQL_CRED_LIB" >&2
+  exit 1
+fi
+. "$MYSQL_CRED_LIB"
+# CZ-035-B (F-M4-4/F-M4-6): register the inherited descriptor as pending only in
+# required mode - the only mode in which the reader consumes it. In local mode
+# every inherited descriptor is closed by the isolation step below.
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ]; then
+  cz_mysql_credentials_pending_secret DB_BACKUP_PASSWORD
+fi
+# CZ-035-B (F-M4-5): keep the password in this shell only and CLOSE every
+# inherited secret descriptor this workflow does not load, before any helper
+# process starts. Only the pending descriptor stays open.
+cz_mysql_credentials_hold_secrets DB_BACKUP_PASSWORD
 
 # ── Load environment ──────────────────────────────────────────────────────────
-if [ -f "$PROJECT_DIR/.env" ]; then
-  source "$PROJECT_DIR/.env"
+# CZ-035-B: required mode must not read an arbitrary host .env. Local
+# development keeps the legacy fallback only when required mode is disabled.
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" != "1" ]; then
+  if [ -f "$PROJECT_DIR/.env" ]; then
+    source "$PROJECT_DIR/.env"
+  fi
+  if [ -f "$PROJECT_DIR/.env.local" ]; then
+    source "$PROJECT_DIR/.env.local"
+  fi
 fi
-if [ -f "$PROJECT_DIR/.env.local" ]; then
-  source "$PROJECT_DIR/.env.local"
+# CZ-035-B (F-M4-3): an .env file may contain explicit `export` lines.
+cz_mysql_credentials_hold_secrets DB_BACKUP_PASSWORD
+
+# CZ-035-B: prefer the same file-secret loader used by the backend. This script
+# runs independently of the backend entrypoint, so it must load its own copy.
+SECRET_LOADER="$PROJECT_DIR/backend/scripts/load-file-secrets.sh"
+if [ "${CZ_REQUIRE_FILE_SECRETS:-0}" = "1" ] && [ -z "${COURTZON_SECRET_ROOT:-}" ]; then
+  echo "ERROR: CZ_REQUIRE_FILE_SECRETS=1 requires COURTZON_SECRET_ROOT" >&2
+  exit 1
 fi
+if [ -n "${COURTZON_SECRET_ROOT:-}" ]; then
+  if [ ! -r "$SECRET_LOADER" ]; then
+    echo "ERROR: secret loader not found: $SECRET_LOADER" >&2
+    exit 1
+  fi
+  . "$SECRET_LOADER"
+  : "${DB_BACKUP_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_backup_password}"
+  # CZ-035-B (F-M4-5): consume the pending descriptor before the first helper
+  # process exists, so no unrelated process can inherit it.
+  cz_load_file_secret DB_BACKUP_PASSWORD
+fi
+# CZ-035-B (F-M4-5): close the consumed descriptor (or the unused one in local
+# mode), forget the registration, and drop the export the loader created.
+cz_mysql_credentials_close_pending_secret DB_BACKUP_PASSWORD
+cz_mysql_credentials_hold_secrets DB_BACKUP_PASSWORD
+
+CZ_MYSQL_CLI="$(dirname "$MYSQL_CRED_LIB")/mysql-option-file-cli.js"
 
 # ── Config with defaults ──────────────────────────────────────────────────────
 DB_HOST="${DB_HOST:-localhost}"
@@ -110,6 +180,7 @@ log() {
 
 cleanup() {
   local exit_code=$?
+  cz_mysql_credentials_cleanup
   if [ "$exit_code" -ne 0 ]; then
     log "ERROR" "Backup failed with exit code $exit_code"
     # Remove partial backup file
@@ -121,6 +192,8 @@ cleanup() {
   exit "$exit_code"
 }
 trap cleanup EXIT
+trap 'cz_mysql_credentials_cleanup; exit 130' INT
+trap 'cz_mysql_credentials_cleanup; exit 143' TERM HUP
 
 # ── Pre-flight checks ─────────────────────────────────────────────────────────
 if ! command -v mysqldump &>/dev/null; then
@@ -136,6 +209,14 @@ if [ "$COMPRESS" -eq 1 ] && ! command -v gzip &>/dev/null; then
 fi
 
 # ── Run backup ────────────────────────────────────────────────────────────────
+if [ -n "$DB_PASSWORD" ]; then
+  if ! cz_mysql_credentials_init_from_var DB_PASSWORD; then
+    log "ERROR" "Cannot establish secure MySQL credentials"
+    exit 1
+  fi
+fi
+cz_mysql_credentials_unset_source
+
 log "INFO" "Starting backup of database '${DB_NAME}' on ${DB_HOST}:${DB_PORT}"
 
 MYSQLDUMP_OPTS=(
@@ -148,17 +229,21 @@ MYSQLDUMP_OPTS=(
   --user="${DB_USER}"
 )
 
-if [ -n "$DB_PASSWORD" ]; then
-  MYSQLDUMP_OPTS+=(--password="${DB_PASSWORD}")
-fi
-
 MYSQLDUMP_OPTS+=("${DB_NAME}")
 
+mysqldump_cmd() {
+  if [ -n "${CZ_MYSQL_OPTION_FILE:-}" ]; then
+    cz_mysql_client mysqldump --defaults-extra-file="$CZ_MYSQL_OPTION_FILE" "$@"
+  else
+    cz_mysql_client mysqldump "$@"
+  fi
+}
+
 if [ "$COMPRESS" -eq 1 ]; then
-  mysqldump "${MYSQLDUMP_OPTS[@]}" | sed "/INSERT INTO \`roles\` VALUES/s/,[0-9]\{1,\})/,DEFAULT)/g" | gzip > "$LOCAL_FILE"
+  mysqldump_cmd "${MYSQLDUMP_OPTS[@]}" | sed "/INSERT INTO \`roles\` VALUES/s/,[0-9]\{1,\})/,DEFAULT)/g" | gzip > "$LOCAL_FILE"
   DUMP_EXIT=${PIPESTATUS[0]}
 else
-  mysqldump "${MYSQLDUMP_OPTS[@]}" | sed "/INSERT INTO \`roles\` VALUES/s/,[0-9]\{1,\})/,DEFAULT)/g" > "$LOCAL_FILE"
+  mysqldump_cmd "${MYSQLDUMP_OPTS[@]}" | sed "/INSERT INTO \`roles\` VALUES/s/,[0-9]\{1,\})/,DEFAULT)/g" > "$LOCAL_FILE"
   DUMP_EXIT=$?
 fi
 

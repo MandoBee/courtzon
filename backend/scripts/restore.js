@@ -21,8 +21,9 @@
  *      Missing/malformed/incompatible DDL or a non-11-value tuple fails closed
  *      before the mysql client is started. No broad SQL replacement is used.
  *   5. DB_USER and DB_PASSWORD are required; there is no implicit `root`
- *      fallback. Passwords are passed through MYSQL_PWD only, never on the
- *      command line.
+ *      fallback. Passwords are passed through a protected temporary option
+ *      file (`--defaults-extra-file`), never on the command line and never in
+ *      the child environment.
  *   6. A failed restore may have partially modified the target database; this
  *      is always reported. The spool is removed only after the child process
  *      and every stream are confirmed closed.
@@ -80,6 +81,7 @@ import { createDecipheriv } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { describeDbTlsPolicy, resolveDbTlsPolicy } from './db-tls.js';
+import { applyCliSecrets } from './cli-secret-bootstrap.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -327,6 +329,12 @@ export function validateEncryptionKey(raw) {
   return Buffer.from(raw, 'hex');
 }
 
+// CZ-035-B (F-A1/F-M2/F-M3): shared, non-secret MySQL child environment and
+// the protected option-file credential handoff. Re-exported for existing
+// callers/tests that import these helpers from restore.js.
+import { buildMysqlChildEnv, createMysqlOptionFile } from './mysql-credentials.js';
+export { buildMysqlChildEnv, createMysqlOptionFile };
+
 export function detectBackupFormat(filePath) {
   const lower = String(filePath).toLowerCase();
   if (lower.endsWith('.sql.gz.enc2')) return 'gcm';
@@ -347,7 +355,7 @@ function assertRestoreCredentials(user, password) {
   }
   if (typeof password !== 'string' || /^\s*$/.test(password)) {
     throw new RestoreArgumentError(
-      'DB_PASSWORD is required for restore; set DB_PASSWORD explicitly. It is passed via MYSQL_PWD, never on the command line',
+      'DB_PASSWORD is required for restore; set DB_PASSWORD explicitly. It is passed through a protected temporary option file, never on the command line',
     );
   }
   return { user, password };
@@ -2381,110 +2389,119 @@ export async function runMysqlRestore(options) {
     throw new RestoreError(`Restore spool is not a regular file: ${spoolPath}`);
   }
 
-  const args = [
-    `--host=${dbConfig.host}`,
-    `--port=${dbConfig.port}`,
-    `--user=${dbConfig.user}`,
-    `--database=${database}`,
-    ...(Array.isArray(options.tlsCliArgs) ? options.tlsCliArgs : []),
-  ];
-
-  let child;
+  // CZ-035-B (F-M2): the password reaches the client through a protected
+  // option file, not MYSQL_PWD. The file is removed when this call completes,
+  // on success and on every failure path.
+  const credentials = createMysqlOptionFile(dbConfig.password ?? '');
   try {
-    child = spawnImpl('mysql', args, {
-      stdio: ['pipe', 'ignore', 'pipe'],
-      env: { ...process.env, MYSQL_PWD: dbConfig.password ?? '' },
-    });
-  } catch (error) {
-    throw new RestoreDatabaseError(`Failed to start the mysql client: ${error.message}`, {
-      cause: error,
-    });
-  }
+    const args = [
+      `--defaults-extra-file=${credentials.path}`,
+      `--host=${dbConfig.host}`,
+      `--port=${dbConfig.port}`,
+      `--user=${dbConfig.user}`,
+      `--database=${database}`,
+      ...(Array.isArray(options.tlsCliArgs) ? options.tlsCliArgs : []),
+    ];
 
-  let closed = false;
-  let spawnError = null;
-  const exitPromise = new Promise((resolveExit) => {
-    child.once('close', (code, signal) => {
-      closed = true;
-      resolveExit({ code, signal });
-    });
-    child.once('error', (error) => {
-      spawnError = error;
-    });
-  });
-
-  let stderr = '';
-  if (child.stderr) {
-    child.stderr.on('data', (chunk) => {
-      if (stderr.length < 32 * 1024) stderr += chunk.toString();
-    });
-  }
-
-  const source = createReadStream(spoolPath);
-  let pipeError = null;
-  let pipePromise;
-  try {
-    pipePromise = pipeline(source, child.stdin).catch((error) => {
-      pipeError = error;
-    });
-  } catch (error) {
-    pipeError = error;
-    pipePromise = Promise.resolve();
-  }
-
-  let killTimer = null;
-  pipePromise.then(() => {
-    if (pipeError !== null && !closed) {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      killTimer = setTimeout(() => {
-        if (!closed) {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
-        }
-      }, closeTimeoutMs);
-      if (typeof killTimer.unref === 'function') killTimer.unref();
+    let child;
+    try {
+      child = spawnImpl('mysql', args, {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        env: buildMysqlChildEnv(),
+      });
+    } catch (error) {
+      throw new RestoreDatabaseError(`Failed to start the mysql client: ${error.message}`, {
+        cause: error,
+      });
     }
-  });
 
-  const exit = await exitPromise;
-  if (killTimer) clearTimeout(killTimer);
-
-  const pipeSettled = await waitForSettled(pipePromise, streamCloseTimeoutMs);
-  if (!pipeSettled) {
-    try { child.stdin?.destroy(); } catch { /* ignore */ }
-    await waitForSettled(pipePromise, streamCloseTimeoutMs);
-  }
-
-  // Only a real close event counts; `destroyed`/`exitCode` are never used.
-  const sourceClosed = await awaitStreamClose(source, streamCloseTimeoutMs);
-  if (shouldPreserveSpool(sourceClosed)) {
-    throw new RestoreCleanupUnsafeError(
-      'mysql exited but the spool read stream did not close in time. ' +
-        `Artifacts were preserved for manual inspection: ${spoolPath}`,
-      dirname(spoolPath),
-      { cause: pipeError ?? undefined },
-    );
-  }
-
-  if (spawnError) {
-    throw new RestoreDatabaseError(`Failed to start the mysql client: ${spawnError.message}`, {
-      cause: spawnError,
+    let closed = false;
+    let spawnError = null;
+    const exitPromise = new Promise((resolveExit) => {
+      child.once('close', (code, signal) => {
+        closed = true;
+        resolveExit({ code, signal });
+      });
+      child.once('error', (error) => {
+        spawnError = error;
+      });
     });
-  }
 
-  if (exit.code !== 0 || exit.signal || pipeError !== null || !pipeSettled) {
-    const details = [];
-    if (pipeError) details.push(`spool streaming error: ${pipeError.message}`);
-    if (stderr.trim()) details.push(`mysql stderr: ${stderr.trim()}`);
-    if (!pipeSettled) details.push('spool streaming did not complete before mysql closed');
-    throw new RestoreDatabaseError(
-      `Restore failed (mysql exit code ${exit.code ?? 'null'}${exit.signal ? `, signal ${exit.signal}` : ''}). ` +
-        `The target database "${database}" may have been partially modified by the SQL mysql already executed.` +
-        (details.length ? `\n${details.join('\n')}` : ''),
-      { cause: pipeError ?? undefined, restoreStarted: true },
-    );
-  }
+    let stderr = '';
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        if (stderr.length < 32 * 1024) stderr += chunk.toString();
+      });
+    }
 
-  return { database, exitCode: exit.code };
+    const source = createReadStream(spoolPath);
+    let pipeError = null;
+    let pipePromise;
+    try {
+      pipePromise = pipeline(source, child.stdin).catch((error) => {
+        pipeError = error;
+      });
+    } catch (error) {
+      pipeError = error;
+      pipePromise = Promise.resolve();
+    }
+
+    let killTimer = null;
+    pipePromise.then(() => {
+      if (pipeError !== null && !closed) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        killTimer = setTimeout(() => {
+          if (!closed) {
+            try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          }
+        }, closeTimeoutMs);
+        if (typeof killTimer.unref === 'function') killTimer.unref();
+      }
+    });
+
+    const exit = await exitPromise;
+    if (killTimer) clearTimeout(killTimer);
+
+    const pipeSettled = await waitForSettled(pipePromise, streamCloseTimeoutMs);
+    if (!pipeSettled) {
+      try { child.stdin?.destroy(); } catch { /* ignore */ }
+      await waitForSettled(pipePromise, streamCloseTimeoutMs);
+    }
+
+    // Only a real close event counts; `destroyed`/`exitCode` are never used.
+    const sourceClosed = await awaitStreamClose(source, streamCloseTimeoutMs);
+    if (shouldPreserveSpool(sourceClosed)) {
+      throw new RestoreCleanupUnsafeError(
+        'mysql exited but the spool read stream did not close in time. ' +
+          `Artifacts were preserved for manual inspection: ${spoolPath}`,
+        dirname(spoolPath),
+        { cause: pipeError ?? undefined },
+      );
+    }
+
+    if (spawnError) {
+      throw new RestoreDatabaseError(`Failed to start the mysql client: ${spawnError.message}`, {
+        cause: spawnError,
+      });
+    }
+
+    if (exit.code !== 0 || exit.signal || pipeError !== null || !pipeSettled) {
+      const details = [];
+      if (pipeError) details.push(`spool streaming error: ${pipeError.message}`);
+      if (stderr.trim()) details.push(`mysql stderr: ${stderr.trim()}`);
+      if (!pipeSettled) details.push('spool streaming did not complete before mysql closed');
+      throw new RestoreDatabaseError(
+        `Restore failed (mysql exit code ${exit.code ?? 'null'}${exit.signal ? `, signal ${exit.signal}` : ''}). ` +
+          `The target database "${database}" may have been partially modified by the SQL mysql already executed.` +
+          (details.length ? `\n${details.join('\n')}` : ''),
+        { cause: pipeError ?? undefined, restoreStarted: true },
+      );
+    }
+
+    return { database, exitCode: exit.code };
+  } finally {
+    credentials.cleanup();
+  }
 }
 
 /**
@@ -2521,7 +2538,8 @@ function buildEventVisibilitySql(database) {
 
 /**
  * Default visibility prober: a second read-only mysql invocation using the same
- * TLS arguments and MYSQL_PWD handling. It resolves only when the server
+ * TLS arguments and credential handling (protected temporary option file). It
+ * resolves only when the server
  * accepted `SHOW EVENTS`; any denial or transport failure makes visibility
  * unproven (the caller then refuses while the scheduler is ON).
  */
@@ -2552,7 +2570,8 @@ export async function defaultEventVisibilityProbe(options) {
 
 /**
  * Default probe transport: a single read-only `mysql -N -B -e` invocation
- * using the same resolved TLS arguments and MYSQL_PWD handling as the import.
+ * using the same resolved TLS arguments and credential handling (protected
+ * temporary option file) as the import.
  */
 export function defaultProbeRunner(options) {
   const {
@@ -2563,7 +2582,10 @@ export function defaultProbeRunner(options) {
     closeTimeoutMs = CHILD_CLOSE_TIMEOUT_MS,
   } = options;
 
+  // CZ-035-B (F-M2): same protected option-file handoff as runMysqlRestore.
+  const credentials = createMysqlOptionFile(dbConfig.password ?? '');
   const args = [
+    `--defaults-extra-file=${credentials.path}`,
     `--host=${dbConfig.host}`,
     `--port=${dbConfig.port}`,
     `--user=${dbConfig.user}`,
@@ -2579,9 +2601,10 @@ export function defaultProbeRunner(options) {
     try {
       child = spawnImpl('mysql', args, {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, MYSQL_PWD: dbConfig.password ?? '' },
+        env: buildMysqlChildEnv(),
       });
     } catch (error) {
+      credentials.cleanup();
       reject(new RestoreSafetyError(
         `Could not start the safety probe mysql client: ${error?.message ?? String(error)}. Refusing to restore.`,
         { cause: error },
@@ -2598,6 +2621,7 @@ export function defaultProbeRunner(options) {
     const finish = (error, value) => {
       if (closed) return;
       closed = true;
+      credentials.cleanup();
       if (timer) clearTimeout(timer);
       if (error) reject(error);
       else resolve(value);
@@ -3048,7 +3072,13 @@ Options:
   --help                         Show this help
 
 Environment:
-  BACKUP_ENCRYPTION_KEY          Exactly 64 hex characters (encrypted backups)
+  DB_PASSWORD                    Resolved through DB_PASSWORD_FILE / the
+                                 inherited descriptor when
+                                 CZ_REQUIRE_FILE_SECRETS=1 (never a direct
+                                 value in required mode)
+  BACKUP_ENCRYPTION_KEY          Exactly 64 hex characters (encrypted backups);
+                                 resolved through BACKUP_ENCRYPTION_KEY_FILE /
+                                 the inherited descriptor in required mode
   DB_HOST, DB_PORT, DB_USER, DB_PASSWORD
   DB_TLS_MODE, DB_TLS_CA_PATH    Shared database TLS policy (disable | require |
                                  verify-ca); the same policy as migrations/backups.
@@ -3073,12 +3103,38 @@ export async function main(argv, options = {}) {
     return 0;
   }
 
+  // CZ-035-B (F14): resolve the restore database password through the same
+  // file/descriptor mechanism as the other protected CLI tools. In required
+  // mode the file or inherited descriptor is authoritative: a direct value is
+  // never used, and a supplied-but-invalid descriptor fails closed with no
+  // pathname fallback.
+  try {
+    applyCliSecrets(env, [{ key: 'DB_PASSWORD', required: true }]);
+  } catch (error) {
+    throw new RestoreArgumentError(
+      error instanceof Error ? error.message : 'Required secret validation failed',
+    );
+  }
+
   const database = resolveTargetDatabase(parsed);
   const filePath = resolve(parsed.file);
   const format = detectBackupFormat(filePath);
   const opened = openBackupFile(filePath);
   const maxSpoolBytes = parsed.maxSpoolBytes;
   const spoolBaseDir = resolve(parsed.spoolDir ?? tmpdir());
+
+  if (format === 'gcm' || format === 'cbc') {
+    // The backup encryption key is a managed secret too. In required mode it is
+    // resolved from BACKUP_ENCRYPTION_KEY_FILE / its inherited descriptor; a
+    // direct value is never used.
+    try {
+      applyCliSecrets(env, [{ key: 'BACKUP_ENCRYPTION_KEY', required: true }]);
+    } catch (error) {
+      throw new RestoreArgumentError(
+        error instanceof Error ? error.message : 'Required secret validation failed',
+      );
+    }
+  }
 
   const key = format === 'gcm' || format === 'cbc'
     ? validateEncryptionKey(env.BACKUP_ENCRYPTION_KEY ?? '')
