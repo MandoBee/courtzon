@@ -188,6 +188,7 @@ export default function MarketplacePage() {
               value={search}
               onChange={(e) => { setSearch(e.target.value); resetPage(); }}
               placeholder={t('marketplace.search_placeholder')}
+              aria-label="Search products"
               className="w-full max-w-[160px] sm:w-48 md:w-56 px-3 py-2 text-sm rounded-[var(--radius-md)] border bg-[var(--color-surface)]"
             />
             <button
@@ -205,6 +206,7 @@ export default function MarketplacePage() {
               <select
                 value={sort}
                 onChange={(e) => setSort(e.target.value)}
+                aria-label="Sort products"
                 className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] border bg-[var(--color-surface)]"
               >
                 <option value="newest">{t('marketplace.newest')}</option>

@@ -74,7 +74,7 @@ export default function BottomNav() {
               moreActive ? 'text-[var(--color-primary)]' : 'text-[var(--color-text-muted)]'
             }`}
           >
-            <span className="text-xl leading-none relative">
+            <span className="text-xl leading-none relative" aria-hidden="true">
               ⋯
               {visibleMoreUnread > 0 && <CountBadge count={visibleMoreUnread} />}
             </span>

@@ -115,16 +115,17 @@ export default function UserListPage() {
         {isFetching && <span className="text-xs text-[var(--color-text-muted)]">Loading...</span>}
       </div>
 
-      <div className="bg-[var(--color-surface)] rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] overflow-x-auto">
+      <div className="bg-[var(--color-surface)] rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] overflow-x-auto" role="region" aria-label="Users table" tabIndex={0}>
         <table className="w-full text-sm">
            <thead>
             <tr className="border-b border-[var(--color-border)] bg-[var(--color-bg)]/30">
               <th className="px-4 py-2">
                 <input value={nameFilter} onChange={(e: any) => handleFilterChange(setNameFilter, e.target.value)}
+                  aria-label="Filter users by name"
                   placeholder={t('admin.users.filter_name')} className="w-full px-2 py-1.5 text-xs border rounded bg-[var(--color-surface)] font-normal" />
               </th>
               <th className="px-4 py-2">
-                <select value={countryFilter} onChange={(e: any) => handleFilterChange(setCountryFilter, e.target.value)}
+                <select value={countryFilter} aria-label="Filter users by country" onChange={(e: any) => handleFilterChange(setCountryFilter, e.target.value)}
                   className="w-full px-2 py-1.5 text-xs border rounded bg-[var(--color-surface)] font-normal">
                   <option value="">{t('common.all')}</option>
                   {countries.filter((c: any) => c.is_active).sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0)).map((c: any) => (
@@ -134,10 +135,11 @@ export default function UserListPage() {
               </th>
               <th className="px-4 py-2">
                 <input value={phoneFilter} onChange={(e: any) => handleFilterChange(setPhoneFilter, e.target.value)}
+                  aria-label="Filter users by phone"
                   placeholder={t('admin.users.filter_phone')} className="w-full px-2 py-1.5 text-xs border rounded bg-[var(--color-surface)] font-normal" />
               </th>
               <th className="px-4 py-2">
-                <select value={roleFilter} onChange={(e: any) => handleFilterChange(setRoleFilter, e.target.value)}
+                <select value={roleFilter} aria-label="Filter users by role" onChange={(e: any) => handleFilterChange(setRoleFilter, e.target.value)}
                   className="w-full px-2 py-1.5 text-xs border rounded bg-[var(--color-surface)] font-normal">
                   <option value="">{t('common.all')}</option>
                   {roles.map((r: any) => (
@@ -146,7 +148,7 @@ export default function UserListPage() {
                 </select>
               </th>
               <th className="px-4 py-2">
-                <select value={statusFilter} onChange={(e: any) => handleFilterChange(setStatusFilter, e.target.value)}
+                <select value={statusFilter} aria-label="Filter users by status" onChange={(e: any) => handleFilterChange(setStatusFilter, e.target.value)}
                   className="w-full px-2 py-1.5 text-xs border rounded bg-[var(--color-surface)] font-normal">
                   <option value="">{t('common.all')}</option>
                   <option value="active">{t('common.active')}</option>
@@ -219,7 +221,7 @@ export default function UserListPage() {
       <div className="flex items-center justify-between mt-4">
         <div className="flex items-center gap-2">
           <span className="text-xs text-[var(--color-text-muted)]">Rows:</span>
-          <select value={limit} onChange={(e: any) => handleLimitChange(Number(e.target.value))}
+          <select value={limit} aria-label="Users per page" onChange={(e: any) => handleLimitChange(Number(e.target.value))}
             className="px-2 py-1 text-xs border rounded bg-[var(--color-surface)]">
             {PAGE_SIZES.map((s: any) => <option key={s} value={s}>{s}</option>)}
           </select>

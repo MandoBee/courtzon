@@ -71,7 +71,7 @@ export default function LoginPage() {
     <div className="flex items-center justify-center px-4 py-12 sm:py-16">
       <div className="w-full max-w-md">
         <Card>
-          <h2 className="text-xl font-semibold text-[var(--color-text)] mb-6">{t('auth.login.title')}</h2>
+          <h1 className="text-xl font-semibold text-[var(--color-text)] mb-6">{t('auth.login.title')}</h1>
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div>
               <label htmlFor="login-country" className="block text-sm font-medium text-[var(--color-text)] mb-1">

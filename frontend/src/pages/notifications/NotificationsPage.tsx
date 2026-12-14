@@ -166,6 +166,7 @@ export default function NotificationsPage() {
         <input
           type="text"
           placeholder={t('notification.search_placeholder')}
+          aria-label="Search notifications"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="w-full px-4 py-2 pl-10 text-sm bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
@@ -210,7 +211,7 @@ export default function NotificationsPage() {
                     className={`flex items-start gap-2 px-4 py-3 border-b border-[var(--color-border)] last:border-0 hover:bg-[var(--color-bg)] cursor-pointer transition-colors ${!n.is_read ? 'bg-[var(--color-info-bg)]/50' : ''} ${pinnedIds.has(n.id) ? 'border-l-2 border-l-yellow-500' : ''}`}
                     onClick={() => handleNotificationClick(n)}
                   >
-                    <input type="checkbox" checked={selectedIds.has(n.id)} onChange={e => { e.stopPropagation(); const next = new Set(selectedIds); if (next.has(n.id)) next.delete(n.id); else next.add(n.id); setSelectedIds(next); }}
+                    <input type="checkbox" checked={selectedIds.has(n.id)} aria-label={`Select notification: ${n.title || n.id}`} onChange={e => { e.stopPropagation(); const next = new Set(selectedIds); if (next.has(n.id)) next.delete(n.id); else next.add(n.id); setSelectedIds(next); }}
                       className="mt-1 shrink-0 rounded" />
                     <span className="text-xl shrink-0 mt-0.5">{n.icon || '📬'}</span>
                     <div className="flex-1 min-w-0">

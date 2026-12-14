@@ -130,11 +130,11 @@ export default function ReportCenterPage() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
               <p className="text-xs text-[var(--color-text-muted)]">Total Revenue</p>
-              <p className="text-2xl font-bold text-green-600">EGP {(summary ? Number(summary.revenue || 0) : revenueAccounts.reduce((s: number, r: any) => s + (r.classification === 'revenue' ? Number(r.total || 0) : 0), 0)).toLocaleString()}</p>
+              <p className="text-2xl font-bold text-[var(--color-success-text)]">EGP {(summary ? Number(summary.revenue || 0) : revenueAccounts.reduce((s: number, r: any) => s + (r.classification === 'revenue' ? Number(r.total || 0) : 0), 0)).toLocaleString()}</p>
             </div>
             <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
               <p className="text-xs text-[var(--color-text-muted)]">Total Expenses</p>
-              <p className="text-2xl font-bold text-red-600">EGP {(summary ? Number(summary.expenses || 0) : entries.filter((e: any) => e.side === 'debit').reduce((s: number, e: any) => s + Number(e.amount || 0), 0)).toLocaleString()}</p>
+              <p className="text-2xl font-bold text-[var(--color-error-text)]">EGP {(summary ? Number(summary.expenses || 0) : entries.filter((e: any) => e.side === 'debit').reduce((s: number, e: any) => s + Number(e.amount || 0), 0)).toLocaleString()}</p>
             </div>
             <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
               <p className="text-xs text-[var(--color-text-muted)]">Net Income</p>
@@ -249,11 +249,11 @@ export default function ReportCenterPage() {
             </div>
             <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
               <p className="text-xs text-[var(--color-text-muted)]">Pending</p>
-              <p className="text-2xl font-bold text-yellow-600">{settlementList.filter((s: any) => s.settlement_status === 'pending_approval').length}</p>
+              <p className="text-2xl font-bold text-[var(--color-warning-text)]">{settlementList.filter((s: any) => s.settlement_status === 'pending_approval').length}</p>
             </div>
             <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
               <p className="text-xs text-[var(--color-text-muted)]">Completed</p>
-              <p className="text-2xl font-bold text-green-600">{settlementList.filter((s: any) => s.settlement_status === 'completed').length}</p>
+              <p className="text-2xl font-bold text-[var(--color-success-text)]">{settlementList.filter((s: any) => s.settlement_status === 'completed').length}</p>
             </div>
           </div>
           <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">

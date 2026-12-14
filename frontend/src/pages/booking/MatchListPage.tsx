@@ -258,8 +258,10 @@ export default function MatchListPage() {
 
       <div className="flex items-center gap-3 mb-4 flex-wrap">
         <input type="date" value={filterDate} onChange={(e) => setFilterDate(e.target.value)}
+          aria-label="Filter matches by date"
           className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]" />
         <select value={sortMode} onChange={(e) => setSortMode(e.target.value as SortMode)}
+          aria-label="Sort matches"
           className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]">
           <option value="date">Sort by Date</option>
           <option value="nearest">Sort by Nearest</option>

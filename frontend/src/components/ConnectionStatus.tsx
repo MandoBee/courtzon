@@ -36,8 +36,8 @@ export function ConnectionStatus() {
     <div
       className={`fixed bottom-4 right-4 z-[9999] px-4 py-2 rounded-full text-sm font-medium shadow-lg transition-all duration-300 ${
         state === 'connected'
-          ? 'bg-green-500 text-white'
-          : 'bg-yellow-500 text-white animate-pulse'
+          ? 'bg-green-700 text-white'
+          : 'bg-yellow-700 text-white animate-pulse'
       }`}
     >
       {state === 'connected' ? 'Connected' : 'Reconnecting...'}

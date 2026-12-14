@@ -3,7 +3,9 @@
 @tailwind utilities;
 
 :root {
-  --color-primary: #059669;
+  /* Accessible primary in light mode: white text on #15803D = 5.02:1 and
+     #15803D text on #F8FAFC = 4.79:1 (WCAG AA). */
+  --color-primary: #15803D;
   --color-primary-dark: #047857;
   --color-primary-light: #10B981;
   --color-primary-bg: #ECFDF5;

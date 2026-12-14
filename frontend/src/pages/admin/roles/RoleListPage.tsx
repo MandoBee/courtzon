@@ -223,7 +223,7 @@ export default function RoleListPage() {
 
             <div className="flex-1">
               <label className="block text-xs font-medium text-[var(--color-text-muted)] mb-1">Organisation</label>
-              <select value={form.organisationId ?? ''} onChange={(e: any) => setForm(f => ({ ...f, organisationId: e.target.value ? Number(e.target.value) : null }))}
+              <select value={form.organisationId ?? ''} aria-label="Role organisation" onChange={(e: any) => setForm(f => ({ ...f, organisationId: e.target.value ? Number(e.target.value) : null }))}
                 className="w-full px-3 py-2 rounded-[var(--radius-md)] border bg-[var(--color-bg)] text-sm">
                 <option value="">— CourtZon (global) —</option>
                 {organisations?.map((o: any) => (
@@ -234,7 +234,7 @@ export default function RoleListPage() {
             {!editingRole && (
               <div className="flex-1">
                 <label className="block text-xs font-medium text-[var(--color-text-muted)] mb-1">Copy permissions from</label>
-                <select value={sourceRoleId ?? ''} onChange={(e: any) => handleCopyPermissions(e.target.value ? Number(e.target.value) : null)}
+                <select value={sourceRoleId ?? ''} aria-label="Copy permissions from role" onChange={(e: any) => handleCopyPermissions(e.target.value ? Number(e.target.value) : null)}
                   className="w-full px-3 py-2 rounded-[var(--radius-md)] border bg-[var(--color-bg)] text-sm">
                   <option value="">— None —</option>
                   {roles?.map((r: any) => (
@@ -267,7 +267,7 @@ export default function RoleListPage() {
             <div className="flex items-center gap-2 flex-wrap">
               <input type="text" placeholder={t('admin.roles.search_placeholder')} value={roleSearch} onChange={e => setRoleSearch(e.target.value)}
                 className="px-3 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs w-40" />
-              <select value={orgFilter} onChange={e => setOrgFilter(e.target.value)}
+              <select value={orgFilter} aria-label="Filter roles by organisation" onChange={e => setOrgFilter(e.target.value)}
                 className="px-3 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs">
                 <option value="all">All Orgs</option>
                 <option value="global">CourtZon (global)</option>
@@ -275,7 +275,7 @@ export default function RoleListPage() {
                   <option key={o.id} value={String(o.id)}>{o.name}</option>
                 ))}
               </select>
-              <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
+              <select value={statusFilter} aria-label="Filter roles by status" onChange={e => setStatusFilter(e.target.value)}
                 className="px-3 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs">
                 <option value="all">All Status</option>
                 <option value="active">{t('common.active')}</option>
@@ -373,7 +373,7 @@ export default function RoleListPage() {
               <div className="flex items-center gap-2 flex-wrap">
                 <input type="text" placeholder={t('admin.roles.search_generic')} value={permSearch} onChange={e => setPermSearch(e.target.value)}
                   className="px-3 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs w-32" />
-                <select value={permTypeFilter} onChange={e => setPermTypeFilter(e.target.value)}
+                <select value={permTypeFilter} aria-label="Filter permissions by type" onChange={e => setPermTypeFilter(e.target.value)}
                   className="px-2 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs">
                   <option value="all">All Types</option>
                   <option value="page">Pages</option>
@@ -383,14 +383,14 @@ export default function RoleListPage() {
                   <option value="action">Actions</option>
                   <option value="field">Fields</option>
                 </select>
-                <select value={permModuleFilter} onChange={e => setPermModuleFilter(e.target.value)}
+                <select value={permModuleFilter} aria-label="Filter permissions by module" onChange={e => setPermModuleFilter(e.target.value)}
                   className="px-2 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs">
                   <option value="all">All Modules</option>
                   {(permModules || []).map((m: any) => (
                     <option key={m.id} value={m.slug}>{m.slug}</option>
                   ))}
                 </select>
-                <select value={permSelectFilter} onChange={e => setPermSelectFilter(e.target.value)}
+                <select value={permSelectFilter} aria-label="Filter permissions by selection" onChange={e => setPermSelectFilter(e.target.value)}
                   className="px-2 py-1.5 border rounded-[var(--radius-md)] bg-[var(--color-bg)] text-xs">
                   <option value="all">All Permissions</option>
                   <option value="selected">Selected Only</option>

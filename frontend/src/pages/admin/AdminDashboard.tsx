@@ -193,7 +193,7 @@ export default function AdminDashboard() {
         {/* Recent Activity Feed */}
         <div className="lg:col-span-2 bg-[var(--color-surface)] rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] p-5 border">
           <h3 className="text-sm font-semibold text-[var(--color-text)] mb-4">{t('admin.dashboard.recent_activity')}</h3>
-          <div className="space-y-3 max-h-80 overflow-y-auto">
+          <div className="space-y-3 max-h-80 overflow-y-auto" role="region" aria-label="Recent activity" tabIndex={0}>
             {activity.bookings?.map((b) => (
               <div key={`b-${b.id}`} className="flex items-center gap-3 text-xs border-b border-[var(--color-border)] pb-2">
                 <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] flex-shrink-0" />

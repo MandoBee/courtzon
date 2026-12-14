@@ -51,7 +51,7 @@ export default function ForgotPasswordPage() {
         <Card>
           {step === 'email' ? (
             <>
-              <h2 className="text-xl font-semibold text-[var(--color-text)] mb-6">{t('auth.forgot.title')}</h2>
+              <h1 className="text-xl font-semibold text-[var(--color-text)] mb-6">{t('auth.forgot.title')}</h1>
               <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
                 <Input
                   label={t('auth.forgot.email')}
@@ -73,7 +73,7 @@ export default function ForgotPasswordPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <h2 className="text-xl font-semibold text-[var(--color-text)] mb-2">{t('auth.forgot.checked_title')}</h2>
+              <h1 className="text-xl font-semibold text-[var(--color-text)] mb-2">{t('auth.forgot.checked_title')}</h1>
               <p className="text-sm text-[var(--color-text-muted)] mb-6">{t('auth.forgot.checked_desc')}</p>
             </div>
           )}

@@ -147,6 +147,7 @@ export default function MyBookingsPage() {
         <select
           value={sortMode}
           onChange={(e) => { setSortMode(e.target.value as 'date' | 'nearest'); setPage(1); }}
+          aria-label="Sort bookings"
           className={filterSelectClass}
         >
           <option value="date">{t('booking.sort_date')}</option>
@@ -276,6 +277,7 @@ export default function MyBookingsPage() {
           <div className="flex items-center gap-2">
             <span className="text-xs text-[var(--color-text-muted)]">{t('common.rows')}</span>
             <select value={limit} onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }}
+              aria-label="Bookings per page"
               className="px-2 py-1 text-xs border rounded bg-[var(--color-surface)]">
               {PAGE_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>

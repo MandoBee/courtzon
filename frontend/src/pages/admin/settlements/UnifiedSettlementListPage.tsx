@@ -63,7 +63,7 @@ export default function UnifiedSettlementListPage() {
       </div>
 
       <div className="flex gap-2">
-        <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+        <select value={statusFilter} aria-label="Filter settlements by status" onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
           className="input input-bordered text-sm">
           <option value="">All statuses</option>
           <option value="requested">Requested</option>
@@ -75,7 +75,7 @@ export default function UnifiedSettlementListPage() {
         </select>
       </div>
 
-      <div className="bg-[var(--color-surface)] rounded-xl shadow-[var(--shadow-md)] overflow-x-auto">
+      <div className="bg-[var(--color-surface)] rounded-xl shadow-[var(--shadow-md)] overflow-x-auto" role="region" aria-label="Settlements table" tabIndex={0}>
         <table className="w-full text-sm">
           <thead className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
             <tr>

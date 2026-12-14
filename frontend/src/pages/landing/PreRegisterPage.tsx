@@ -66,6 +66,7 @@ export default function PreRegisterPage() {
           <Link to="/" className="inline-flex items-center gap-2 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)] mb-6">
             {t('landing.back_home')}
           </Link>
+          <h1 className="sr-only">{t('landing.register.choose_title')}</h1>
           <SiteBrand className="mb-4" subtitle={t('landing.register.choose_title')} />
         </div>
 
