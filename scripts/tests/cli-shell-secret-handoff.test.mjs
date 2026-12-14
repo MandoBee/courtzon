@@ -113,6 +113,10 @@ for (const rel of ['backend/scripts/migrate.js', 'backend/scripts/seed.js']) {
           COURTZON_SECRET_ROOT: fixture.root,
           DB_PASSWORD_FILE: fixture.file,
           CZ_SECRET_FD_DB_PASSWORD: '3',
+          // Simulate the privileged entrypoint's pre-handoff preparation.
+          CZ_SECRET_TRUSTED_READY: '1',
+          CZ_SECRET_ENV_BIN: '/usr/bin/env',
+          CZ_SECRET_NODE_BIN: process.execPath,
         },
         ['ignore', 'pipe', 'pipe', fd],
       );

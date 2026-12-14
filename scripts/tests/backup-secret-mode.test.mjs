@@ -99,7 +99,7 @@ test('configured file is authoritative over a direct value', () => {
 test('invalid file type/symlink is rejected where supported', { skip: process.platform === 'win32' }, () => {
   withTempDir((dir) => {
     const target = join(dir, 'target');
-    const link = join(dir, 'link');
+    const link = join(dir, 'db_password');
     writeFileSync(target, 'dummy-value\n');
     symlinkSync(target, link);
     const result = resolveBackupPassword({

@@ -124,8 +124,6 @@ function baseEnv({ bin, root, backupDir, extra = {} }) {
     DB_NAME: 'courtzon_test',
     DB_BACKUP_USER: 'tester',
     BACKUP_ENCRYPTION_KEY: 'dummy-encryption-key',
-    CZ_SECRET_FD_DB_PASSWORD: '3',
-    CZ_SECRET_FD_BACKUP_ENCRYPTION_KEY: '4',
     BACKUP_DIR: backupDir,
     ...extra,
   };
@@ -151,7 +149,7 @@ function assertObserved(observed, password) {
   assert.match(observed, /^ENV_DB_BACKUP_PASSWORD=<absent>$/m);
   assert.match(observed, /^ENV_BACKUP_ENCRYPTION_KEY=<absent>$/m);
   assert.match(observed, /^ENV_SECRET_FDS=$/m);
-  assert.match(observed, /OPTION_CONTENT_START\n\[client\]\npassword="[^"]*"\nOPTION_CONTENT_END/);
+  assert.match(observed, /OPTION_CONTENT_START\n\[client\]\npassword="(?:\\.|[^"\\])*"\nOPTION_CONTENT_END/);
 }
 
 test('POSIX: backend/scripts/backup.sh uses the option file and cleans up', { skip: SKIP_POSIX }, () => {
@@ -204,6 +202,7 @@ test('POSIX: scripts/backup-cron.sh uses the option file and cleans up', { skip:
   writeShim(bin, observe, 0);
   const cronDir = join(dir, 'courtzon');
   mkdirSync(cronDir, { recursive: true });
+  mkdirSync(join(cronDir, 'backend'), { recursive: true });
   symlinkSync(join(ROOT, 'backend', 'scripts'), join(cronDir, 'backend', 'scripts'), 'dir');
   mkdirSync(join(cronDir, 'backups'), { recursive: true });
   try {

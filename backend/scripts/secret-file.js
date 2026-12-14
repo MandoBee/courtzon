@@ -258,7 +258,7 @@ function readFromPath(filePath, key, { enforceMode }) {
   }
 }
 
-function openDirectoryAt(parentFd, name) {
+function openDirectoryAt(parentFd, name, key) {
   let fd;
   try {
     fd = openSync(
@@ -267,7 +267,21 @@ function openDirectoryAt(parentFd, name) {
         (constants.O_DIRECTORY ?? 0) |
         (constants.O_NOFOLLOW ?? 0),
     );
-  } catch {
+  } catch (error) {
+    let isSymlink = error?.code === 'ELOOP';
+    if (!isSymlink) {
+      try {
+        isSymlink = lstatSync(`/proc/self/fd/${parentFd}/${name}`).isSymbolicLink();
+      } catch {
+        /* diagnostic only; the open already failed closed */
+      }
+    }
+    if (isSymlink) {
+      fail(
+        `${key}_FILE path must not contain symlinks ` +
+          `(secret directory component is not accessible: ${name})`,
+      );
+    }
     fail(`secret directory component is not accessible: ${name}`);
   }
   const stat = fstatSync(fd);
@@ -285,7 +299,10 @@ function openFileAt(parentFd, name, key) {
       `/proc/self/fd/${parentFd}/${name}`,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
     );
-  } catch {
+  } catch (error) {
+    if (error?.code === 'ELOOP') {
+      fail(`${key}_FILE must not be a symlink`);
+    }
     fail(`${key}_FILE is not readable`);
   }
   return fd;
@@ -426,14 +443,14 @@ function readPinned(root, filePath, key) {
     );
     currentFd = rootFd;
     for (const componentName of rootParts) {
-      const nextFd = openDirectoryAt(currentFd, componentName);
+      const nextFd = openDirectoryAt(currentFd, componentName, key);
       if (currentFd !== rootFd) closeSync(currentFd);
       currentFd = nextFd;
     }
 
     const parts = relative.split(path.sep).filter(Boolean);
     for (let index = 0; index < parts.length - 1; index += 1) {
-      const nextFd = openDirectoryAt(currentFd, parts[index]);
+      const nextFd = openDirectoryAt(currentFd, parts[index], key);
       if (currentFd !== rootFd) closeSync(currentFd);
       currentFd = nextFd;
     }

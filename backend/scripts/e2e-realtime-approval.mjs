@@ -1,6 +1,4 @@
 import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const { io } = require('../../frontend/node_modules/socket.io-client/build/cjs/index.js');
 import mysql from 'mysql2/promise';
 import {
   MANUAL_WRITE_POLICY_TOKEN,
@@ -13,6 +11,9 @@ if (process.env.CZ_REQUIRE_FILE_SECRETS === '1') {
   console.error('E2E scripts are not permitted when CZ_REQUIRE_FILE_SECRETS=1');
   process.exit(1);
 }
+
+const require = createRequire(import.meta.url);
+const { io } = require('../../frontend/node_modules/socket.io-client/build/cjs/index.js');
 
 registerManualWritePolicy({
   mode: 'approved-local',

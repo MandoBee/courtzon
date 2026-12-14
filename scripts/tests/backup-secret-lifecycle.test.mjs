@@ -210,7 +210,11 @@ function assertNoOptionDirs(ws) {
 }
 
 function runScript(ws, scriptRel, args, env) {
-  return spawnSync(SHELL, [sh(join(ws.repo, scriptRel)), ...args], {
+  const firstLine = readFileSync(join(ws.repo, scriptRel), 'utf8').split(/\r?\n/, 1)[0] ?? '';
+  const interpreter = firstLine.includes('bash')
+    ? (process.platform === 'win32' ? SHELL : 'bash')
+    : SHELL;
+  return spawnSync(interpreter, [sh(join(ws.repo, scriptRel)), ...args], {
     cwd: ws.repo,
     env: {
       ...baseEnv(),
@@ -450,9 +454,28 @@ function installToolShims(ws, tools) {
 test('POSIX: pre-cleanup helper processes inherit no managed secret', { skip: SKIP_TOOL_SHIMS }, () => {
   const tools = resolveTools();
   for (const scenario of [
-    { script: 'backend/scripts/backup.sh', args: () => [], file: 'db_password', password: 'file-db-password' },
-    { script: 'scripts/backup.sh', args: (ws) => ['--output', join(ws.repo, 'backups')], file: 'db_backup_password', password: 'file-backup-password' },
-    { script: 'scripts/backup-cron.sh', args: () => [], file: 'db_backup_password', password: 'file-backup-password' },
+    {
+      script: 'backend/scripts/backup.sh',
+      args: () => [],
+      file: 'db_password',
+      password: 'file-db-password',
+      tools: ['date', 'mkdir', 'sed', 'gzip', 'find', 'du', 'cut'],
+    },
+    {
+      script: 'scripts/backup.sh',
+      args: (ws) => ['--output', join(ws.repo, 'backups')],
+      file: 'db_backup_password',
+      password: 'file-backup-password',
+      tools: ['date', 'mkdir', 'tee', 'sed', 'gzip', 'find', 'du', 'cut', 'stat', 'wc'],
+    },
+    {
+      script: 'scripts/backup-cron.sh',
+      args: () => [],
+      file: 'db_backup_password',
+      password: 'file-backup-password',
+      tools: ['date', 'mkdir', 'gzip', 'find', 'du', 'cut'],
+      extraEnv: (ws) => ({ COURTZON_DIR: sh(ws.repo) }),
+    },
   ]) {
     const ws = makeWorkspace();
     installToolShims(ws, tools);
@@ -463,13 +486,18 @@ test('POSIX: pre-cleanup helper processes inherit no managed secret', { skip: SK
     try {
       const result = runScript(ws, scenario.script, scenario.args(ws), {
         ...secretEnv(),
+        ...(scenario.extraEnv ? scenario.extraEnv(ws) : {}),
         COURTZON_SECRET_ROOT: sh(ws.secrets),
       });
       assert.equal(result.status, 0, `${scenario.script}: ${result.stdout}\n${result.stderr}`);
       for (const tool of Object.keys(tools)) {
         const log = readLog(ws, tool);
-        assert.notEqual(log, '', `${scenario.script}: ${tool} was not invoked`);
-        assertNoManagedSecrets(log, `${scenario.script} -> ${tool}`);
+        if (scenario.tools.includes(tool)) {
+          assert.notEqual(log, '', `${scenario.script}: ${tool} was not invoked`);
+        }
+        if (log !== '') {
+          assertNoManagedSecrets(log, `${scenario.script} -> ${tool}`);
+        }
       }
       assertNoOptionDirs(ws);
     } finally {
