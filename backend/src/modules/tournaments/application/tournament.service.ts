@@ -905,6 +905,17 @@ export class TournamentService {
     if (data.registration_closes !== undefined) {
       data.registration_closes = normaliseDateTime(data.registration_closes) as any;
     }
+    const dateOnly = (value: unknown): string => {
+      if (value instanceof Date) return value.toISOString().slice(0, 10);
+      const raw = String(value ?? '').trim();
+      const isoDate = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (isoDate) return isoDate[1];
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+      return raw.slice(0, 10);
+    };
+    if (data.start_date !== undefined) data.start_date = dateOnly(data.start_date) as any;
+    if (data.end_date !== undefined) data.end_date = dateOnly(data.end_date) as any;
     const effective = {
       start_date: data.start_date ?? current?.start_date,
       registration_closes: data.registration_closes ?? current?.registration_closes,
@@ -915,8 +926,8 @@ export class TournamentService {
 
     // ── Registration deadline must precede the tournament start date ──
     if (effective.registration_closes != null && effective.start_date != null) {
-      const closes = new Date(String(effective.registration_closes));
-      const start = new Date(`${String(effective.start_date).slice(0, 10)}T00:00:00`);
+      const closes = new Date(effective.registration_closes instanceof Date ? effective.registration_closes : String(effective.registration_closes));
+      const start = new Date(`${dateOnly(effective.start_date)}T00:00:00`);
       if (Number.isNaN(closes.getTime()) || Number.isNaN(start.getTime())) {
         throw new ConflictError('Invalid registration deadline or start date', ErrorCodes.TOURNAMENT_INVALID_SCHEDULE);
       }
