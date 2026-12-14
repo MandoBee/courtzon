@@ -15,13 +15,14 @@ Copy `.env.example` to `.env` and configure:
 # Required
 MYSQL_ROOT_PASSWORD=strong-password-here
 SESSION_SECRET=64-char-random-string
+# Redis authentication is mandatory (generate with: openssl rand -hex 32)
+REDIS_PASSWORD=<generate with: openssl rand -hex 32>
 
 # Optional
 APP_URL=https://courtzon.com
 CORS_ORIGINS=https://courtzon.com,https://admin.courtzon.com
 VITE_PAYMOB_PUBLIC_KEY=
 PAYMOB_API_KEY=
-REDIS_PASSWORD=
 
 # Monitoring (optional)
 GRAFANA_USER=admin

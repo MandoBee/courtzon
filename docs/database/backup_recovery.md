@@ -900,6 +900,72 @@ All backup results are written to `backups/backup.log`:
 [2026-06-24 01:00:46] [INFO] Auto-rotation: removed 2 backup(s) older than 30 days
 ```
 
+### Backup lock state and manual recovery (B2)
+
+> **IMPLEMENTED IN SOURCE — NOT YET DEPLOYED OR PRODUCTION-VERIFIED.**
+
+The in-process backup uses a persistent append-only lock-generation protocol under
+`${BACKUP_DIR:-/app/backups}/.courtzon-backup-lock/`. The protocol deliberately
+never calls `unlink` or `rename` on lock-state paths, so a process releasing its
+own lock cannot delete a replacement lock created by another backup process
+(even if Linux reuses an inode/device pair).
+
+- **Lock generation entries:** `gen-<12-digit>.lock` (persistent JSON payload:
+  version, generation, pid, 128-bit random token, startedAt, processStartTime).
+- **Acquisition:** the payload is written and fsynced to a unique
+  `.candidate-<token>` file, then published atomically with a hard link
+  (`linkSync`) to the next generation path. Concurrent acquisition fails
+  closed with `EEXIST`.
+- **Release marker:** `gen-<12-digit>.release` is written and fsynced as
+  `.release-candidate-<token>` and linked atomically. It contains the owner
+  token. A generation counts as released only when its release marker exists,
+  is valid, and its token matches the lock payload token.
+- **Ownership:** ownership is the `(generation, token)` pair, not inode/device
+  identity. An old owner's release marker can never release a replacement lock
+  with a different token.
+- **Active lock:** the highest generation lock has no matching release marker
+  and its PID is alive (or its PID was reused). Acquisition fails closed with
+  `Another backup is already running`; do not start another backup and do not
+  delete lock state.
+- **Stale lock:** the highest generation lock has no matching release marker and
+  its PID is dead. Acquisition fails closed with `Stale backup lock from dead
+  pid ... Automatic removal is disabled`. There is no automatic deletion.
+- **Abandoned lock:** an unsafe cleanup failure (`BackupCleanupUnsafeError`)
+  closes the descriptor without writing a release marker; the generation
+  remains unreleased for manual recovery. A later `release()` call on the same
+  handle is a no-op and cannot clear the abandoned lock.
+- **Repeated release:** releasing the same handle/generation more than once is
+  idempotent; an existing marker with a different token or invalid content is
+  never overwritten.
+- **Legacy lock file:** if `${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock`
+  exists, the new implementation fails closed (`Legacy backup lock file exists
+  ...`). It is never created, modified, or deleted automatically; it may only be
+  removed manually after confirming that no old-protocol backup is running.
+- **State retention:** candidate, lock, and release files are intentionally
+  retained as append-only metadata. Do not delete them automatically or by age;
+  the state directory grows by a few small files per backup.
+
+#### Manual recovery for unresolved lock state
+
+1. Stop every backup producer (BullMQ `database_backup` worker/scheduler, host
+   cron `scripts/backup-cron.sh`, and manual triggers) and record their prior
+   state.
+2. Confirm no backup or `mysqldump` process is running (inspect backend logs and
+   process list) before touching lock state.
+3. If the legacy `.courtzon-backup.lock` file exists, confirm no old-protocol
+   backup is running, preserve evidence, and remove only that legacy path
+   manually. Never remove it while a backup may be active.
+4. Inspect `.courtzon-backup-lock/` without editing or printing secret material.
+   If the highest `gen-*.lock` has no valid matching `gen-*.release` marker,
+   treat the lock as active/stale/abandoned and keep backups disabled.
+5. After confirming no process can write, preserve the unresolved state for
+   audit by moving the whole `.courtzon-backup-lock` directory aside on the same
+   filesystem (for example `mv .courtzon-backup-lock
+   .courtzon-backup-lock.recovered-<timestamp>`), rather than deleting
+   individual lock files. The next backup starts a new generation sequence.
+6. Restore backup producers only after the unresolved state is preserved and
+   the next backup has been started and verified under the approved procedure.
+
 ### Preserved mysqldump credential directories
 
 > **IMPLEMENTED IN SOURCE — NOT YET DEPLOYED OR PRODUCTION-VERIFIED.**
@@ -924,9 +990,15 @@ Keep all backup producers disabled until deletion and final absence verification
 
 Record the previous state before disabling them.
 
-#### 2. Confirm that no backup is running and that the lock is absent
+#### 2. Confirm that no backup is running and that no lock state is unresolved
 
-The in-process backup holds `${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock` for the whole operation. If the lock exists, stop and do not delete anything. Also check the backend logs for an active `database_backup` job; wait for it to finish before continuing.
+Lock state now lives under `${BACKUP_DIR:-/app/backups}/.courtzon-backup-lock/`
+as persistent generation entries (`gen-*.lock`) and matching release markers
+(`gen-*.release`); the legacy `${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock`
+path is only checked for old-protocol locks and must be absent. If the legacy
+file exists, or if any generation lock lacks a valid release marker with the
+matching token, stop and do not delete anything. Also check the backend logs
+for an active `database_backup` job; wait for it to finish before continuing.
 
 #### 3. Discover the exact directory (after verified G4-03 deployment only)
 
@@ -967,10 +1039,48 @@ fi
 
 OPTION_FILE="$CRED_DIR/client.cnf"
 
-# 1) Never clean while the backup lock is present.
-if [ -e "${BACKUP_DIR:-/app/backups}/.courtzon-backup.lock" ]; then
-  echo "REFUSE: backup lock present — do not delete" >&2
+# 1) Never clean while legacy or unresolved backup lock state is present.
+BACKUP_DIR_REAL=${BACKUP_DIR:-/app/backups}
+if [ -e "${BACKUP_DIR_REAL}/.courtzon-backup.lock" ]; then
+  echo "REFUSE: legacy backup lock present — do not delete" >&2
   exit 3
+fi
+if [ -d "${BACKUP_DIR_REAL}/.courtzon-backup-lock" ]; then
+  node - "${BACKUP_DIR_REAL}/.courtzon-backup-lock" <<'NODE'
+const fs = require("fs");
+const path = require("path");
+const dir = process.argv[2];
+const entries = fs.readdirSync(dir);
+const genOf = (name) => {
+  const match = /^gen-(\d{12})\.lock$/.exec(name);
+  return match ? match[1] : null;
+};
+const locks = entries.filter((name) => genOf(name) !== null).sort();
+for (const name of locks) {
+  const gen = genOf(name);
+  const lock = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+  if (!Number.isInteger(lock.pid) || typeof lock.token !== "string" || lock.generation !== Number(gen)) {
+    console.error("REFUSE: invalid lock payload", name);
+    process.exit(2);
+  }
+  const releasePath = path.join(dir, `gen-${gen}.release`);
+  if (!fs.existsSync(releasePath)) {
+    console.error("REFUSE: unreleased backup lock generation", gen);
+    process.exit(1);
+  }
+  const release = JSON.parse(fs.readFileSync(releasePath, "utf8"));
+  if (typeof release.token !== "string" || release.token !== lock.token) {
+    console.error("REFUSE: lock release marker mismatch", gen);
+    process.exit(1);
+  }
+}
+NODE
+  rc=$?
+  case "$rc" in
+    0) ;;
+    1) echo "REFUSE: unresolved backup lock state present — do not delete" >&2; exit 3 ;;
+    *) echo "REFUSE: backup lock state inspection unavailable or inconclusive" >&2; exit 2 ;;
+  esac
 fi
 
 # 2) PRIMARY detection: NUL-delimited argv from /proc, exact complete argument.

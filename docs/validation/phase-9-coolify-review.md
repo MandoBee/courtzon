@@ -4,6 +4,11 @@
 **Status:** PASSED (3 minor recommendations)
 **Target:** Coolify deployment platform
 
+> **Historical validation record:** Redis healthcheck was later changed to
+> authenticated `REDISCLI_AUTH`; the PASS/Healthcheck entries below reflect the
+> historical run and are not current deployment instructions. See the current
+> runbook §4.4.1.
+
 ## Summary
 
 The project is well-prepared for Coolify deployment. Comprehensive deployment documentation exists at `docs/deployment/coolify.md` (352 lines). All 4 services have proper healthchecks, persistent volumes, non-root users, and correct network configuration. Three minor improvements recommended for production Coolify deployment.
@@ -12,7 +17,7 @@ The project is well-prepared for Coolify deployment. Comprehensive deployment do
 
 | Criterion | Status | Details |
 |-----------|--------|---------|
-| Healthchecks (all services) | PASS | MySQL: mysqladmin ping, Redis: redis-cli ping, Backend: /health/live, Frontend: curl / |
+| Healthchecks (all services) | PASS | MySQL: mysqladmin ping, Redis: redis-cli ping (historical; current uses REDISCLI_AUTH), Backend: /health/live, Frontend: curl / |
 | Persistent volumes | PASS | mysql_data, redis_data, backend_backups (named volumes) |
 | Non-root containers | PASS | Backend: USER appuser, Frontend: USER appuser |
 | Init process | PASS | Backend uses tini |
@@ -43,7 +48,7 @@ The project is well-prepared for Coolify deployment. Comprehensive deployment do
 | Image | redis:7-alpine | Good |
 | Persistence | AOF (appendonly yes, everysec fsync) | PASS |
 | Memory limit | 512MB with noeviction | PASS |
-| Healthcheck | redis-cli ping | PASS |
+| Healthcheck | redis-cli ping (historical; current uses REDISCLI_AUTH) | PASS |
 
 ### Backend (Node.js 22-alpine)
 

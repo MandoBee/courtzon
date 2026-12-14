@@ -189,7 +189,7 @@ Data directory: `/data` (mounted as `redis_data` Docker volume)
 
 ```bash
 # Trigger RDB save
-docker exec courtzon-redis redis-cli SAVE
+docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli SAVE'
 
 # Copy the dump
 docker cp courtzon-redis:/data/dump.rdb ./redis-backup.rdb
@@ -212,7 +212,7 @@ docker cp ./redis-backup.aof courtzon-redis:/data/appendonly.aof
 docker compose start redis
 
 # Verify
-docker exec courtzon-redis redis-cli ping
+docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
 # Should respond: PONG
 ```
 

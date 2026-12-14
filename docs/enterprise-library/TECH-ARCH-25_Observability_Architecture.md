@@ -226,9 +226,13 @@ healthcheck:
 ### Redis (`docker-compose.yml:40-44`)
 ```yaml
 healthcheck:
-  test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+  # "$$" escapes Compose interpolation; the secret is provided at runtime.
+  test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
   interval: 10s | timeout: 5s | retries: 3
 ```
+
+Redis authentication is mandatory in the current Compose deployment; see the
+current runbook §4.4.1.
 
 ---
 

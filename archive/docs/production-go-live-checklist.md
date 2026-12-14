@@ -66,7 +66,18 @@
 
 ---
 
-## 4. Redis Installation
+## 4. Redis Installation (Historical/Legacy — Not for Current Deployment)
+
+> **Historical/legacy procedure — not valid for the current deployment.**
+> This checklist describes a host-installed Redis (`apt`, `systemctl`,
+> `/etc/redis/redis.conf`). CourtZon now provisions Redis through Docker Compose
+> (`docker-compose.yml`, service `redis`) with mandatory `REDIS_PASSWORD`, ACL
+> authentication, and an authenticated healthcheck. For current authenticated
+> CLI checks use `REDISCLI_AUTH` (see
+> `docs/deployment/coolify-deployment-runbook.md` §4.4.1). Do not pass the
+> password with the `-a` flag: it exposes the secret in process arguments.
+> Editing this historical document does not change the live Redis
+> configuration.
 
 **Goal:** Redis 7 with AOF, password, `noeviction` policy.
 
@@ -74,7 +85,7 @@
 |--------|------|------------------|--------------|
 | [ ] N / [ ] P / [ ] C | **4.1** Install Redis | `apt install -y redis-server` | `redis-server --version` |
 | [ ] N / [ ] P / [ ] C | **4.2** Harden config | Edit `/etc/redis/redis.conf`: `requirepass <REDIS_PASSWORD>`, `appendonly yes`, `appendfsync everysec`, `maxmemory 512mb`, `maxmemory-policy noeviction`, `bind 127.0.0.1` | `grep -E "^(requirepass|appendonly|maxmemory|bind)" /etc/redis/redis.conf` |
-| [ ] N / [ ] P / [ ] C | **4.3** Restart Redis | `systemctl restart redis-server` | `redis-cli -a <REDIS_PASSWORD> ping` → `PONG` |
+| [ ] N / [ ] P / [ ] C | **4.3** Restart Redis | `systemctl restart redis-server` | `REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping` → `PONG` |
 | [ ] N / [ ] P / [ ] C | **4.4** Verify no external access | `ss -tlnp \| grep 6379` | Bound to `127.0.0.1:6379` only |
 
 **Notes:** ___________________________________________________________________

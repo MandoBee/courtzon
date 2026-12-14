@@ -2,28 +2,30 @@
 
 ## Environment Variables
 
-All variables must be set in Coolify environment (or `.env` for local Docker).
+Non-secret configuration may be set in Coolify environment (or `.env` for
+local Docker). Secret values are supplied through the per-service files.
 
 ```
 # Database
 DB_HOST=mysql
 DB_PORT=3306
 DB_NAME=courtzon_v3
-DB_USER=root
-DB_PASSWORD=<secure_password>
+DB_USER=root                 # temporary owner-approved state
+DB_PASSWORD_FILE=/run/secrets/db_password
 
 # Redis
 REDIS_HOST=redis
 REDIS_PORT=6379
+REDIS_PASSWORD_FILE=/run/secrets/redis_password
 
 # Payment Gateway
 PAYMENT_GATEWAY_PROVIDER=paymob
 PAYMOB_SANDBOX=true          # false for production
-PAYMOB_SECRET=<secret_key>
-PAYMOB_API_KEY=<api_key>
-PAYMOB_PUBLIC_KEY=<public_key>
-PAYMOB_HMAC_SECRET=<hmac_secret>
-PAYMOB_MERCHANT_ID=<integration_id>
+PAYMOB_SECRET_FILE=/run/secrets/paymob_secret
+PAYMOB_API_KEY_FILE=/run/secrets/paymob_api_key
+PAYMOB_PUBLIC_KEY_FILE=/run/secrets/paymob_public_key
+PAYMOB_HMAC_SECRET_FILE=/run/secrets/paymob_hmac_secret
+PAYMOB_MERCHANT_ID_FILE=/run/secrets/paymob_merchant_id
 
 # Frontend build arg
 VITE_PAYMOB_PUBLIC_KEY=<public_key>
@@ -37,11 +39,22 @@ SERVICE_URL_BACKEND=https://api.courtzon.cloud
 SERVICE_FQDN_FRONTEND=www.courtzon.cloud
 SERVICE_FQDN_BACKEND=api.courtzon.cloud
 
-# Secrets (rotate before live)
-JWT_SECRET=<production_secret>
-SESSION_SECRET=<production_secret>
-SECRET_KEY=<production_secret>
+# Secrets (file-based in production; direct values are local-only)
+SESSION_SECRET_FILE=/run/secrets/session_secret
+PAYMOB_API_KEY_FILE=/run/secrets/paymob_api_key
+PAYMOB_SECRET_FILE=/run/secrets/paymob_secret
+PAYMOB_HMAC_SECRET_FILE=/run/secrets/paymob_hmac_secret
+PAYMOB_PUBLIC_KEY_FILE=/run/secrets/paymob_public_key
+PAYMOB_MERCHANT_ID_FILE=/run/secrets/paymob_merchant_id
+# JWT_SECRET and SECRET_KEY are legacy/unused internally; do not add them as
+# required credentials unless an actual consumer is verified.
 ```
+
+In required mode (`CZ_REQUIRE_FILE_SECRETS=1`) direct Paymob/database/session
+secrets are rejected; all active values must come through `*_FILE`. S3/SMTP/API
+Docs/backup files are required only when their feature is explicitly enabled.
+Coolify `.env` cleanup and `Config.Env` verification remain external deployment
+prerequisites.
 
 ## Deployment Steps
 
@@ -93,9 +106,7 @@ mysql -u root -p courtzon_v3 < database/seeds/001_baseline.sql
 
 ## Before Live Launch Checklist
 
-- [ ] Rotate `JWT_SECRET` to production value
-- [ ] Rotate `SESSION_SECRET` to production value
-- [ ] Rotate `SECRET_KEY` to production value
+- [ ] Provision `SESSION_SECRET_FILE` with the production value (do not describe `JWT_SECRET`/`SECRET_KEY` as required; they have no active internal consumer)
 - [ ] Replace `PAYMOB_SANDBOX=true` with `false`
 - [ ] Replace all Paymob sandbox credentials with live keys
 - [ ] Verify HMAC secret matches live Paymob dashboard

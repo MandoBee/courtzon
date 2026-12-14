@@ -357,14 +357,137 @@ REDIS_HOST=redis
 REDIS_HOST=localhost
 ```
 
-**3. Redis password mismatch**
+**3. Redis authentication failures (ACL SHA-256 hash)**
 
-If `REDIS_PASSWORD` is set in `.env`, the Redis container must be started with the same password:
+`REDIS_PASSWORD` (local development) or `REDIS_PASSWORD_FILE` (production) is
+required. The Redis initialization and the backend fail closed when neither is
+configured; the backend exits in production when the resolved value is absent.
+
+At start, Redis derives a SHA-256 hash from the password, writes an ACL file
+(`user default on #<hash> ...`, mode `0600`) under `/run/courtzon-redis`
+(tmpfs `0700`), and starts with `--aclfile`. The plaintext password is never
+passed to Redis.
+
+**a) Missing or blank password**
 
 ```bash
-docker compose up -d redis
-# The docker-compose.yml passes REDIS_PASSWORD automatically
+docker compose logs redis --tail 50
+docker exec <redis-container> sh -c 'env | cut -d= -f1 | sort | grep REDIS'
+docker exec <redis-container> sh -c 'test -r /run/secrets/redis_password && echo READABLE || echo MISSING'
 ```
+
+Add `REDIS_PASSWORD` to the local `.env`, or provision
+`REDIS_PASSWORD_FILE` in production, then recreate Redis and the backend
+together. Never print the value.
+
+**b) ACL file or permission failure**
+
+```bash
+docker compose logs redis --tail 50
+docker exec <redis-container> sh -c 'ls -ld /run/courtzon-redis /run/courtzon-redis/users.acl'
+docker exec <redis-container> sh -c 'grep -E "^(Uid|Gid):" /proc/1/status'
+```
+
+Expect `drwx------ redis redis` (`0700`) and `-rw------- redis redis` (`0600`),
+and Redis PID 1 running as `999`/`1000` (not `0`). The ACL file contains only
+the 64-character hash. The initialization shell runs as root only to create and
+hand over the ACL; the official image entrypoint then drops privileges via
+`setpriv`. It also corrects ownership of existing AOF/RDB files under `/data`
+before the drop.
+
+If the ACL directory or file is still owned by root, Redis cannot read it and
+exits. Do not "fix" this with ad-hoc `chown` on a running production container;
+correct the Compose startup script and redeploy. Never print environment values
+or the password.
+
+**c) Backend/BullMQ authentication failures**
+
+Symptoms: `NOAUTH Authentication required`, `WRONGPASS`, `invalid password`.
+
+- Redis and the backend must resolve the **same** value (same file in
+  production, or the same local env var).
+- After changing it, recreate both:
+
+  ```bash
+  docker compose up -d redis backend
+  ```
+
+- Verify readiness without printing secrets:
+
+  ```bash
+  curl -fsS http://localhost:3000/health/ready
+  docker exec <redis-container> sh -c 'REDISCLI_AUTH="$(cat /run/secrets/redis_password 2>/dev/null || printf "%s" "$REDIS_PASSWORD")" redis-cli ping'
+  ```
+
+  Never use `redis-cli -a`; it exposes the password in `ps`/argv.
+
+**d) Password rotation**
+
+Rewrite the file value **in place** (or update the local env var), update the
+backend's copy of the same value, then recreate Redis and the backend in the
+same deployment (`docker compose up -d redis backend`). The `redis_data` AOF
+volume is preserved; do not delete volumes or run `FLUSHALL` to "fix"
+authentication.
+
+**e) Persistence errors after the privilege drop**
+
+Redis now runs as `redis` (`UID 999`/`GID 1000`) instead of root. The official
+entrypoint chowns any root-owned AOF/RDB files under `/data` before dropping
+privileges, so existing data remains writable. If Redis reports a permission
+error on `/data`, inspect ownership:
+
+```bash
+docker exec <redis-container> sh -c 'ls -ln /data'
+```
+
+Do not delete or truncate AOF/RDB files; fix the startup ownership path and
+redeploy.
+
+**f) File-based backend, MySQL, Paymob, monitoring and optional feature secrets (CZ-035-B)**
+
+Production mounts `${COURTZON_SECRET_ROOT}/<service>:/run/secrets:ro`. The
+backend entrypoint resolves `*_FILE` variables before migrations and before
+dropping privileges; MySQL uses `MYSQL_ROOT_PASSWORD_FILE`, Prometheus uses
+`/run/secrets/metrics_token` via `credentials_file`, and Grafana uses
+`GF_SECURITY_ADMIN_PASSWORD__FILE`.
+
+Feature files are required when the feature is enabled:
+`STORAGE_PROVIDER=s3|r2` requires `S3_SECRET_KEY_FILE`;
+`MAIL_TRANSPORT=smtp` requires `MAIL_PASS_FILE`;
+`ENABLE_API_DOCS=true` requires `API_DOCS_TOKEN_FILE`;
+`CZ_SECRET_BACKUP_ENABLED=1` (default) requires
+`BACKUP_ENCRYPTION_KEY_FILE` and `DB_BACKUP_PASSWORD_FILE`.
+`SUPER_ADMIN_PASSWORD_FILE` is required only through the bootstrap wrapper
+(`CZ_BOOTSTRAP_MODE=1`). Use `CZ_PREFLIGHT_FULL_SECRET_SET=1` with
+`scripts/preflight-secret-files.sh` to validate the complete inventory even
+when a feature is disabled.
+
+Required mode rejects direct secret variables by name; remove them from
+Coolify/.env. A missing/empty `*_FILE`, empty file, CR-containing file or
+whitespace-only file fails closed. Do not create placeholder values in the
+repository. Coolify `.env` cleanup and `Config.Env` verification remain
+mandatory separate steps.
+
+Node CLI consumers validate the file directly at the point of consumption
+(`backend/scripts/secret-file.js`). `*_FILE_LOADED` environment markers are
+not trusted and cannot be used to bypass required mode. Files must have the
+expected basename and be strictly inside the canonical `COURTZON_SECRET_ROOT`;
+`..`, symlinked files/parents, outside-root paths and non-regular files fail.
+The file is opened with `O_NOFOLLOW` where supported and read from the same
+descriptor. U+00A0 and U+2003 are rejected; other Unicode is preserved. The
+protected CLI scripts support `--check-secrets-only` for a startup-only check.
+Dev/E2E/seed scripts reject required mode before `.env` or connection work.
+
+If startup reports `SESSION_SECRET is required`, `DB_PASSWORD is required`,
+`REDIS_PASSWORD is required`, or a Paymob key is missing:
+
+- Confirm `CZ_REQUIRE_FILE_SECRETS=1` in production.
+- Confirm the expected file exists and is readable, without printing it:
+  `docker exec <container> sh -c 'test -r /run/secrets/<name> && echo READABLE || echo MISSING'`.
+- Confirm the service mount is read-only and comes from the intended
+  per-service directory (`docker inspect` shows the mount metadata, not values).
+- Recreate the affected service after fixing the file. Never print secret
+  values, and never put them back into the shared Coolify `.env`.
 
 **4. Redis port conflict**
 
@@ -509,8 +632,8 @@ docker compose logs backend --tail 100 -f
 # Inspect a running container
 docker exec -it courtzon-backend sh
 
-# Check environment variables inside the container
-docker exec courtzon-backend env | sort
+# Check environment variable NAMES inside the container (never values)
+docker exec courtzon-backend sh -c 'env | cut -d= -f1 | sort'
 
 # Restart a service
 docker compose restart backend
@@ -519,6 +642,12 @@ docker compose restart backend
 docker compose build backend && docker compose up -d backend
 ```
 
+> Environment values may contain secrets (for example `REDIS_PASSWORD`). Print
+> variable names only, and never paste environment values into logs or shared
+> reports. Docker still stores the configured values in the container's
+> `Config.Env`; printing names does not remove or hide them from the container
+> configuration.
+
 ---
 
 ## Getting Help
@@ -526,7 +655,7 @@ docker compose build backend && docker compose up -d backend
 If an issue persists:
 
 1. Check the logs: `docker compose logs [service] --tail 100`
-2. Verify environment variables: `docker exec [container] env | sort`
+2. Verify environment variable names only: `docker exec [container] sh -c 'env | cut -d= -f1 | sort'`
 3. Check health endpoints: `curl http://localhost:3000/health`
 4. Review the [AGENTS.md](../AGENTS.md) for automated agent rules
 5. Open an issue in the repository with:

@@ -12,13 +12,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   closeSync,
   existsSync,
-  fstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -44,15 +45,76 @@ type BackupModule = typeof import('../backup.service.js');
 let service: BackupModule;
 let tempRoot: string;
 let backupDir: string;
-let lockPath: string;
+let lockStateDir: string;
+let legacyLockPath: string;
 const originalBackupDir = process.env.BACKUP_DIR;
 
 function clearLockFile(): void {
   try {
-    if (existsSync(lockPath)) unlinkSync(lockPath);
+    if (existsSync(legacyLockPath)) unlinkSync(legacyLockPath);
   } catch {
-    /* the lock is still held by a descriptor — release() is expected first */
+    /* best effort */
   }
+  try {
+    rmSync(lockStateDir, { recursive: true, force: true });
+  } catch {
+    /* best effort on Windows when a handle is still open */
+  }
+}
+
+function stateEntries(): string[] {
+  try {
+    return readdirSync(lockStateDir).sort();
+  } catch {
+    return [];
+  }
+}
+
+function generationLockPaths(): string[] {
+  return stateEntries()
+    .filter((name) => /^gen-\d{12}\.lock$/.test(name))
+    .map((name) => join(lockStateDir, name));
+}
+
+function currentLockPath(): string {
+  const locks = generationLockPaths();
+  expect(locks.length).toBeGreaterThan(0);
+  return locks[locks.length - 1];
+}
+
+function releasePathForLock(lockFilePath: string): string {
+  return lockFilePath.replace(/\.lock$/, '.release');
+}
+
+function lockFilePathForTest(generation: number): string {
+  return join(lockStateDir, `gen-${String(generation).padStart(12, '0')}.lock`);
+}
+
+function releasePathForTest(generation: number): string {
+  return join(lockStateDir, `gen-${String(generation).padStart(12, '0')}.release`);
+}
+
+function lockPayloadForTest(
+  generation: number,
+  token: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    version: 2,
+    generation,
+    pid: process.pid,
+    token,
+    startedAt: new Date().toISOString(),
+    processStartTime: null,
+    ...overrides,
+  };
+}
+
+function writeLockFixture(generation: number, payload: unknown): string {
+  mkdirSync(lockStateDir, { recursive: true });
+  const path = lockFilePathForTest(generation);
+  writeFileSync(path, typeof payload === 'string' ? payload : JSON.stringify(payload));
+  return path;
 }
 
 function findDeadPid(isAlive: (pid: number) => boolean): number | null {
@@ -90,7 +152,8 @@ beforeAll(async () => {
   tempRoot = mkdtempSync(join(tmpdir(), 'courtzon-backup-unit-'));
   backupDir = join(tempRoot, 'backups');
   mkdirSync(backupDir, { recursive: true });
-  lockPath = join(backupDir, '.courtzon-backup.lock');
+  lockStateDir = join(backupDir, '.courtzon-backup-lock');
+  legacyLockPath = join(backupDir, '.courtzon-backup.lock');
   process.env.BACKUP_DIR = backupDir;
   service = await import('../backup.service.js');
 });
@@ -437,55 +500,319 @@ describe('reportPreservedTemporaryFiles', () => {
   });
 });
 
-describe('unlinkLockIfOwned', () => {
-  it('removes the lock when the path still matches this process identity', () => {
-    const fd = openSync(lockPath, 'wx', 0o600);
-    const identity = fstatSync(fd);
-    closeSync(fd);
-    expect(service.unlinkLockIfOwned(identity)).toBe(true);
-    expect(existsSync(lockPath)).toBe(false);
+describe('backup lock ownership protocol', () => {
+  it('releases via an immutable generation release marker without deleting entries', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const markerPath = releasePathForLock(ownedPath);
+    expect(existsSync(legacyLockPath)).toBe(false);
+    expect(lock.isOwned()).toBe(true);
+
+    lock.release();
+
+    expect(existsSync(legacyLockPath)).toBe(false);
+    expect(existsSync(ownedPath)).toBe(true);
+    expect(existsSync(markerPath)).toBe(true);
+    const payload = JSON.parse(readFileSync(ownedPath, 'utf8')) as { token: string };
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { token: string };
+    expect(marker.token).toBe(payload.token);
+
+    const next = service.acquireBackupLock();
+    expect(next.isOwned()).toBe(true);
+    next.release();
   });
 
-  it('never removes a replacement lock created after the identity was captured', () => {
-    const fd = openSync(lockPath, 'wx', 0o600);
-    const identity = fstatSync(fd);
-    closeSync(fd);
-    unlinkSync(lockPath);
-    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'replacement' }));
+  it('replacement immediately before cleanup remains intact and unreleased', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const replacement = lockPayloadForTest(original.generation, 'replacement-immediate');
+    writeFileSync(ownedPath, JSON.stringify(replacement));
 
-    expect(service.unlinkLockIfOwned(identity)).toBe(false);
-    expect(existsSync(lockPath)).toBe(true);
+    lock.release();
+
+    expect(readFileSync(ownedPath, 'utf8')).toBe(JSON.stringify(replacement));
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(() => service.acquireBackupLock()).toThrow(/Another backup is already running/);
+    expect(readFileSync(ownedPath, 'utf8')).toBe(JSON.stringify(replacement));
   });
 
-  it('refuses to remove a lock path that is no longer a regular file', () => {
-    const fd = openSync(lockPath, 'wx', 0o600);
-    const identity = fstatSync(fd);
-    closeSync(fd);
-    unlinkSync(lockPath);
-    mkdirSync(lockPath);
+  it('replacement between ownership validation and release-marker creation is not deleted or released', () => {
+    let ownedPath = '';
+    let replacementInjected = false;
+    const replacement = lockPayloadForTest(1, 'replacement-between-validation');
+    const lock = service.acquireBackupLock({
+      fs: {
+        openSync(path, flags, mode) {
+          const fd = openSync(path, flags, mode);
+          if (!replacementInjected && path.includes('.release-candidate-')) {
+            replacementInjected = true;
+            writeFileSync(ownedPath, JSON.stringify(replacement));
+          }
+          return fd;
+        },
+      },
+    });
+    ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    replacement.generation = original.generation;
 
-    try {
-      expect(service.unlinkLockIfOwned(identity)).toBe(false);
-      expect(existsSync(lockPath)).toBe(true);
-    } finally {
-      rmSync(lockPath, { recursive: true, force: true });
+    lock.release();
+
+    expect(replacementInjected).toBe(true);
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe(
+      'replacement-between-validation',
+    );
+    // No deletion occurred. The old owner's marker (if written) cannot match
+    // the replacement token, so it cannot release the replacement lock.
+    const markerPath = releasePathForLock(ownedPath);
+    if (existsSync(markerPath)) {
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { token: string };
+      expect(marker.token).not.toBe('replacement-between-validation');
     }
+    expect(() => service.acquireBackupLock()).toThrow(/manual recovery/i);
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe(
+      'replacement-between-validation',
+    );
+  });
+
+  it('inode/device reuse does not compromise ownership (ownership is token + generation)', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const before = statSync(ownedPath);
+    const replacement = lockPayloadForTest(original.generation, 'inode-reuse-replacement');
+    // Overwrite in place: same path and same inode/device, different token.
+    writeFileSync(ownedPath, JSON.stringify(replacement));
+    const after = statSync(ownedPath);
+    expect(after.ino).toBe(before.ino);
+
+    lock.release();
+
+    expect(readFileSync(ownedPath, 'utf8')).toBe(JSON.stringify(replacement));
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+  });
+
+  it('replacement with a different token at the same path is never deleted', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const replacement = lockPayloadForTest(original.generation, 'different-replacement-token');
+    unlinkSync(ownedPath);
+    writeFileSync(ownedPath, JSON.stringify(replacement));
+
+    lock.release();
+
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe(
+      'different-replacement-token',
+    );
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(() => service.acquireBackupLock()).toThrow(/Another backup is already running/);
+  });
+
+  it('malformed replacement lock content is never deleted or overwritten', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    writeFileSync(ownedPath, 'not-json');
+
+    lock.release();
+
+    expect(readFileSync(ownedPath, 'utf8')).toBe('not-json');
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(() => service.acquireBackupLock()).toThrow(/unreadable or invalid/);
+    expect(readFileSync(ownedPath, 'utf8')).toBe('not-json');
+  });
+
+  it('write failure during initial lock creation leaves concurrent replacement intact', () => {
+    const replacement = lockPayloadForTest(1, 'replacement-during-write');
+    expect(() =>
+      service.acquireBackupLock({
+        fs: {
+          openSync(path, flags, mode) {
+            const fd = openSync(path, flags, mode);
+            if (path.includes('.candidate-')) {
+              mkdirSync(lockStateDir, { recursive: true });
+              writeFileSync(lockFilePathForTest(1), JSON.stringify(replacement));
+            }
+            return fd;
+          },
+          writeSync() {
+            throw Object.assign(new Error('simulated write failure'), { code: 'ENOSPC' });
+          },
+        },
+      }),
+    ).toThrow(/simulated write failure/);
+
+    expect(JSON.parse(readFileSync(lockFilePathForTest(1), 'utf8')).token).toBe(
+      'replacement-during-write',
+    );
+    expect(existsSync(releasePathForTest(1))).toBe(false);
+  });
+
+  it('fsync failure during initial lock creation leaves concurrent replacement intact', () => {
+    const replacement = lockPayloadForTest(1, 'replacement-during-fsync');
+    expect(() =>
+      service.acquireBackupLock({
+        fs: {
+          openSync(path, flags, mode) {
+            const fd = openSync(path, flags, mode);
+            if (path.includes('.candidate-')) {
+              mkdirSync(lockStateDir, { recursive: true });
+              writeFileSync(lockFilePathForTest(1), JSON.stringify(replacement));
+            }
+            return fd;
+          },
+          fsyncSync() {
+            throw Object.assign(new Error('simulated fsync failure'), { code: 'EIO' });
+          },
+        },
+      }),
+    ).toThrow(/simulated fsync failure/);
+
+    expect(JSON.parse(readFileSync(lockFilePathForTest(1), 'utf8')).token).toBe(
+      'replacement-during-fsync',
+    );
+    expect(existsSync(releasePathForTest(1))).toBe(false);
+  });
+
+  it('release marker fsync failure leaves the lock unreleased without a partial marker', () => {
+    let fsyncCalls = 0;
+    const lock = service.acquireBackupLock({
+      fs: {
+        fsyncSync() {
+          fsyncCalls += 1;
+          if (fsyncCalls >= 2) throw new Error('simulated release fsync failure');
+        },
+      },
+    });
+    const ownedPath = currentLockPath();
+
+    lock.release();
+
+    expect(fsyncCalls).toBeGreaterThanOrEqual(2);
+    expect(existsSync(ownedPath)).toBe(true);
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(() => service.acquireBackupLock()).toThrow(/Another backup is already running/);
+  });
+
+  it('descriptor close failures are contained and do not delete a replacement lock', () => {
+    const lock = service.acquireBackupLock({
+      fs: {
+        closeSync(fd) {
+          closeSync(fd);
+          throw new Error('simulated close failure');
+        },
+      },
+    });
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const replacement = lockPayloadForTest(original.generation, 'replacement-close-failure');
+    writeFileSync(ownedPath, JSON.stringify(replacement));
+
+    expect(() => lock.release()).not.toThrow();
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe(
+      'replacement-close-failure',
+    );
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+
+    // Also verify a close failure does not break a normal successful release.
+    rmSync(lockStateDir, { recursive: true, force: true });
+    const normal = service.acquireBackupLock({
+      fs: {
+        closeSync(fd) {
+          closeSync(fd);
+          throw new Error('simulated close failure on release');
+        },
+      },
+    });
+    const normalPath = currentLockPath();
+    expect(() => normal.release()).not.toThrow();
+    expect(existsSync(releasePathForLock(normalPath))).toBe(true);
+    const next = service.acquireBackupLock();
+    expect(next.isOwned()).toBe(true);
+    next.release();
+  });
+
+  it('a concurrent acquisition race leaves the winning replacement lock intact', () => {
+    const winner = lockPayloadForTest(1, 'concurrent-winner');
+    let raceInjected = false;
+    expect(() =>
+      service.acquireBackupLock({
+        fs: {
+          linkSync(existingPath, newPath) {
+            if (!raceInjected) {
+              raceInjected = true;
+              mkdirSync(lockStateDir, { recursive: true });
+              writeFileSync(newPath, JSON.stringify(winner));
+            }
+            return linkSync(existingPath, newPath);
+          },
+        },
+      }),
+    ).toThrow(/concurrently/);
+
+    expect(raceInjected).toBe(true);
+    expect(JSON.parse(readFileSync(lockFilePathForTest(1), 'utf8')).token).toBe(
+      'concurrent-winner',
+    );
+    expect(existsSync(releasePathForTest(1))).toBe(false);
+  });
+
+  it('repeated release is idempotent and does not alter the release marker', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const markerPath = releasePathForLock(ownedPath);
+    lock.release();
+    const firstMarker = readFileSync(markerPath, 'utf8');
+
+    lock.release();
+
+    expect(readFileSync(markerPath, 'utf8')).toBe(firstMarker);
+    expect(existsSync(ownedPath)).toBe(true);
+    const next = service.acquireBackupLock();
+    expect(next.isOwned()).toBe(true);
+    next.release();
+  });
+
+  it('abandonment preserves the lock for recovery and later release cannot clear it', () => {
+    const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    lock.abandon();
+
+    expect(existsSync(ownedPath)).toBe(true);
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(lock.isOwned()).toBe(false);
+
+    lock.release();
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
+    expect(() => service.acquireBackupLock()).toThrow(/Another backup is already running/);
+    expect(existsSync(ownedPath)).toBe(true);
   });
 });
 
 describe('acquireBackupLock', () => {
   it('creates an exclusive lock, keeps ownership and releases it', () => {
     const lock = service.acquireBackupLock();
+    let ownedPath = '';
     try {
       expect(lock.isOwned()).toBe(true);
-      expect(existsSync(lockPath)).toBe(true);
-      const payload = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid: number; token: string };
+      ownedPath = currentLockPath();
+      expect(existsSync(ownedPath)).toBe(true);
+      expect(existsSync(legacyLockPath)).toBe(false);
+      const payload = JSON.parse(readFileSync(ownedPath, 'utf8')) as {
+        pid: number;
+        token: string;
+        generation: number;
+      };
       expect(payload.pid).toBe(process.pid);
-      expect(payload.token).toMatch(/^[0-9a-f]{16}$/);
+      expect(payload.token).toMatch(/^[0-9a-f]{32}$/);
+      expect(payload.generation).toBe(1);
     } finally {
       lock.release();
     }
-    expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(ownedPath)).toBe(true);
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(true);
+    expect(existsSync(legacyLockPath)).toBe(false);
   });
 
   it('refuses a second lock while the first is held by a live process', () => {
@@ -504,46 +831,37 @@ describe('acquireBackupLock', () => {
       // No dead PID could be found in this environment; this test needs one.
       return;
     }
-    writeFileSync(
-      lockPath,
-      JSON.stringify({
-        pid: deadPid,
-        token: 'deadbeefdeadbeef',
-        startedAt: new Date().toISOString(),
-        processStartTime: null,
-      }),
+    const stalePath = writeLockFixture(
+      1,
+      lockPayloadForTest(1, 'deadbeefdeadbeef', { pid: deadPid }),
     );
 
     expect(() => service.acquireBackupLock()).toThrow(/Stale backup lock from dead pid/);
     expect(() => service.acquireBackupLock()).toThrow(/Automatic removal is disabled/);
-    expect(existsSync(lockPath)).toBe(true);
+    expect(existsSync(stalePath)).toBe(true);
   });
 
   it('fails closed on an unreadable lock file', () => {
-    writeFileSync(lockPath, 'not-json');
+    const invalidPath = writeLockFixture(1, 'not-json');
     expect(() => service.acquireBackupLock()).toThrow(/unreadable or invalid/);
-    expect(existsSync(lockPath)).toBe(true);
+    expect(existsSync(invalidPath)).toBe(true);
   });
 
   it('fails closed on a structurally invalid lock payload', () => {
-    writeFileSync(lockPath, JSON.stringify({ pid: 'not-a-pid' }));
+    const invalidPath = writeLockFixture(1, { pid: 'not-a-pid' });
     expect(() => service.acquireBackupLock()).toThrow(service.BackupLockError);
+    expect(existsSync(invalidPath)).toBe(true);
   });
 
   it('notifies subscribers and blocks ownership after the lock is stolen', () => {
     const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const replacement = lockPayloadForTest(original.generation, 'stolen0000000000');
     const onLost = vi.fn();
     const unsubscribe = lock.onLost(onLost);
     try {
-      writeFileSync(
-        lockPath,
-        JSON.stringify({
-          pid: process.pid,
-          token: 'stolen0000000000',
-          startedAt: new Date().toISOString(),
-          processStartTime: null,
-        }),
-      );
+      writeFileSync(ownedPath, JSON.stringify(replacement));
 
       expect(lock.isOwned()).toBe(false);
       expect(onLost).toHaveBeenCalledTimes(1);
@@ -554,36 +872,36 @@ describe('acquireBackupLock', () => {
       lock.release();
     }
     // release() must leave a stolen lock in place for manual recovery.
-    expect(existsSync(lockPath)).toBe(true);
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe('stolen0000000000');
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
   });
 
   it('stops notifying after unsubscribe', () => {
     const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
+    const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
+    const replacement = lockPayloadForTest(original.generation, 'stolen1111111111');
     const onLost = vi.fn();
     const unsubscribe = lock.onLost(onLost);
     unsubscribe();
     try {
-      writeFileSync(
-        lockPath,
-        JSON.stringify({
-          pid: process.pid,
-          token: 'stolen1111111111',
-          startedAt: new Date().toISOString(),
-          processStartTime: null,
-        }),
-      );
+      writeFileSync(ownedPath, JSON.stringify(replacement));
       expect(lock.isOwned()).toBe(false);
       expect(onLost).not.toHaveBeenCalled();
     } finally {
       lock.release();
     }
+    expect(JSON.parse(readFileSync(ownedPath, 'utf8')).token).toBe('stolen1111111111');
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
   });
 
   it('abandon() keeps the lock file when cleanup is unsafe', () => {
     const lock = service.acquireBackupLock();
+    const ownedPath = currentLockPath();
     lock.abandon();
 
-    expect(existsSync(lockPath)).toBe(true);
+    expect(existsSync(ownedPath)).toBe(true);
+    expect(existsSync(releasePathForLock(ownedPath))).toBe(false);
     expect(() => service.acquireBackupLock()).toThrow(/Another backup is already running/);
   });
 });
@@ -644,14 +962,11 @@ describe('retention', () => {
     try {
       const older = writeBackupFile('courtzon_2020-01-01T00-00-00-000Z_ffffff.sql.gz.enc2', 2 * DAY_MS);
       writeBackupFile('courtzon_2020-01-02T00-00-00-000Z_gggggg.sql.gz.enc2', 0);
+      const ownedPath = currentLockPath();
+      const original = JSON.parse(readFileSync(ownedPath, 'utf8')) as { generation: number };
       writeFileSync(
-        lockPath,
-        JSON.stringify({
-          pid: process.pid,
-          token: 'stolen2222222222',
-          startedAt: new Date().toISOString(),
-          processStartTime: null,
-        }),
+        ownedPath,
+        JSON.stringify(lockPayloadForTest(original.generation, 'stolen2222222222')),
       );
 
       await expect(service.pruneIfOwned(lock, { count: 1, days: 0 }))

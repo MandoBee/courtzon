@@ -943,8 +943,17 @@ describe('runMysqlRestore', () => {
     return path;
   }
 
-  it('passes credentials through MYSQL_PWD and never on the command line', async () => {
-    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+  it('passes credentials through a protected option file and never through argv or env', async () => {
+    let optionFilePath = '';
+    let optionFileContent = '';
+    const spawnImpl = vi.fn((command, args, options) => {
+      optionFilePath = args[0].startsWith('--defaults-extra-file=')
+        ? args[0].slice('--defaults-extra-file='.length)
+        : '';
+      optionFileContent = optionFilePath ? readFileSync(optionFilePath, 'utf8') : '';
+      void options;
+      return createFakeChild({ code: 0 });
+    });
     const result = await restore.runMysqlRestore({
       spoolPath: makeSpoolFile('spool-ok.sql'),
       database: restore.DEFAULT_TARGET_DB,
@@ -956,10 +965,16 @@ describe('runMysqlRestore', () => {
     expect(spawnImpl).toHaveBeenCalledTimes(1);
     const [command, args, options] = spawnImpl.mock.calls[0];
     expect(command).toBe('mysql');
+    expect(args[0]).toMatch(/^--defaults-extra-file=/);
     expect(args).toContain(`--database=${restore.DEFAULT_TARGET_DB}`);
     expect(args.join(' ')).not.toContain('--password');
     expect(args.join(' ')).not.toContain(DB_CONFIG.password);
-    expect(options.env.MYSQL_PWD).toBe(DB_CONFIG.password);
+    expect(options.env.MYSQL_PWD).toBeUndefined();
+    expect(options.env.DB_PASSWORD).toBeUndefined();
+    expect(optionFileContent).toContain('[client]');
+    expect(optionFileContent).toContain(DB_CONFIG.password);
+    // The protected option file is removed when the call completes.
+    expect(existsSync(optionFilePath)).toBe(false);
   });
 
   it('waits for the actual close event before settling', async () => {
@@ -1694,7 +1709,16 @@ describe('partial restore handling', () => {
 
 describe('event visibility transport', () => {
   it('resolves proven for a successful SHOW EVENTS with empty output', async () => {
-    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    let optionPath = '';
+    let optionContent = '';
+    const spawnImpl = vi.fn((command, args) => {
+      optionPath = args[0].startsWith('--defaults-extra-file=')
+        ? args[0].slice('--defaults-extra-file='.length)
+        : '';
+      optionContent = optionPath ? readFileSync(optionPath, 'utf8') : '';
+      void command;
+      return createFakeChild({ code: 0 });
+    });
 
     await expect(restore.defaultEventVisibilityProbe({
       database: restore.DEFAULT_TARGET_DB,
@@ -1706,12 +1730,16 @@ describe('event visibility transport', () => {
     expect(spawnImpl).toHaveBeenCalledTimes(1);
     const [command, args, options] = spawnImpl.mock.calls[0] as [string, string[], { env: Record<string, string> }];
     expect(command).toBe('mysql');
+    expect(args[0]).toMatch(/^--defaults-extra-file=/);
     expect(args.join(' ')).toContain(`SHOW EVENTS FROM \`${restore.DEFAULT_TARGET_DB}\``);
     expect(args).toContain('--ssl');
     expect(args).toContain('--skip-ssl-verify-server-cert');
     expect(args.join(' ')).not.toContain('--password');
     expect(args.join(' ')).not.toContain(DB_CONFIG.password);
-    expect(options.env.MYSQL_PWD).toBe(DB_CONFIG.password);
+    expect(options.env.MYSQL_PWD).toBeUndefined();
+    expect(optionContent).toContain('[client]');
+    expect(optionContent).toContain(DB_CONFIG.password);
+    expect(existsSync(optionPath)).toBe(false);
   });
 
   it('treats a permission-denied exit code as a failure', async () => {

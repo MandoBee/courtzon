@@ -1,5 +1,10 @@
 # Coolify Deployment Guide
 
+> **Legacy document:** this guide describes an earlier per-service Coolify
+> deployment. The supported deployment path is the repository Docker Compose
+> stack (`docker-compose.yml`). Redis is not a standalone service in the
+> supported deployment; see the current Coolify deployment runbook (§4.4.1).
+
 This guide explains how to deploy CourtZon-V3 on **Coolify** using 4 services: MySQL, Redis, Backend, and Frontend.
 
 ## Service Architecture
@@ -63,6 +68,13 @@ MYSQL_DATABASE=courtzon_v3
 
 ### Service 2: Redis (Cache & Queue)
 
+> **Legacy/unsupported:** the supported deployment provisions Redis through
+> Docker Compose (service `redis`) with mandatory `REDIS_PASSWORD`, ACL
+> authentication, tmpfs, and an authenticated `REDISCLI_AUTH` healthcheck. The
+> command and healthcheck below are historical and do **not** implement the
+> current authentication; do not use them for the supported deployment. See the
+> current runbook §4.4.1.
+
 **Type:** Database service (Docker image)
 
 | Setting | Value |
@@ -72,13 +84,17 @@ MYSQL_DATABASE=courtzon_v3
 | **Port** | `6379` (internal) |
 | **Persistent Volume** | `/data` |
 
+The historical standalone service DNS name was `courtzon-redis`; the current
+Compose service DNS name is `redis` and is supplied by Compose. Do not use the
+historical name for the current deployment. See the current runbook §4.4.1.
+
 **Start command:**
 
 ```bash
 redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
 ```
 
-**Health check:**
+**Health check (historical, unauthenticated — not valid for the current ACL-protected Redis):**
 
 ```json
 {
@@ -155,10 +171,14 @@ DB_USER=courtzon_app
 DB_PASSWORD=<your-db-password>
 
 # Redis
-REDIS_HOST=courtzon-redis
+# Current Compose deployment: Compose supplies REDIS_HOST=redis; do not override.
+# Historical standalone service used `courtzon-redis` (legacy only).
+REDIS_HOST=redis
 REDIS_PORT=6379
-REDIS_PASSWORD=
+# Required in the current Compose deployment; never leave empty.
+REDIS_PASSWORD=<required — see current Coolify runbook>
 REDIS_DB=0
+# Legacy standalone only (not current): REDIS_HOST=courtzon-redis
 
 # URLs
 APP_URL=https://api.courtzon.cloud

@@ -22,16 +22,19 @@ Commits pending push:
 
 No untracked files remain. Working tree is clean.
 
-### 3. docker-compose.yml matches deployment-handover.md — PASS
+### 3. docker-compose.yml matches the current authoritative configuration — SUPERSEDED
 
 | Service | Container | Image/Build | Port | Healthcheck | Volumes |
 |---------|-----------|-------------|------|-------------|---------|
 | MySQL | courtzon-mysql | mysql:8.0 | 3307→3306 | mysqladmin ping | mysql_data |
-| Redis | courtzon-redis | redis:7-alpine | 6379→6379 | redis-cli ping | redis_data |
+| Redis | courtzon-redis | redis:7-alpine | 127.0.0.1:6379→6379 | authenticated ping (`REDISCLI_AUTH`) | redis_data |
 | Backend | courtzon-backend | backend/Dockerfile | 3000→3000 | /health/live | uploads, backups |
 | Frontend | courtzon-frontend | frontend/Dockerfile | 5173→80 | curl -f / | — |
 
-All match the deployment-handover.md service definitions.
+The historical `deployment-handover.md` is no longer the comparison baseline;
+the current authoritative reference is
+`docs/deployment/coolify-deployment-runbook.md` §4.4/§4.4.1. This document does
+not claim a fresh verification was performed.
 
 ### 4. .env.example matches environment_matrix.md — PASS
 

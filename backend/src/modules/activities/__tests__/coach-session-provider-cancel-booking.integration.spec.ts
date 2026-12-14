@@ -147,7 +147,6 @@ describe('AUD-003 G2-E2 Group 2 — coach/admin cancellation delegates to canoni
     process.env.REDIS_HOST = '127.0.0.1';
     process.env.REDIS_PORT = '6379';
     process.env.REDIS_DB = '0';
-    process.env.REDIS_PASSWORD = '';
     process.env.DB_HOST = '127.0.0.1';
     process.env.DB_PORT = '3307';
     process.env.DB_USER = 'root';

@@ -15,6 +15,8 @@ const BASE_ENV: Record<string, string> = {
   DB_PASSWORD: 'test-only-password',
   REDIS_HOST: 'redis',
   REDIS_PORT: '6379',
+  // CZ-035-B: production requires an authenticated Redis.
+  REDIS_PASSWORD: 'test-only-redis-password',
   PAYMENT_GATEWAY_PROVIDER: 'fawry',
   METRICS_TOKEN: STRONG_METRICS_TOKEN,
   API_DOCS_TOKEN: STRONG_API_DOCS_TOKEN,
@@ -93,6 +95,23 @@ describe('SEC-001/SEC-002 env config guards', () => {
   it('SEC-001: does not require METRICS_TOKEN outside production', async () => {
     const mod = await loadEnvModule({ NODE_ENV: 'development', METRICS_TOKEN: undefined, API_DOCS_TOKEN: undefined });
     expect(mod.env.METRICS_TOKEN).toBeUndefined();
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('CZ-035-B: refuses production startup when REDIS_PASSWORD is missing', async () => {
+    await expect(loadEnvModule({ REDIS_PASSWORD: undefined })).rejects.toThrow('ENV_EXIT_1');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('CZ-035-B: refuses production startup when REDIS_PASSWORD is blank', async () => {
+    await expect(loadEnvModule({ REDIS_PASSWORD: '   ' })).rejects.toThrow('ENV_EXIT_1');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('CZ-035-B: accepts a password containing shell-special characters', async () => {
+    const password = 'p@ss;$(id)`id`"\'\\ x';
+    const mod = await loadEnvModule({ REDIS_PASSWORD: password });
+    expect(mod.env.REDIS_PASSWORD).toBe(password);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 

@@ -73,6 +73,11 @@ function api(method, path, opts = {}) {
   });
 }
 
+if (process.env.CZ_REQUIRE_FILE_SECRETS === '1') {
+  console.error('E2E scripts are not permitted when CZ_REQUIRE_FILE_SECRETS=1');
+  process.exit(1);
+}
+
 const pool = await createGuardedPool(mysql, { host: '127.0.0.1', port: 3307, user: 'root', password: process.env.DB_PASSWORD, database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
 
 function cookiesToHeader(res) {

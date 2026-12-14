@@ -9,8 +9,17 @@ import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { mkdirSync, chmodSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
 const UPLOADS_ROOT = join(__dirname, '..', 'uploads');
 const URL_PREFIX = '/uploads';
 

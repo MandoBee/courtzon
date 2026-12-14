@@ -99,7 +99,8 @@ test('Each secret-bearing service gets a read-only per-service mount', () => {
   for (const service of ['mysql', 'redis', 'backend', 'prometheus', 'grafana']) {
     const block = serviceBlock(service);
     assert.match(block, /type:\s*bind/);
-    assert.match(block, new RegExp(`source:\\s*\\$\\{COURTZON_SECRET_ROOT:-./.courtzon-secrets\\}/${service}`));
+    assert.match(block, new RegExp(`source:\\s*/etc/courtzon/secrets/${service}(?:\\s|$)`));
+    assert.doesNotMatch(block, /source:\s*\$\{/, 'secret mount source must be a literal host path');
     assert.match(block, /target:\s*\/run\/secrets/);
     assert.match(block, /read_only:\s*true/);
     assert.match(block, /create_host_path:\s*false/);

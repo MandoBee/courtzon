@@ -5,9 +5,13 @@
 | Service | Container | Port | Health Check |
 |---------|-----------|------|-------------|
 | MySQL | `courtzon-mysql` | 3307 | `mysqladmin ping` |
-| Redis | `courtzon-redis` | 6379 | `redis-cli ping` |
+| Redis | `courtzon-redis` | 6379 | authenticated ping (`REDISCLI_AUTH`) |
 | Backend | `courtzon-backend` | 3000 | `GET /health/live` |
 | Frontend | `courtzon-frontend` | 5173 | `curl http://localhost:80/` |
+
+> Redis requires authentication in the current Compose deployment. Use the
+> authenticated healthcheck (`REDISCLI_AUTH`) or `GET /health/ready`; see the
+> current Coolify deployment runbook §4.4.1.
 
 ## Backup & Recovery
 
@@ -166,7 +170,7 @@ docker compose restart redis
 
 ### Redis Connection Issues
 ```bash
-docker exec courtzon-redis redis-cli ping
+docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
 # Should return: PONG
 ```
 

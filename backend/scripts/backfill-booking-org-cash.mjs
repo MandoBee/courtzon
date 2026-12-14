@@ -12,6 +12,15 @@
 //
 // Usage (from backend/): node scripts/backfill-booking-org-cash.mjs [id,id,...]
 import mysql from 'mysql2/promise';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
+
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
 
 process.env.NODE_ENV = process.env.NODE_ENV || 'development';
 process.env.DB_HOST = process.env.DB_HOST || '127.0.0.1';

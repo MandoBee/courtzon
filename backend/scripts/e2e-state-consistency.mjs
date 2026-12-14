@@ -7,6 +7,11 @@ import {
   installGuardedFetch,
 } from './lib/manual-write-policy.mjs';
 
+if (process.env.CZ_REQUIRE_FILE_SECRETS === '1') {
+  console.error('E2E scripts are not permitted when CZ_REQUIRE_FILE_SECRETS=1');
+  process.exit(1);
+}
+
 registerManualWritePolicy({
   mode: 'approved-local',
   token: MANUAL_WRITE_POLICY_TOKEN,

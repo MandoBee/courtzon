@@ -9,7 +9,7 @@
 | Service | Image/Build | Port (host→container) | Health | Notes |
 |---|---|---|---|---|
 | mysql | `database/Dockerfile` (MySQL 8.0) | 3307→3306 | `mysqladmin ping` | `--default-authentication-plugin=mysql_native_password`, utf8mb4; volume `mysql_data`; limits CPU2/MEM1G |
-| redis | `redis:7-alpine` | 6379→6379 | `redis-cli ping` | maxmemory 512mb noeviction, appendonly everysec; volume `redis_data` |
+| redis | `redis:7-alpine` | 127.0.0.1:6379→6379 | authenticated ping (`REDISCLI_AUTH`) | maxmemory 512mb noeviction, appendonly everysec; volume `redis_data` |
 | backend | `backend/Dockerfile` (node:22-alpine) | 3000→3000 | HTTP `/health/ready` | env_file `.env`; NODE_ENV=production; DB_HOST=mysql, REDIS_HOST=redis; RELAX_RATE_LIMIT (default false); COURTZON_MIGRATION_ENV (default local); volumes `backend/uploads`, `backend_backups`; limits CPU2/MEM512M |
 | frontend | `frontend/Dockerfile` (nginx) | 5173→80 | HTTP 200 | depends_on backend healthy; VITE_PAYMOB_PUBLIC_KEY arg; limits CPU1/MEM256M |
 | prometheus | `prom/prometheus:v3.2.1` | 9090→9090 | — | profile=monitoring; 15d retention; volume `prometheus_data` |

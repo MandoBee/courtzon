@@ -9,6 +9,11 @@ const {
   DB_NAME = 'courtzon_v3',
 } = process.env;
 
+if (process.env.CZ_REQUIRE_FILE_SECRETS === '1') {
+  console.error('This maintenance script is not permitted when CZ_REQUIRE_FILE_SECRETS=1');
+  process.exit(1);
+}
+
 async function migrate() {
   const pool = mysql.createPool({
     host: DB_HOST,

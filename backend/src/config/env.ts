@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createModuleLogger } from "../shared/utils/logger.js";
 import { isStrongProductionToken } from "../shared/security/token-strength.js";
+import { isRedisPasswordConfigured } from "./redis-auth.js";
 
 const log = createModuleLogger('env');
 
@@ -108,6 +109,12 @@ if (isProd) {
       log.error(`${key} is required in production`);
       process.exit(1);
     }
+  }
+  if (!isRedisPasswordConfigured(parsed.data.REDIS_PASSWORD)) {
+    // CZ-035-B: production must never talk to an unauthenticated Redis.
+    // Missing, empty, or whitespace-only values abort startup (fail closed).
+    log.error('REDIS_PASSWORD is required in production');
+    process.exit(1);
   }
   if (parsed.data.PAYMENT_GATEWAY_PROVIDER === 'mock') {
     log.error("PAYMENT_GATEWAY_PROVIDER must not be 'mock' in production");

@@ -130,7 +130,7 @@ function previewOf(def: Record<string, any>, actor: number = SUPER) {
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.REDIS_DB = '0'; process.env.REDIS_PASSWORD = '';
+  process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.REDIS_DB = '0';
   process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = '3307';
   process.env.DB_USER = 'root'; process.env.DB_PASSWORD = 'courtzon2026'; process.env.DB_NAME = 'courtzon_v3';
   process.env.ENABLE_API_DOCS = 'false';

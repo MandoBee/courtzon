@@ -48,7 +48,6 @@ describe('Coach self-service profile save/update', () => {
     process.env.REDIS_HOST = '127.0.0.1';
     process.env.REDIS_PORT = '6379';
     process.env.REDIS_DB = '0';
-    process.env.REDIS_PASSWORD = '';
     process.env.DB_HOST = '127.0.0.1';
     process.env.DB_PORT = '3307';
     process.env.DB_USER = 'root';

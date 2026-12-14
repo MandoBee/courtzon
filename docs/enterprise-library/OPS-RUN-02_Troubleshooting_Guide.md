@@ -76,18 +76,18 @@ knowledge_objects:
 
 2. **Can we ping Redis?**
    ```bash
-   docker exec courtzon-redis redis-cli ping
+   docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
    # Should return: PONG
    ```
 
 3. **Is Redis password correct?**
    ```bash
-   docker exec courtzon-redis redis-cli -a <password> ping
+   docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping'
    ```
 
 4. **Is maxmemory policy causing evictions?**
    ```bash
-   docker exec courtzon-redis redis-cli INFO evicted_keys
+   docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli INFO evicted_keys'
    ```
 
 **Solutions:**
@@ -312,7 +312,7 @@ curl -s http://localhost:3000/health | jq .
 docker exec courtzon-mysql mysql -u root -p courtzon_v3 -e "SHOW TABLES"
 
 # Check Redis keys
-docker exec courtzon-redis redis-cli --scan --pattern '*'
+docker exec courtzon-redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --scan --pattern "*"'
 
 # Test API
 curl -s -H "Authorization: Bearer <token>" http://localhost:3000/bookings

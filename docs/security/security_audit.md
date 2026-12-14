@@ -304,7 +304,7 @@
 | Base images | `node:22-alpine` (backend), `nginx:1.27-alpine` (frontend), `mysql:8.0`, `redis:7-alpine` |
 | Multi-stage | Builder → runner pattern for both backend and frontend |
 | Non-root user | **Not set** — both containers run as `root` |
-| Health checks | Backend: custom HTTP health check; MySQL: `mysqladmin ping`; Redis: `redis-cli ping` |
+| Health checks | Backend: custom HTTP health check; MySQL: `mysqladmin ping`; Redis: authenticated `REDISCLI_AUTH` ping (current Compose; this audit predates that change) |
 | Init system | `tini` as PID 1 (backend) — handles zombie reaping |
 | Dependency pruning | `npm ci --omit=dev --ignore-scripts` — dev deps not in final image |
 | Cache cleanup | `npm cache clean --force` |

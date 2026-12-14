@@ -23,6 +23,8 @@ const BASE_ENV: Record<string, string> = {
   DB_PASSWORD: 'test-only-password',
   REDIS_HOST: 'redis',
   REDIS_PORT: '6379',
+  // CZ-035-B: production requires an authenticated Redis.
+  REDIS_PASSWORD: 'test-only-redis-password',
   PAYMENT_GATEWAY_PROVIDER: 'paymob',
   // PAYMOB-001 guard requires the full consumed credential set in production.
   // These are test-only sentinels, never used outside this spec.

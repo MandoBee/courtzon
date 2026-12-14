@@ -5,9 +5,9 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
-  fstatSync,
   fsyncSync,
   futimesSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -69,7 +69,16 @@ export const DEFAULT_MAX_BACKUP_BYTES = 64 * 1024 * 1024 * 1024; // 64 GiB
 const MIN_MAX_BACKUP_BYTES = 1 * 1024 * 1024; // 1 MiB
 const MAX_MAX_BACKUP_BYTES = 1024 * 1024 * 1024 * 1024; // 1 TiB
 
-const LOCK_PATH = join(BACKUP_DIR, '.courtzon-backup.lock');
+// Legacy fixed lock path from the old check-then-unlink protocol. It is only
+// inspected for fail-closed migration detection; this implementation never
+// creates, modifies, or deletes it.
+const LEGACY_LOCK_PATH = join(BACKUP_DIR, '.courtzon-backup.lock');
+// Persistent lock state directory. It is intentionally never removed: lock
+// ownership entries and release markers are immutable/append-only by
+// generation, so releasing a lock never performs a pathname unlink.
+const LOCK_STATE_DIR = join(BACKUP_DIR, '.courtzon-backup-lock');
+const LOCK_GENERATION_WIDTH = 12;
+const LOCK_TOKEN_BYTES = 16;
 
 export interface BackupIdentity {
   host: string;
@@ -93,10 +102,19 @@ export interface S3Config {
 }
 
 interface LockPayload {
+  version?: 2;
+  generation: number;
   pid: number;
   token: string;
   startedAt: string;
   processStartTime: string | null;
+}
+
+interface LockReleaseMarker {
+  version?: 2;
+  generation: number;
+  token: string;
+  releasedAt: string;
 }
 
 export interface BackupLockHandle {
@@ -545,45 +563,233 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-export interface LockFileIdentity {
-  ino: number;
-  dev: number;
+export interface BackupLockFs {
+  closeSync(fd: number): void;
+  fsyncSync(fd: number): void;
+  futimesSync(fd: number, atime: Date, mtime: Date): void;
+  linkSync(existingPath: string, newPath: string): void;
+  lstatSync(path: string): { isDirectory(): boolean };
+  mkdirSync(path: string, options?: { mode?: number }): void;
+  openSync(path: string, flags: string, mode?: number): number;
+  readFileSync(path: string, encoding: 'utf8'): string;
+  readdirSync(path: string): string[];
+  writeSync(fd: number, data: string): number;
 }
 
-/**
- * Windows quirk: fstatSync() reports the real volume serial in `dev` while
- * statSync() reports 0 for the same file, so `dev` is only compared on POSIX.
- * `ino` alone is a stable file index on Windows.
- */
-function isSameFile(a: LockFileIdentity, b: LockFileIdentity): boolean {
-  if (a.ino !== b.ino) return false;
-  if (process.platform === 'win32') return true;
-  return a.dev === b.dev;
+export interface BackupLockOptions {
+  /** Test seam only; production uses the real Node.js filesystem operations. */
+  fs?: Partial<BackupLockFs>;
 }
 
-/**
- * Removes the lock file only when the path still identifies the exact
- * inode/device created by this process. A replacement lock is never deleted.
- * Returns true when this process's own lock file was unlinked (or the path no
- * longer exists), and false when the path now belongs to someone else.
- */
-export function unlinkLockIfOwned(identity: LockFileIdentity): boolean {
-  try {
-    const current = lstatSync(LOCK_PATH);
-    if (!current.isFile() || !isSameFile(current, identity)) {
-      log.error(
-        { lock: LOCK_PATH },
-        'Refusing to remove the backup lock: the path no longer identifies this process\'s lock file. Manual recovery required',
-      );
-      return false;
-    }
-    unlinkSync(LOCK_PATH);
-    return true;
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') return true;
-    log.error({ err: error, lock: LOCK_PATH }, 'Could not remove the backup lock; manual recovery may be required');
-    return false;
+const defaultLockFs: BackupLockFs = {
+  closeSync: (fd) => closeSync(fd),
+  fsyncSync: (fd) => fsyncSync(fd),
+  futimesSync: (fd, atime, mtime) => futimesSync(fd, atime, mtime),
+  linkSync: (existingPath, newPath) => linkSync(existingPath, newPath),
+  lstatSync: (path) => lstatSync(path),
+  mkdirSync: (path, options) => { mkdirSync(path, options); },
+  openSync: (path, flags, mode) => (
+    mode === undefined ? openSync(path, flags) : openSync(path, flags, mode)
+  ),
+  readFileSync: (path, encoding) => readFileSync(path, encoding),
+  readdirSync: (path) => readdirSync(path),
+  writeSync: (fd, data) => writeSync(fd, data),
+};
+
+function generationLabel(generation: number): string {
+  return String(generation).padStart(LOCK_GENERATION_WIDTH, '0');
+}
+
+function lockFilePath(generation: number): string {
+  return join(LOCK_STATE_DIR, `gen-${generationLabel(generation)}.lock`);
+}
+
+function releaseMarkerPath(generation: number): string {
+  return join(LOCK_STATE_DIR, `gen-${generationLabel(generation)}.release`);
+}
+
+function parseLockPayload(raw: unknown, expectedGeneration: number): LockPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<LockPayload>;
+  if (!Number.isInteger(candidate.pid) || (candidate.pid as number) <= 0) return null;
+  if (typeof candidate.token !== 'string' || candidate.token.length === 0) return null;
+  if (candidate.generation !== expectedGeneration) return null;
+  if (typeof candidate.startedAt !== 'string') return null;
+  if (candidate.processStartTime !== null && typeof candidate.processStartTime !== 'string') {
+    return null;
   }
+  return candidate as LockPayload;
+}
+
+function parseReleaseMarker(
+  raw: unknown,
+  expectedGeneration: number,
+): LockReleaseMarker | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<LockReleaseMarker>;
+  if (typeof candidate.token !== 'string' || candidate.token.length === 0) return null;
+  if (candidate.generation !== expectedGeneration) return null;
+  if (typeof candidate.releasedAt !== 'string') return null;
+  return candidate as LockReleaseMarker;
+}
+
+function closeLockDescriptor(fs: BackupLockFs, fd: number, context: string): void {
+  try {
+    fs.closeSync(fd);
+  } catch (error) {
+    log.error(
+      { err: error, fd, context },
+      'Could not close a backup lock descriptor; the descriptor may remain open until process exit',
+    );
+  }
+}
+
+function ensureLockStateDirectory(fs: BackupLockFs): void {
+  try {
+    fs.lstatSync(LEGACY_LOCK_PATH);
+    throw new BackupLockError(
+      `Legacy backup lock file exists at ${LEGACY_LOCK_PATH}. This lock format is no longer used; ` +
+        'confirm that no backup is running and recover manually before removing it.',
+    );
+  } catch (error) {
+    if (error instanceof BackupLockError) throw error;
+    if ((error as any)?.code !== 'ENOENT') {
+      throw new BackupLockError(
+        `Cannot inspect legacy backup lock ${LEGACY_LOCK_PATH}: ${(error as any)?.message ?? String(error)}`,
+      );
+    }
+  }
+
+  try {
+    fs.mkdirSync(LOCK_STATE_DIR, { mode: 0o700 });
+  } catch (error) {
+    if ((error as any)?.code !== 'EEXIST') {
+      throw new BackupLockError(
+        `Cannot create backup lock state directory ${LOCK_STATE_DIR}: ${(error as any)?.message ?? String(error)}`,
+      );
+    }
+  }
+
+  let stat: { isDirectory(): boolean };
+  try {
+    stat = fs.lstatSync(LOCK_STATE_DIR);
+  } catch (error) {
+    throw new BackupLockError(
+      `Cannot stat backup lock state directory ${LOCK_STATE_DIR}: ${(error as any)?.message ?? String(error)}`,
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new BackupLockError(
+      `Backup lock state path must be a real directory: ${LOCK_STATE_DIR}`,
+    );
+  }
+}
+
+/**
+ * Scans the persistent generation state. Older generations must already be
+ * released; the highest generation determines whether a backup is active,
+ * stale/manual-recovery, or cleanly released (next generation = max + 1).
+ * No lock entry is deleted or overwritten here.
+ */
+function nextGenerationFromState(fs: BackupLockFs): number {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(LOCK_STATE_DIR);
+  } catch (error) {
+    throw new BackupLockError(
+      `Cannot inspect backup lock state directory ${LOCK_STATE_DIR}: ${(error as any)?.message ?? String(error)}`,
+    );
+  }
+
+  const locks: Array<{ generation: number; path: string }> = [];
+  for (const name of entries) {
+    const match = /^gen-(\d{12})\.lock$/.exec(name);
+    if (!match) continue;
+    const generation = Number(match[1]);
+    if (!Number.isSafeInteger(generation) || generation <= 0) continue;
+    locks.push({ generation, path: join(LOCK_STATE_DIR, name) });
+  }
+  locks.sort((a, b) => a.generation - b.generation);
+  if (locks.length === 0) return 1;
+
+  for (let index = 0; index < locks.length; index += 1) {
+    const { generation, path: lockPath } = locks[index];
+    let rawPayload: unknown;
+    try {
+      rawPayload = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    } catch {
+      throw new BackupLockError(
+        `Backup lock is unreadable or invalid. Manual recovery required: ${lockPath}`,
+      );
+    }
+    const payload = parseLockPayload(rawPayload, generation);
+    if (!payload) {
+      throw new BackupLockError(
+        `Backup lock is unreadable or invalid. Manual recovery required: ${lockPath}`,
+      );
+    }
+
+    const markerPath = releaseMarkerPath(generation);
+    let markerRaw: string | null = null;
+    try {
+      markerRaw = fs.readFileSync(markerPath, 'utf8');
+    } catch (error) {
+      if ((error as any)?.code !== 'ENOENT') {
+        throw new BackupLockError(
+          `Backup lock release marker is unreadable. Manual recovery required: ${markerPath}`,
+        );
+      }
+    }
+    if (markerRaw !== null) {
+      let markerParsed: unknown;
+      try {
+        markerParsed = JSON.parse(markerRaw);
+      } catch {
+        throw new BackupLockError(
+          `Backup lock release marker is invalid. Manual recovery required: ${markerPath}`,
+        );
+      }
+      const marker = parseReleaseMarker(markerParsed, generation);
+      if (!marker) {
+        throw new BackupLockError(
+          `Backup lock release marker is invalid. Manual recovery required: ${markerPath}`,
+        );
+      }
+      if (marker.token !== payload.token) {
+        throw new BackupLockError(
+          `Backup lock release marker does not match the lock token. Manual recovery required: ${markerPath}`,
+        );
+      }
+      continue;
+    }
+
+    if (index !== locks.length - 1) {
+      throw new BackupLockError(
+        `Unreleased backup lock generation ${generation} exists with a newer generation. ` +
+          `Manual recovery required: ${lockPath}`,
+      );
+    }
+
+    if (isProcessAlive(payload.pid)) {
+      const currentStart = readProcessStartTime(payload.pid);
+      const reused = Boolean(
+        payload.processStartTime && currentStart && payload.processStartTime !== currentStart,
+      );
+      throw new BackupLockError(
+        reused
+          ? `Backup lock belongs to a dead process whose PID was reused. Manual recovery required: ${lockPath}`
+          : `Another backup is already running (pid ${payload.pid}). ` +
+            `If this is incorrect, manual recovery is required: ${lockPath}`,
+      );
+    }
+
+    throw new BackupLockError(
+      `Stale backup lock from dead pid ${payload.pid}. Automatic removal is disabled. ` +
+        `Verify that no backup is running, then remove: ${lockPath}`,
+    );
+  }
+
+  return locks[locks.length - 1].generation + 1;
 }
 
 /** Linux-only PID-reuse detection; returns null when /proc is unavailable. */
@@ -600,93 +806,94 @@ function readProcessStartTime(pid: number): string | null {
 }
 
 /**
- * Exclusive lock with an owned file descriptor and heartbeat.
+ * Exclusive lock with append-only generation state and heartbeat.
  *
- * - The fd stays open for the backup lifetime; heartbeat uses futimesSync(fd).
- * - Ownership is verified against the token and the path inode/device.
+ * Ownership protocol (no lock-protocol pathname deletion):
+ * - State lives in a persistent directory. Each acquisition creates the next
+ *   immutable generation entry via an atomic hard link from a fully written
+ *   candidate file (linkSync fails atomically with EEXIST on a concurrent win).
+ * - Ownership is the (generation path, random token) pair in the lock payload;
+ *   inode/device identity and token checks never authorize an unlink.
+ * - Release only creates a generation-specific release marker containing the
+ *   owner token (open 'wx' + write + fsync). It never unlinks or renames any
+ *   lock entry, so a replacement lock can never be deleted by this process.
+ * - Acquisition treats a generation as released only when the release marker
+ *   exists, is valid, and its token matches the lock payload token. A marker
+ *   left by an old owner can therefore never release a replacement lock with
+ *   a different token.
  * - Stale locks are NEVER deleted automatically. If the owner PID is dead (or
  *   reused), the job fails closed with an explicit manual-recovery message.
- * - Residual TOCTOU: Node cannot atomically compare-and-unlink a path. The
- *   final unlink is guarded by an fd/path inode comparison, but a replacement
- *   between that check and unlink remains theoretically possible.
+ * - Candidate, lock, and release entries are intentionally retained. Their
+ *   metadata is small and bounded per backup; no unsafe cleanup is performed.
+ * - The descriptor stays open for the backup lifetime; heartbeat updates the
+ *   lock inode via futimesSync(fd). Write/fsync failures occur on the candidate
+ *   before any generation entry exists, so they cannot mutate or delete a
+ *   concurrent lock.
  */
-export function acquireBackupLock(): BackupLockHandle {
-  const token = randomBytes(8).toString('hex');
+export function acquireBackupLock(options: BackupLockOptions = {}): BackupLockHandle {
+  const fs: BackupLockFs = { ...defaultLockFs, ...(options.fs ?? {}) };
+  ensureLockStateDirectory(fs);
+  const generation = nextGenerationFromState(fs);
+  const token = randomBytes(LOCK_TOKEN_BYTES).toString('hex');
   const payload: LockPayload = {
+    version: 2,
+    generation,
     pid: process.pid,
     token,
     startedAt: new Date().toISOString(),
     processStartTime: readProcessStartTime(process.pid),
   };
 
+  const candidatePath = join(LOCK_STATE_DIR, `.candidate-${token}`);
   let fd: number;
   try {
-    fd = openSync(LOCK_PATH, 'wx', 0o600);
+    fd = fs.openSync(candidatePath, 'wx', 0o600);
   } catch (error: any) {
-    if (error.code !== 'EEXIST') {
-      throw new BackupLockError(`Cannot create backup lock ${LOCK_PATH}: ${error.message}`);
-    }
-
-    let existing: LockPayload | null = null;
-    try {
-      existing = JSON.parse(readFileSync(LOCK_PATH, 'utf8')) as LockPayload;
-    } catch {
-      existing = null;
-    }
-
-    if (!existing || !Number.isInteger(existing.pid) || typeof existing.token !== 'string') {
-      throw new BackupLockError(
-        `Backup lock is unreadable or invalid. Manual recovery required: ${LOCK_PATH}`,
-      );
-    }
-
-    if (isProcessAlive(existing.pid)) {
-      const currentStart = readProcessStartTime(existing.pid);
-      const reused = Boolean(
-        existing.processStartTime && currentStart && existing.processStartTime !== currentStart,
-      );
-      throw new BackupLockError(
-        reused
-          ? `Backup lock belongs to a dead process whose PID was reused. Manual recovery required: ${LOCK_PATH}`
-          : `Another backup is already running (pid ${existing.pid}). ` +
-            `If this is incorrect, manual recovery is required: ${LOCK_PATH}`,
-      );
-    }
-
     throw new BackupLockError(
-      `Stale backup lock from dead pid ${existing.pid}. Automatic removal is disabled. ` +
-      `Verify that no backup is running, then remove: ${LOCK_PATH}`,
+      `Cannot create backup lock candidate ${candidatePath}: ${error?.message ?? String(error)}`,
     );
   }
-
-  let ownedIdentity: LockFileIdentity;
   try {
-    const created = fstatSync(fd);
-    ownedIdentity = { ino: created.ino, dev: created.dev };
-  } catch (error: any) {
-    try { closeSync(fd); } catch { /* ignore */ }
-    throw new BackupLockError(`Cannot stat the backup lock ${LOCK_PATH}: ${error?.message}`);
+    fs.writeSync(fd, JSON.stringify(payload));
+    fs.fsyncSync(fd);
+  } catch (error) {
+    closeLockDescriptor(fs, fd, 'candidate write failure');
+    throw error;
   }
 
+  const ownedPath = lockFilePath(generation);
   try {
-    writeSync(fd, JSON.stringify(payload));
-    fsyncSync(fd);
-  } catch (error) {
-    try { closeSync(fd); } catch { /* ignore */ }
-    // Only this process's own inode/device may be removed; a replacement lock stays.
-    unlinkLockIfOwned(ownedIdentity);
-    throw error;
+    // Atomic exclusive publication: linkSync fails with EEXIST if another
+    // process already created this generation.
+    fs.linkSync(candidatePath, ownedPath);
+  } catch (error: any) {
+    closeLockDescriptor(fs, fd, 'concurrent acquisition race');
+    if (error?.code === 'EEXIST') {
+      throw new BackupLockError(
+        `Another backup acquired the lock concurrently. If this is incorrect, ` +
+          `manual recovery is required: ${ownedPath}`,
+      );
+    }
+    throw new BackupLockError(
+      `Cannot create backup lock ${ownedPath}: ${error?.message ?? String(error)}`,
+    );
   }
   const lostCallbacks = new Set<() => void>();
   let lost = false;
+  let state: 'active' | 'released' | 'abandoned' = 'active';
+  let descriptorClosed = false;
+
+  const closeDescriptor = (): void => {
+    if (descriptorClosed) return;
+    descriptorClosed = true;
+    closeLockDescriptor(fs, fd, 'lock handle');
+  };
 
   const verifyOwnership = (): boolean => {
     try {
-      const fdStat = fstatSync(fd);
-      const pathStat = statSync(LOCK_PATH);
-      if (!isSameFile(fdStat, pathStat)) return false;
-      const current = JSON.parse(readFileSync(LOCK_PATH, 'utf8')) as LockPayload;
-      return current.token === token;
+      const raw = JSON.parse(fs.readFileSync(ownedPath, 'utf8')) as unknown;
+      const current = parseLockPayload(raw, generation);
+      return current !== null && current.token === token;
     } catch {
       return false;
     }
@@ -701,14 +908,14 @@ export function acquireBackupLock(): BackupLockHandle {
   };
 
   const heartbeat = setInterval(() => {
-    if (lost) return;
+    if (state !== 'active' || lost) return;
     if (!verifyOwnership()) {
       markLost();
       return;
     }
     try {
       const now = new Date();
-      futimesSync(fd, now, now);
+      fs.futimesSync(fd, now, now);
     } catch {
       markLost();
     }
@@ -716,7 +923,7 @@ export function acquireBackupLock(): BackupLockHandle {
 
   return {
     isOwned(): boolean {
-      if (lost) return false;
+      if (state !== 'active' || lost) return false;
       if (!verifyOwnership()) {
         markLost();
         return false;
@@ -729,24 +936,101 @@ export function acquireBackupLock(): BackupLockHandle {
     },
     abandon(): void {
       clearInterval(heartbeat);
-      try { closeSync(fd); } catch { /* ignore */ }
+      if (state !== 'active') return;
+      state = 'abandoned';
+      closeDescriptor();
       log.error(
-        { lock: LOCK_PATH },
+        { lock: ownedPath },
         'Backup lock deliberately preserved for manual recovery; remove it only after confirming that no backup process is still writing',
       );
     },
     release(): void {
       clearInterval(heartbeat);
+      if (state !== 'active') return;
+      const markerPath = releaseMarkerPath(generation);
       try {
         if (!verifyOwnership()) {
-          log.error({ lock: LOCK_PATH }, 'Backup lock ownership changed; leaving lock for manual recovery');
-          try { closeSync(fd); } catch { /* ignore */ }
+          log.error(
+            { lock: ownedPath },
+            'Backup lock ownership changed; leaving lock for manual recovery',
+          );
+          state = 'abandoned';
           return;
         }
-        closeSync(fd);
-        unlinkLockIfOwned(ownedIdentity);
-      } catch {
-        /* lock already gone or unreadable: leave it for manual review */
+
+        // Build and fsync the release marker in a candidate file, then publish
+        // it atomically with linkSync. A failed write/fsync never exposes a
+        // partial/invalid marker at the canonical release path.
+        const markerCandidatePath = join(LOCK_STATE_DIR, `.release-candidate-${token}`);
+        let markerFd: number;
+        try {
+          markerFd = fs.openSync(markerCandidatePath, 'wx', 0o600);
+        } catch (error: any) {
+          log.error(
+            { err: error, lock: ownedPath, marker: markerPath },
+            'Could not create backup lock release marker candidate; lock remains unreleased for manual recovery',
+          );
+          state = 'abandoned';
+          return;
+        }
+        try {
+          const marker: LockReleaseMarker = {
+            version: 2,
+            generation,
+            token,
+            releasedAt: new Date().toISOString(),
+          };
+          fs.writeSync(markerFd, JSON.stringify(marker));
+          fs.fsyncSync(markerFd);
+        } catch (error) {
+          log.error(
+            { err: error, lock: ownedPath, marker: markerPath },
+            'Could not persist backup lock release marker; lock remains unreleased for manual recovery',
+          );
+          state = 'abandoned';
+          return;
+        } finally {
+          closeLockDescriptor(fs, markerFd, 'release marker candidate');
+        }
+
+        try {
+          fs.linkSync(markerCandidatePath, markerPath);
+          state = 'released';
+        } catch (error: any) {
+          if (error?.code === 'EEXIST') {
+            let existingRaw: unknown = null;
+            try {
+              existingRaw = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+            } catch {
+              existingRaw = null;
+            }
+            const existing = parseReleaseMarker(existingRaw, generation);
+            if (existing && existing.token === token) {
+              // Repeated release of the same lock generation is idempotent.
+              state = 'released';
+              return;
+            }
+            log.error(
+              { lock: ownedPath, marker: markerPath },
+              'Existing release marker does not belong to this lock; leaving lock unreleased for manual recovery',
+            );
+            state = 'abandoned';
+            return;
+          }
+          log.error(
+            { err: error, lock: ownedPath, marker: markerPath },
+            'Could not publish backup lock release marker; lock remains unreleased for manual recovery',
+          );
+          state = 'abandoned';
+        }
+      } catch (error) {
+        log.error(
+          { err: error, lock: ownedPath },
+          'Failed to release backup lock; leaving it for manual recovery',
+        );
+        state = 'abandoned';
+      } finally {
+        closeDescriptor();
       }
     },
   };
@@ -1731,8 +2015,8 @@ async function performBackup(): Promise<BackupResult> {
     if (preserveArtifacts) {
       lock.abandon();
       log.error(
-        { lock: LOCK_PATH, tmpPath },
-        'Backup failed closed: mysqldump may still be writing. The lock and the temporary file were preserved. ' +
+        { lock: LOCK_STATE_DIR, tmpPath },
+        'Backup failed closed: mysqldump may still be writing. The lock state and the temporary file were preserved. ' +
           'Manual recovery: confirm mysqldump has stopped, inspect/recover the temporary file, then remove it and the lock by hand',
       );
     } else {

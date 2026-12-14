@@ -46,7 +46,7 @@ jobs:
       - name: Run G4 Node tests as the default runner user
         run: |
           set -euo pipefail
-          node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs
+          node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs scripts/tests/compose-secrets-structure.test.mjs
           node --test scripts/tests/cli-shell-secret-handoff.test.mjs scripts/tests/cli-secret-guard.test.mjs
 
       - name: Run root-only descriptor tests

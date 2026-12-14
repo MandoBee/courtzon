@@ -23,6 +23,8 @@ export function applyTestProcessEnv(ctx: TestContext): void {
   process.env.REDIS_HOST = '127.0.0.1';
   process.env.REDIS_PORT = String(ctx.redisPort);
   process.env.REDIS_DB = '0';
+  // CZ-035-B: ephemeral Testcontainers Redis is intentionally passwordless.
+  process.env.REDIS_PASSWORD = '';
   process.env.PORT = '3001';
   process.env.ENABLE_API_DOCS = 'false';
 }

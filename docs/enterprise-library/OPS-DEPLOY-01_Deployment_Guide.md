@@ -32,11 +32,15 @@ CourtZon deploys as a Docker Compose stack with 6 services: MySQL, Redis, Backen
 | Service | Image | Container Name | Internal Port | Published Port | Health Check |
 |---------|-------|---------------|---------------|----------------|--------------|
 | mysql | Custom (database/Dockerfile) | `courtzon-mysql` | 3306 | 3307 | mysqladmin ping (10s) |
-| redis | `redis:7-alpine` | `courtzon-redis` | 6379 | 6379 | redis-cli ping (10s) |
+| redis | `redis:7-alpine` | `courtzon-redis` | 6379 | 127.0.0.1:6379 | authenticated ping (`REDISCLI_AUTH`, 10s) |
 | backend | Custom (backend/Dockerfile) | `courtzon-backend` | 3000 | 3000 | /health/live (30s) |
 | frontend | Custom (frontend/Dockerfile) | `courtzon-frontend` | 80 | 5173 | curl localhost (30s) |
 | prometheus | `prom/prometheus:v3.2.1` | `courtzon-prometheus` | 9090 | 9090 | None (monitoring profile) |
 | grafana | `grafana/grafana:11.5.2` | `courtzon-grafana` | 3000 | 3001 | None (monitoring profile) |
+
+> Redis authentication is mandatory in the current Compose deployment. The
+> container name remains `courtzon-redis`; the service DNS name is `redis`, and
+> the healthcheck uses `REDISCLI_AUTH`. See the current runbook §4.4.1.
 
 ### 2.1 Startup Order
 

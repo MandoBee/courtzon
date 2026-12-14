@@ -14,6 +14,11 @@ import mysql from 'mysql2/promise';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+if (process.env.CZ_REQUIRE_FILE_SECRETS === '1') {
+  console.error('This seed script is not permitted when CZ_REQUIRE_FILE_SECRETS=1');
+  process.exit(1);
+}
+
 const envPath = resolve(__dirname, '../.env');
 const fileEnv = {};
 try {

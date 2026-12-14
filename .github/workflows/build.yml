@@ -50,6 +50,10 @@ jobs:
   docker-build:
     name: Docker Image Build
     runs-on: ubuntu-latest
+    env:
+      # CZ-035-B: non-secret CI value that satisfies the required Compose
+      # variable. Never a real credential.
+      REDIS_PASSWORD: ci-redis-not-a-secret
     needs: [build-backend, build-frontend]
     steps:
       - uses: actions/checkout@v4

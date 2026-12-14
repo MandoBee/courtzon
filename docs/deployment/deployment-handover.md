@@ -1,5 +1,12 @@
 # CourtZon V3 — Deployment Handover Package
 
+> **Historical document:** this handover describes an earlier per-service
+> Coolify deployment. The supported deployment path is the repository Docker
+> Compose stack (`docker-compose.yml`). Redis is not a standalone service in the
+> supported deployment; see the current Coolify deployment runbook (§4.4.1).
+> Credentials that were previously published must be treated as compromised
+> until rotated through an authorized process.
+
 **Version:** V3 (2026-06-24)
 **Status:** Certified for Release
 **Target Platform:** Coolify (Docker Compose)
@@ -234,6 +241,13 @@ Interval: 10s, Timeout: 5s, Retries: 10, Start Period: 30s
 
 ### Service 2: Redis (`courtzon-redis`)
 
+> **Legacy/unsupported:** this section documents the earlier standalone Coolify
+> service. The supported deployment provisions Redis through Docker Compose
+> (service `redis`) with mandatory `REDIS_PASSWORD`, ACL authentication, tmpfs,
+> and an authenticated healthcheck. The command and healthcheck below are
+> historical and do **not** implement the current authentication; do not use
+> them for the supported Compose deployment. See the current runbook §4.4.1.
+
 **Type:** Database (Docker Image)
 
 | Setting | Value |
@@ -248,7 +262,7 @@ Interval: 10s, Timeout: 5s, Retries: 10, Start Period: 30s
 redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
 ```
 
-**Health Check:**
+**Health Check (historical, unauthenticated — not valid for the current Compose deployment, which uses `REDISCLI_AUTH`):**
 ```json
 ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
 ```
@@ -322,10 +336,14 @@ DB_USER=courtzon_app
 DB_PASSWORD=<your-db-password>
 
 # Redis
-REDIS_HOST=courtzon-redis
-REDIS_PORT=6379
-REDIS_PASSWORD=
-REDIS_DB=0
+# Historical standalone configuration (not valid for the current Compose deployment):
+# REDIS_HOST=courtzon-redis
+# REDIS_PORT=6379
+# (legacy had no authentication; REDIS_PASSWORD is mandatory now)
+# REDIS_DB=0
+#
+# Current Compose deployment: service DNS is `redis` (supplied by Compose) and
+# REDIS_PASSWORD is mandatory. See the current runbook §4.4.1.
 
 # URLs
 APP_URL=https://api.courtzon.cloud
@@ -459,11 +477,9 @@ curl https://api.courtzon.cloud/health/redis
 curl https://courtzon.cloud/
 # → 200 OK (HTML with "CourtZon")
 
-# Login test
-curl -X POST https://api.courtzon.cloud/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"phoneNumber":"01012637733","countryCode":"+20","password":"123456"}'
-# → 200 OK with user object
+# Login test: obtain the initial Super Admin credential from the approved
+# secret manager and supply it at runtime. Never record credentials here.
+# Expected: 200 OK with user object.
 ```
 
 ### Step 9: Configure SSL
@@ -645,11 +661,9 @@ mysql -u root -p -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_
 mysql -u root -p -e "SELECT id, email, full_name FROM courtzon_v3.users"
 # Expected: 3 users
 
-# Test login
-curl -X POST https://api.courtzon.cloud/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"phoneNumber":"01012637733","countryCode":"+20","password":"123456"}'
-# Expected: 200 OK
+# Test login: obtain the initial Super Admin credential from the approved
+# secret manager and supply it at runtime. Never record credentials here.
+# Expected: 200 OK.
 ```
 
 ---

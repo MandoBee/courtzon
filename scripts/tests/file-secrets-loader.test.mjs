@@ -28,7 +28,7 @@ function runLoader({ key, file, direct, requireFile = '0', extraEnv = {} }) {
   const env = { ...process.env, ...extraEnv, CZ_REQUIRE_FILE_SECRETS: requireFile };
   if (file) env[`${key}_FILE`] = file;
   if (direct !== undefined) env[key] = direct;
-  return spawnSync('sh', ['-c', script], { env, encoding: 'utf8' });
+  return spawnSync('sh', ['-c', script, helper], { env, encoding: 'utf8' });
 }
 
 function withTempDir(fn) {
@@ -302,7 +302,7 @@ test('required mode loads two managed secrets in sequence', { skip: skipReason }
       'cz_load_file_secret DB_PASSWORD',
       `printf '%s|%s' "\${SESSION_SECRET-}" "\${DB_PASSWORD-}"`,
     ].join('\n');
-    const result = spawnSync('sh', ['-c', script], {
+    const result = spawnSync('sh', ['-c', script, helper], {
       env: {
         ...process.env,
         CZ_REQUIRE_FILE_SECRETS: '1',
@@ -337,7 +337,7 @@ test('required mode loads the full batch without rejecting its own exports', { s
       'cz_load_file_secrets',
       `printf '%s|%s' "\${SESSION_SECRET-}" "\${DB_PASSWORD-}"`,
     ].join('\n');
-    const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' });
+    const result = spawnSync('sh', ['-c', script, helper], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'SESSION_SECRET-value|DB_PASSWORD-value');
   });
@@ -349,7 +349,7 @@ test('a genuine direct value present before loading is still rejected', { skip: 
     writeFileSync(db, 'db-value\n');
     chmodSync(db, 0o400);
     const script = [`. ${quoteShell(helper)}`, 'cz_load_file_secret DB_PASSWORD'].join('\n');
-    const result = spawnSync('sh', ['-c', script], {
+    const result = spawnSync('sh', ['-c', script, helper], {
       env: {
         ...process.env,
         CZ_REQUIRE_FILE_SECRETS: '1',
@@ -375,7 +375,7 @@ test('the loaded-key state is not exported to child processes', { skip: skipReas
       'cz_load_file_secret SESSION_SECRET',
       `sh -c 'printf %s "\${_cz_loaded_secret_keys:-UNSET}"'`,
     ].join('\n');
-    const result = spawnSync('sh', ['-c', script], {
+    const result = spawnSync('sh', ['-c', script, helper], {
       env: {
         ...process.env,
         CZ_REQUIRE_FILE_SECRETS: '1',
@@ -417,7 +417,7 @@ test('required mode loads required and optional backup keys together', { skip: s
       'cz_load_file_secrets',
       `printf '%s|%s|%s' "\${BACKUP_ENCRYPTION_KEY-}" "\${DB_BACKUP_PASSWORD-}" "\${DB_PASSWORD-}"`,
     ].join('\n');
-    const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' });
+    const result = spawnSync('sh', ['-c', script, helper], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
       result.stdout,
@@ -432,7 +432,7 @@ test('required mode rejects a direct MYSQL_PWD value', { skip: skipReason }, () 
     writeFileSync(db, 'db-value\n');
     chmodSync(db, 0o400);
     const script = [`. ${quoteShell(helper)}`, 'cz_load_file_secret DB_PASSWORD'].join('\n');
-    const result = spawnSync('sh', ['-c', script], {
+    const result = spawnSync('sh', ['-c', script, helper], {
       env: {
         ...process.env,
         CZ_REQUIRE_FILE_SECRETS: '1',
@@ -459,7 +459,7 @@ test('cz_unset_managed_secret_values keeps file paths and descriptors', { skip: 
     'cz_unset_managed_secret_values',
     `printf '%s|%s|%s|%s|%s' "\${SESSION_SECRET-<unset>}" "\${DB_PASSWORD-<unset>}" "\${MYSQL_PWD-<unset>}" "\${DB_PASSWORD_FILE-<unset>}" "\${CZ_SECRET_FD_DB_PASSWORD-<unset>}"`,
   ].join('\n');
-  const result = spawnSync('sh', ['-c', script], {
+  const result = spawnSync('sh', ['-c', script, helper], {
     env: { ...process.env, CZ_REQUIRE_FILE_SECRETS: '1' },
     encoding: 'utf8',
   });
@@ -479,7 +479,7 @@ test('cz_close_inherited_secret_fd closes and unsets a consumed descriptor', { s
       `if ( : <&3 ) 2>/dev/null; then printf 'FD3=open'; else printf 'FD3=closed'; fi`,
       `printf '|VAR=%s' "\${CZ_SECRET_FD_DB_PASSWORD-<unset>}"`,
     ].join('\n');
-    const result = spawnSync('bash', ['-c', script], {
+    const result = spawnSync('bash', ['-c', script, helper], {
       env: { ...process.env, CZ_REQUIRE_FILE_SECRETS: '1' },
       encoding: 'utf8',
     });
@@ -500,7 +500,7 @@ test('long-running server detection is exact and argument-count sensitive', { sk
     'check node',
     'check /usr/bin/node dist/server.js',
   ].join('\n');
-  const result = spawnSync('sh', ['-c', script], {
+  const result = spawnSync('sh', ['-c', script, helper], {
     env: { ...process.env, CZ_REQUIRE_FILE_SECRETS: '0' },
     encoding: 'utf8',
   });

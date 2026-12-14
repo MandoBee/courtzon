@@ -59,7 +59,7 @@ The CourtZon V3 Architectural Reconstruction Program transformed a legacy 4-year
 | Service | Image | Port | Health Check | Persistence |
 |---------|-------|------|-------------|------------|
 | MySQL 8.0 | `mysql:8.0` | 3306 | `mysqladmin ping` | `mysql_data` volume |
-| Redis 7 | `redis:7-alpine` | 6379 | `redis-cli ping` | `redis_data` volume |
+| Redis 7 | `redis:7-alpine` | 6379 | authenticated `REDISCLI_AUTH` ping | `redis_data` volume |
 | Backend | `courtzon-backend` | 3000 | `GET /api/health` | — |
 | Frontend | `courtzon-frontend` | 80 | Nginx status | — |
 

@@ -45,15 +45,39 @@ Or use `deployment/env/.env.example` as a reference. Key production differences 
 These must be set and kept secret:
 
 ```env
-SESSION_SECRET=<64-char-random-hex>     # node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-DB_PASSWORD=<strong-unique-password>
-MYSQL_ROOT_PASSWORD=<strong-unique-password>
-PAYMOB_API_KEY=...
-PAYMOB_SECRET=...
-PAYMOB_HMAC_SECRET=...
-PAYMOB_PUBLIC_KEY=...
-BACKUP_ENCRYPTION_KEY=<64-char-hex>
+SESSION_SECRET_FILE=/run/secrets/session_secret
+DB_PASSWORD_FILE=/run/secrets/db_password
+MYSQL_ROOT_PASSWORD_FILE=/run/secrets/root_password
+PAYMOB_API_KEY_FILE=/run/secrets/paymob_api_key
+PAYMOB_SECRET_FILE=/run/secrets/paymob_secret
+PAYMOB_HMAC_SECRET_FILE=/run/secrets/paymob_hmac_secret
+PAYMOB_PUBLIC_KEY_FILE=/run/secrets/paymob_public_key
+PAYMOB_MERCHANT_ID_FILE=/run/secrets/paymob_merchant_id
+BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/backup_encryption_key
 ```
+
+The values are written to the per-service files under `COURTZON_SECRET_ROOT`;
+the shared `.env` must contain only non-secret configuration and `*_FILE`
+paths. Do not put the values themselves in `.env`.
+
+In required mode (`CZ_REQUIRE_FILE_SECRETS=1`) direct secret values are
+rejected by name and a missing/empty `*_FILE` for an active feature fails
+startup. Optional features are enabled by `STORAGE_PROVIDER=s3|r2`,
+`MAIL_TRANSPORT=smtp`, `ENABLE_API_DOCS=true`, and
+`CZ_SECRET_BACKUP_ENABLED=1` (default). `SUPER_ADMIN_PASSWORD` is bootstrap-only
+and uses `SUPER_ADMIN_PASSWORD_FILE` through `with-bootstrap-secrets.sh`.
+Coolify `.env` cleanup and `Config.Env` verification remain mandatory external
+steps; local documentation does not claim they are complete.
+
+Node operational CLIs (`verify-production.mjs`, `validate-payment-flow.mjs`,
+`backfill-time-columns.mjs`, `final-simulation.mjs`, `migrate.js`, `seed.js`,
+`backup.js`, `bootstrap-admin.js`, and `scripts/verify-production.sh`) validate
+their configured files directly before any connection. They do not trust
+`*_FILE_LOADED` markers and expose a `--check-secrets-only` mode for
+startup-only validation. Required-mode files must use the expected basename and
+be strictly inside the canonical `COURTZON_SECRET_ROOT`; `..`, symlinks,
+outside-root paths and non-regular files fail. U+00A0/U+2003 are rejected.
+Dev/E2E/seed scripts reject required mode before `.env` or connection work.
 
 ### CORS Configuration
 
@@ -313,7 +337,7 @@ For production, use a blue-green deployment strategy:
 Before going live:
 
 - [ ] `SESSION_SECRET` is a strong random string (32+ chars)
-- [ ] `JWT_SECRET` is set (or falls back to `SESSION_SECRET`)
+- [ ] `JWT_SECRET`/`SECRET_KEY` are not treated as required; they have no active internal consumer in this repository
 - [ ] `ENABLE_API_DOCS` is `false`
 - [ ] `RELAX_RATE_LIMIT` is not set
 - [ ] `PAYMENT_GATEWAY_PROVIDER` is NOT `mock`

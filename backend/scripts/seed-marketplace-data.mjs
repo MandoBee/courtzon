@@ -20,8 +20,17 @@ import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { applyCliSecrets, isSecretCheckOnly, exitSecretCheckOnly } from './cli-secret-bootstrap.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+try {
+  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Required secret validation failed');
+  process.exit(1);
+}
+if (isSecretCheckOnly()) exitSecretCheckOnly();
 const API_URL = process.env.API_URL || 'http://localhost:3000';
 const UPLOADS_ROOT = join(__dirname, '..', 'uploads');
 const DRY_RUN = process.argv.includes('--dry-run');
