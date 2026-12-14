@@ -8220,3 +8220,61 @@ npx vitest run src/config/__tests__/rate-limit-policy.spec.ts
 ### 70.6 Next action
 
 لا حاجة لمزيد من تحقق CZ-031. المرشح التالي، بانتظار تفويض منفصل، هو **CZ-035 — DB root user / `trustProxy` misconfiguration**؛ خارج نطاق هذه المهمة.
+
+---
+
+## 74. CZ-035 - least-privilege DB identities and trustProxy hardening (2026-12-14, PRODUCTION ONLY)
+
+**Scope:** closure of CZ-035 (Plan section 13, S2: DB root user; `setup-db-users.sql` unused; `trustProxy: true` with IP rate limiting), executed against the Production Coolify stack only. No schema/migration/seed change, no destructive database operation, no Paymob/live payment call and no secret value is recorded here.
+
+### 74.1 Root cause and implementation
+
+- Production ran the backend as `DB_USER=root` and `backend/src/app.ts` hardcoded `trustProxy: true`, so any peer able to reach port 3000 could spoof `X-Forwarded-For` and rotate the IP rate-limit bucket.
+- Provisioned four least-privilege MySQL accounts in Production with unique random passwords stored root-only: `courtzon_app` (`SELECT, INSERT, UPDATE, DELETE` on `courtzon_v3.*`), `courtzon_migration` (DML + DDL/routines/triggers/events/views on `courtzon_v3.*`), `courtzon_readonly` (`SELECT, SHOW VIEW` on `courtzon_v3.*`; password stored only under `/etc/courtzon/secrets/readonly`, not mounted into any container) and the existing `courtzon_backup` grants preserved unchanged. All three new accounts use `REQUIRE SSL`.
+- Added file-secret support for `DB_MIGRATION_PASSWORD` (`db_migration_password`): loader key map, direct-secret rejection, descriptor handoff/close lists, `mysql-credentials.sh` managed list, preflight, Compose optional env contract and docs. `DB_MIGRATION_USER=courtzon_migration` and `DB_MIGRATION_PASSWORD_FILE=/run/secrets/db_migration_password` are set only for the migration path; `backend/scripts/migrate.js` and `scripts/migrate.sh` select that identity when configured while keeping the local fallback. The entrypoint unsets `DB_MIGRATION_USER`, `DB_MIGRATION_PASSWORD`, `DB_MIGRATION_PASSWORD_FILE` and any migration descriptor before starting the application server; schema bootstrap/provenance stamping in the entrypoint use the migration account.
+- Replaced the hardcoded `trustProxy: true` with `backend/src/config/trust-proxy.ts`: default/`false`/`0` trust nothing; `true` throws; invalid IP/CIDR/named-range tokens throw; numeric hop-only trust maps to Fastify 5's fail-closed `false`; Production sets `TRUST_PROXY=172.16.2.0/24` (the internal Coolify Docker network containing Traefik `172.16.2.2` and frontend `172.16.2.6`), never `true`.
+- Reconciled `backend/scripts/setup-db-users.sql` and `database/scripts/setup-db-users.sql` as identical copies, and updated `.env.example`, `backend/.env.example`, `deployment/env/.env.example`, `docker-compose.yml`, `docs/deployment/coolify-deployment-runbook.md`, `docs/database/database_guide.md` and `docs/database/backup_recovery.md`.
+- Implementation commit: `65bdfc1a5a3efdb13a6ad03cc455c408b75c8ba7` (29 files). Follow-up test-mock commit: `297024b924f65ffbfed4c30878e2c299b6e5bdee` (2 test files; no runtime change).
+
+### 74.2 Production deployment and live evidence
+
+| Item | Result |
+|---|---|
+| Coolify deployment | **PASS** - deployment `1528`, UUID `7cdee7b01478de15aae124fa`, commit `65bdfc1a5a3efdb13a6ad03cc455c408b75c8ba7`, finished 2026-12-14T21:01:21Z |
+| Images/containers | **PASS** - backend/frontend/mysql tags `k10fyzmeoemrg9agnrr90zfk_*:65bdfc1a5a3efdb13a6ad03cc455c408b75c8ba7`; all four containers `healthy` |
+| Live health | **PASS** - `http://127.0.0.1:3000/health` 200, `/health/ready` 200, `/health/database` 200 (`tables:333`), `/health/live` 200; `https://api.courtzon.cloud/health` 200, `/health/version` 200 (`{"status":"ok"}`), `https://www.courtzon.cloud/` 200 |
+| App DB identity | **PASS** - Production processlist shows all pooled connections as `courtzon_app@172.16.2.5`; `SHOW GRANTS` is USAGE + `SELECT, INSERT, UPDATE, DELETE` on `courtzon_v3.*`; `CREATE TABLE` denied (`ERROR 1142`); plaintext connection denied (`REQUIRE SSL`) |
+| Migration DB identity | **PASS** - `with-file-secrets.sh node /app/scripts/migrate.js --status` exit 0, 218 migration files, 0 pending entries, no failed entries; `--check-secrets-only` prints `SECRET_MODE_OK`; temporary-table DDL succeeded; connection is not persistent in the app pool |
+| Read-only DB identity | **PASS** - login with `--ssl-mode=REQUIRED` succeeds and returns `courtzon_readonly@%`; grants are USAGE + `SELECT, SHOW VIEW`; `DELETE ... WHERE 1=0` denied (`command denied ... for table 'countries'`) |
+| Backup regression | **PASS** - `courtzon_backup` grants unchanged (`PROCESS, SHOW_ROUTINE` global; `SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER` on `courtzon_v3.*`); backup artifacts and lock directory retained; `migration.log` SHA-256 unchanged `ce435acf747810584d63c9cb8606937c66b36d5de579201ec58d6560c60578e6` |
+| Schema/data preservation | **PASS** - 333 base tables, 19 triggers, 2 routines (unchanged); no schema/migration/seed change |
+| App process isolation | **PASS** - actual `node dist/server.js` process (PID 6, appuser): `DB_MIGRATION_*` env count 0, `CZ_SECRET_FD_*` env count 0, no open fd pointing at `/run/secrets`, runtime `DB_USER=courtzon_app`, `TRUST_PROXY=172.16.2.0/24` |
+| Direct spoof rejection | **PASS** - request to backend loopback with `X-Forwarded-For: 203.0.113.77` logged `remoteAddress: "127.0.0.1"` (socket address, not spoof) |
+| Rate-limit keying | **PASS** - three loopback requests to `/public/countries` with rotated spoofed XFF values all keyed to the same bucket: `remaining=599, 598, 597` (`limit=600`) |
+| Public proxy chain | **PASS** - public request with injected `X-Forwarded-For: 203.0.113.88` was not reflected; backend saw the trusted Traefik hop then the Cloudflare edge address (`104.23.122.57`), and `api.courtzon.cloud/health/live` returned 200 |
+| Logs | **PASS** - zero DB permission-denied errors in backend logs after deployment; no secret values found or printed |
+
+### 74.3 Executed Production-only verification matrix
+
+All executions used the deployed Production backend image `k10fyzmeoemrg9agnrr90zfk_backend:65bdfc1a5a3efdb13a6ad03cc455c408b75c8ba7` on the Production host, with the commit source extracted from GitHub and the Production builder dependency tree mounted. No test was executed locally.
+
+| Check | Result |
+|---|---|
+| Focused Vitest: `trust-proxy.spec.ts`, `rate-limit-policy.spec.ts`, `security-headers-cors.spec.ts` | **PASS** - 3 files / 24 tests passed, exit 0 |
+| Entrypoint/migration Vitest: `docker-entrypoint-stamping.spec.ts`, `startup-db-sync-skip.spec.ts`, `migration-checksum.spec.ts`, `migration-guard.spec.ts`, `no-db-mode-startup-contract.spec.ts` plus the 3 files above, on test commit `297024b9` with `COURTZON_TEST_SHELL=/bin/bash` | **PASS** - 8 files / 83 tests passed, exit 0 |
+| Full Node script suite (`node --test scripts/tests/*.test.mjs`) | **PASS** - 304 tests: 302 passed, 0 failed, 2 skipped (root-context only), exit 0 |
+| All shell suites (`scripts/tests/*.test.sh`) | **PASS** - 9/9: launcher, db-tls (62), independent-secrets, migration-checksum, mysql-entrypoint, preflight, redis-required (run as appuser), secret-file-containment, seed-tls (33) |
+| TypeScript (`tsc --noEmit --pretty false`) | **PASS** - exit 0 (implementation commit and test follow-up) |
+| `node scripts/ci-validate.js` | **PASS** - 0 errors, 1 warning (`AppLayout may need cz-pb-safe on main`, unchanged) |
+| Shell syntax (`bash -n scripts/migrate.sh`, `sh -n backend/docker-entrypoint.sh`, `bash -n` loader/preflight) | **PASS** |
+
+### 74.4 Classification and boundaries
+
+- **CZ-035: CLOSED - VERIFIED (Production).**
+- Phase dashboard and percentages are unchanged: Phase 5 remains 9/10 (P5-05 IN_PROGRESS; external Sandbox still BLOCKED), Phase 6 remains IN_PROGRESS (5/10), overall remains 56%; no payment, UAT or phase-acceptance claim is made.
+- Residual boundary: `request.ip` through the public Cloudflare/Traefik path remains the Cloudflare edge address (pre-existing proxy chain; audit uses `CF-Connecting-IP` via `getClientIp`). Direct client spoof headers are no longer trusted; only the internal Docker network `172.16.2.0/24` is trusted as a proxy hop. The host-published backend port remains bound to `127.0.0.1`.
+- No secret values were persisted in this document or committed; only root-only secret files and encrypted Coolify environment rows hold credentials.
+
+### 74.5 Next action
+
+No follow-up action is required for CZ-035. Remaining release gates are unchanged: Phase 5 P5-05 external Sandbox closure and Phase 6 P6-06 C1/C2 remain **BLOCKED / NOT RUN**.
