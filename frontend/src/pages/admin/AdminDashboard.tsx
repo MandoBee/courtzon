@@ -203,7 +203,7 @@ export default function AdminDashboard() {
                 <span className="text-[var(--color-text-muted)] font-mono">{formatPrice(Number(b.total_amount))}</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                   b.booking_status === 'confirmed' ? 'bg-[var(--color-success-bg)] text-[var(--color-success-text)]' :
-                  b.booking_status === 'cancelled' ? 'bg-[var(--color-error-bg)] text-[var(--color-error-text)]' : 'bg-[var(--color-border)] text-[var(--color-text-muted)]'
+                  b.booking_status === 'cancelled' ? 'bg-[var(--color-error-bg)] text-[var(--color-error-text)]' : 'bg-[var(--color-border)] text-[var(--color-text)]'
                 }`}>{b.booking_status}</span>
               </div>
             ))}
@@ -224,7 +224,7 @@ export default function AdminDashboard() {
                   <strong>{o.full_name}</strong> placed order #{o.id}
                 </span>
                 <span className="text-[var(--color-text-muted)] font-mono">{formatPrice(Number(o.total))}</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--color-border)] text-[var(--color-text-muted)] capitalize`}>{o.status}</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--color-border)] text-[var(--color-text)] capitalize`}>{o.status}</span>
               </div>
             ))}
             {(!activity.bookings?.length && !activity.users?.length && !activity.orders?.length) && (

@@ -75,7 +75,11 @@ export default function BottomNav() {
             }`}
           >
             <span className="text-xl leading-none relative" aria-hidden="true">
-              ⋯
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" focusable="false">
+                <circle cx="5" cy="12" r="1.75" />
+                <circle cx="12" cy="12" r="1.75" />
+                <circle cx="19" cy="12" r="1.75" />
+              </svg>
               {visibleMoreUnread > 0 && <CountBadge count={visibleMoreUnread} />}
             </span>
             <span className="text-[10px] font-medium leading-tight">{t('nav.more')}</span>
