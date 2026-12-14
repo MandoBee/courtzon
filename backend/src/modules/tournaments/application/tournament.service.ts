@@ -884,6 +884,27 @@ export class TournamentService {
    * against the resulting row, not just the delta.
    */
   private async normaliseSchedule(data: Partial<Tournament>, current?: Tournament): Promise<Partial<Tournament>> {
+    // API callers commonly send ISO-8601 timestamps (e.g. `2026-12-31T23:59:59Z`).
+    // MySQL DATETIME columns reject the `T`/`Z` suffix, so normalise to the
+    // canonical `YYYY-MM-DD HH:MM:SS` UTC form before validation and persistence.
+    const normaliseDateTime = (value: string | undefined | null): string | undefined | null => {
+      if (value == null) return value;
+      const raw = String(value).trim();
+      if (!raw) return value;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+      if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(raw)) return raw.replace('T', ' ');
+      const parsed = new Date(raw);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new ConflictError('Invalid date/time format', ErrorCodes.TOURNAMENT_INVALID_SCHEDULE);
+      }
+      return parsed.toISOString().slice(0, 19).replace('T', ' ');
+    };
+    if (data.registration_opens !== undefined) {
+      data.registration_opens = normaliseDateTime(data.registration_opens) as any;
+    }
+    if (data.registration_closes !== undefined) {
+      data.registration_closes = normaliseDateTime(data.registration_closes) as any;
+    }
     const effective = {
       start_date: data.start_date ?? current?.start_date,
       registration_closes: data.registration_closes ?? current?.registration_closes,

@@ -201,6 +201,7 @@ export default function MarketplaceFilters({
           <select
             value={mainCat?.id ?? ''}
             onChange={(e) => handleMainChange(e.target.value)}
+            aria-label="Filter by category"
             className="w-full px-2 py-1.5 text-sm rounded border bg-[var(--color-surface)] text-[var(--color-text)]"
           >
             <option value="">All Categories</option>
@@ -215,6 +216,7 @@ export default function MarketplaceFilters({
             <select
               value={subCat?.id ?? ''}
               onChange={(e) => handleSubChange(e.target.value)}
+              aria-label="Filter by subcategory"
               className="w-full px-2 py-1.5 text-sm rounded border bg-[var(--color-surface)] text-[var(--color-text)]"
             >
               <option value="">All {mainCat?.name || 'Subcategories'}</option>
@@ -230,6 +232,7 @@ export default function MarketplaceFilters({
             <select
               value={subSubCat?.id ?? ''}
               onChange={(e) => handleSubSubChange(e.target.value)}
+              aria-label="Filter by specific subcategory"
               className="w-full px-2 py-1.5 text-sm rounded border bg-[var(--color-surface)] text-[var(--color-text)]"
             >
               <option value="">All {subCat?.name || ''}</option>
