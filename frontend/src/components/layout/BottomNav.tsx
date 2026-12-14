@@ -81,7 +81,7 @@ export default function BottomNav() {
                 <circle cx="19" cy="12" r="1.75" />
               </svg>
               {visibleMoreUnread > 0 && <CountBadge count={visibleMoreUnread} />}
-            </span>
+            </span>{' '}
             <span className="text-[10px] font-medium leading-tight">{t('nav.more')}</span>
           </button>
           <Link
