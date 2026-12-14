@@ -8,6 +8,7 @@ import {
   resolveRateLimitKey,
   resolveRateLimitMax,
 } from '../rate-limit-policy.js';
+import { parseTrustProxy, toFastifyTrustProxy } from '../trust-proxy.js';
 
 /**
  * Regression coverage for the live 429 incident: rapid navigation drained the
@@ -114,11 +115,11 @@ describe('global rate-limit wiring (public reads vs authenticated API)', () => {
 /**
  * CZ-034 Phase 2 additions. Everything below stays inside this test file:
  * production `app.ts` / `rate-limit-policy.ts` are untouched. The proxied
- * harness mirrors `app.ts:132` (`trustProxy: true`) without changing it.
+ * harness mirrors `app.ts` using the CZ-035 TRUST_PROXY parser.
  */
-describe('CZ-034 rate-limit — client identity under proxy config', () => {
+describe('CZ-034 rate-limit - client identity under proxy config', () => {
   async function buildProxiedApp() {
-    const app = Fastify({ logger: false, trustProxy: true });
+    const app = Fastify({ logger: false, trustProxy: toFastifyTrustProxy(parseTrustProxy('loopback')) });
     await app.register(rateLimit, {
       max: 1,
       timeWindow: '1 minute',

@@ -54,6 +54,7 @@ export const SECRET_FILENAMES = Object.freeze({
   S3_SECRET_KEY: 's3_secret_key',
   BACKUP_ENCRYPTION_KEY: 'backup_encryption_key',
   DB_BACKUP_PASSWORD: 'db_backup_password',
+  DB_MIGRATION_PASSWORD: 'db_migration_password',
   API_DOCS_TOKEN: 'api_docs_token',
   MAIL_PASS: 'mail_pass',
   SUPER_ADMIN_PASSWORD: 'super_admin_password',

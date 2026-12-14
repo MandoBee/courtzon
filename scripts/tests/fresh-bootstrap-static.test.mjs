@@ -163,7 +163,7 @@ test('docker empty-database bootstrap applies all canonical seeds', () => {
     .map((match) => match[1]);
   assert.deepEqual(listed, REQUIRED_SEEDS, 'Docker fresh-seed order differs from the canonical seed set');
   assert.ok(block.includes('required seed artifact missing'), 'Docker fresh-seed block must fail closed on a missing seed');
-  assert.ok(block.includes('_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"'), 'Docker fresh-seed block has no import execution');
+  assert.ok(block.includes('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"'), 'Docker fresh-seed block has no import execution');
 
   const outsideBlock = `${entrypoint.slice(0, start)}${entrypoint.slice(end)}`;
   assert.ok(!outsideBlock.includes('/app/database/seeds/'), 'canonical seed imports must not exist outside the empty-database branch');

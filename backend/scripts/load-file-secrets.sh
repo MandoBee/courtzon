@@ -81,6 +81,10 @@ cz_secret_key_is_required() {
       [ "${CZ_SECRET_BACKUP_ENABLED:-1}" = "1" ]
       return $?
       ;;
+    DB_MIGRATION_PASSWORD)
+      [ -n "${DB_MIGRATION_USER:-}" ] || [ -n "${DB_MIGRATION_PASSWORD_FILE:-}" ]
+      return $?
+      ;;
     SUPER_ADMIN_PASSWORD)
       [ "${CZ_BOOTSTRAP_MODE:-0}" = "1" ]
       return $?
@@ -110,6 +114,7 @@ cz_reject_direct_secret_environment() {
     S3_SECRET_KEY \
     BACKUP_ENCRYPTION_KEY \
     DB_BACKUP_PASSWORD \
+    DB_MIGRATION_PASSWORD \
     API_DOCS_TOKEN \
     MAIL_PASS \
     MYSQL_ROOT_PASSWORD \
@@ -151,6 +156,7 @@ cz_secret_basename() {
     S3_SECRET_KEY) printf '%s' 's3_secret_key' ;;
     BACKUP_ENCRYPTION_KEY) printf '%s' 'backup_encryption_key' ;;
     DB_BACKUP_PASSWORD) printf '%s' 'db_backup_password' ;;
+    DB_MIGRATION_PASSWORD) printf '%s' 'db_migration_password' ;;
     API_DOCS_TOKEN) printf '%s' 'api_docs_token' ;;
     MAIL_PASS) printf '%s' 'mail_pass' ;;
     SUPER_ADMIN_PASSWORD) printf '%s' 'super_admin_password' ;;
@@ -364,6 +370,7 @@ cz_has_inherited_secret_fd() {
     S3_SECRET_KEY \
     BACKUP_ENCRYPTION_KEY \
     DB_BACKUP_PASSWORD \
+    DB_MIGRATION_PASSWORD \
     API_DOCS_TOKEN \
     MAIL_PASS \
     SUPER_ADMIN_PASSWORD
@@ -1418,6 +1425,7 @@ cz_unset_managed_secret_values() {
     S3_SECRET_KEY \
     BACKUP_ENCRYPTION_KEY \
     DB_BACKUP_PASSWORD \
+    DB_MIGRATION_PASSWORD \
     API_DOCS_TOKEN \
     MAIL_PASS \
     MYSQL_ROOT_PASSWORD \
@@ -1439,7 +1447,7 @@ cz_unset_managed_secret_values() {
 cz_close_inherited_secret_fd() {
   _cz_close_key=${1:-}
   case "$_cz_close_key" in
-    SESSION_SECRET|DB_PASSWORD|REDIS_PASSWORD|PAYMOB_API_KEY|PAYMOB_SECRET|PAYMOB_HMAC_SECRET|METRICS_TOKEN|S3_SECRET_KEY|BACKUP_ENCRYPTION_KEY|DB_BACKUP_PASSWORD|API_DOCS_TOKEN|MAIL_PASS|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MYSQL_PWD|GRAFANA_PASSWORD|SUPER_ADMIN_PASSWORD|JWT_SECRET|SECRET_KEY)
+    SESSION_SECRET|DB_PASSWORD|REDIS_PASSWORD|PAYMOB_API_KEY|PAYMOB_SECRET|PAYMOB_HMAC_SECRET|METRICS_TOKEN|S3_SECRET_KEY|BACKUP_ENCRYPTION_KEY|DB_BACKUP_PASSWORD|DB_MIGRATION_PASSWORD|API_DOCS_TOKEN|MAIL_PASS|MYSQL_ROOT_PASSWORD|MYSQL_PASSWORD|MYSQL_PWD|GRAFANA_PASSWORD|SUPER_ADMIN_PASSWORD|JWT_SECRET|SECRET_KEY)
       ;;
     *)
       echo "ERROR: refusing unknown secret name in cz_close_inherited_secret_fd" >&2
@@ -1507,6 +1515,7 @@ cz_export_secret_fds() {
     S3_SECRET_KEY \
     BACKUP_ENCRYPTION_KEY \
     DB_BACKUP_PASSWORD \
+    DB_MIGRATION_PASSWORD \
     API_DOCS_TOKEN \
     MAIL_PASS \
     SUPER_ADMIN_PASSWORD
@@ -1542,6 +1551,7 @@ cz_load_file_secrets() {
     S3_SECRET_KEY \
     BACKUP_ENCRYPTION_KEY \
     DB_BACKUP_PASSWORD \
+    DB_MIGRATION_PASSWORD \
     API_DOCS_TOKEN \
     MAIL_PASS \
     SUPER_ADMIN_PASSWORD

@@ -41,11 +41,24 @@ if [ -n "${COURTZON_SECRET_ROOT:-}" ]; then
     exit 1
   fi
   . "$SECRET_LOADER"
-  : "${DB_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_password}"
-  cz_load_file_secret DB_PASSWORD
-  # CZ-035-B (G4-04): the secret is now held in this shell; close the inherited
-  # descriptor before the mysql client or any helper is started.
-  cz_close_inherited_secret_fd DB_PASSWORD || exit 1
+  if [ -n "${DB_MIGRATION_USER:-}" ] || [ -n "${DB_MIGRATION_PASSWORD_FILE:-}" ] || [ -n "${CZ_SECRET_FD_DB_MIGRATION_PASSWORD:-}" ]; then
+    if [ -z "${DB_MIGRATION_PASSWORD_FILE:-}" ] && [ -z "${CZ_SECRET_FD_DB_MIGRATION_PASSWORD:-}" ]; then
+      echo "ERROR: DB_MIGRATION_PASSWORD_FILE is required when DB_MIGRATION_USER is set" >&2
+      exit 1
+    fi
+    cz_load_file_secret DB_MIGRATION_PASSWORD
+    # CZ-035-B (G4-04) / CZ-035: the migration secret is now held in this shell;
+    # close the inherited descriptor before the mysql client or any helper starts.
+    cz_close_inherited_secret_fd DB_MIGRATION_PASSWORD || exit 1
+    DB_PASSWORD="${DB_MIGRATION_PASSWORD:-}"
+    unset DB_MIGRATION_PASSWORD
+  else
+    : "${DB_PASSWORD_FILE:=$COURTZON_SECRET_ROOT/backend/db_password}"
+    cz_load_file_secret DB_PASSWORD
+    # CZ-035-B (G4-04): the secret is now held in this shell; close the inherited
+    # descriptor before the mysql client or any helper is started.
+    cz_close_inherited_secret_fd DB_PASSWORD || exit 1
+  fi
 fi
 
 # CZ-035-B (F1/F8): delegated handoff self-check invoked by
@@ -62,7 +75,7 @@ unset _cz_arg
 
 DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-3306}"
-DB_USER="${DB_USER:-root}"
+DB_USER="${DB_MIGRATION_USER:-${DB_USER:-root}}"
 DB_PASSWORD="${DB_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"
 DB_NAME="${DB_NAME:-courtzon_v3}"
 

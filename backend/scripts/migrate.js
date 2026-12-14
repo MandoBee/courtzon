@@ -14,30 +14,62 @@ import { planSecretFdHandoff } from './secret-fd-handoff.js';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 
-// Build the delegated shell environment and its explicit descriptor mapping.
-// Throws (fail closed) when a supplied inherited descriptor is invalid.
-function buildShellHandoff() {
-  return planSecretFdHandoff(
-    buildCliChildEnv({
-      DB_HOST: process.env.DB_HOST || 'localhost',
-      DB_PORT: process.env.DB_PORT || '3306',
-      DB_USER: process.env.DB_USER || 'root',
-      DB_PASSWORD: process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '',
-      DB_NAME: process.env.DB_NAME || 'courtzon_v3',
-    }),
-    // The shell engine loads only DB_PASSWORD. Every other inherited descriptor
-    // is closed here so it cannot reach the mysql client or any helper.
-    { keys: ['DB_PASSWORD'] },
+// CZ-035: prefer the dedicated least-privilege migration account. Local
+// development without migration credentials keeps the legacy DB_USER/DB_PASSWORD
+// path; production sets DB_MIGRATION_USER and DB_MIGRATION_PASSWORD_FILE.
+function resolveMigrationIdentity(env = process.env) {
+  const dedicated = Boolean(
+    env.DB_MIGRATION_USER ||
+      env.DB_MIGRATION_PASSWORD_FILE ||
+      env.CZ_SECRET_FD_DB_MIGRATION_PASSWORD,
   );
+  if (!dedicated) {
+    return { user: env.DB_USER || 'root', passwordKey: 'DB_PASSWORD', dedicated: false };
+  }
+  if (!env.DB_MIGRATION_USER) {
+    throw new Error('DB_MIGRATION_USER is required when migration credentials are configured');
+  }
+  return { user: env.DB_MIGRATION_USER, passwordKey: 'DB_MIGRATION_PASSWORD', dedicated: true };
 }
 
-// CZ-035-B: validate file-backed DB credentials before selecting a runner or
-// opening a connection.
+let migrationIdentity;
 try {
-  applyCliSecrets(process.env, [{ key: 'DB_PASSWORD', required: true }]);
+  migrationIdentity = resolveMigrationIdentity(process.env);
+  // CZ-035-B: validate file-backed DB credentials before selecting a runner or
+  // opening a connection.
+  applyCliSecrets(process.env, [{ key: migrationIdentity.passwordKey, required: true }]);
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Required secret validation failed');
   process.exit(1);
+}
+
+// Build the delegated shell environment and its explicit descriptor mapping.
+// Throws (fail closed) when a supplied inherited descriptor is invalid.
+function buildShellHandoff() {
+  const identity = migrationIdentity;
+  const password =
+    process.env[identity.passwordKey] ||
+    (identity.passwordKey === 'DB_PASSWORD' ? process.env.MYSQL_ROOT_PASSWORD : '') ||
+    '';
+  const overrides = {
+    DB_HOST: process.env.DB_HOST || 'localhost',
+    DB_PORT: process.env.DB_PORT || '3306',
+    DB_USER: identity.user,
+    DB_PASSWORD: password,
+    DB_NAME: process.env.DB_NAME || 'courtzon_v3',
+  };
+  if (identity.dedicated) {
+    overrides.DB_MIGRATION_USER = identity.user;
+    if (process.env.DB_MIGRATION_PASSWORD_FILE) {
+      overrides.DB_MIGRATION_PASSWORD_FILE = process.env.DB_MIGRATION_PASSWORD_FILE;
+    }
+  }
+  return planSecretFdHandoff(
+    buildCliChildEnv(overrides),
+    // The shell engine loads only the chosen identity secret. Every other
+    // inherited descriptor is closed here so it cannot reach the mysql client.
+    { keys: [identity.passwordKey] },
+  );
 }
 
 /**
@@ -149,7 +181,10 @@ if (isSecretCheckOnly()) {
 }
 
 const dbName = process.env.DB_NAME || 'courtzon_v3';
-const dbPassword = process.env.DB_PASSWORD || process.env.MYSQL_ROOT_PASSWORD || '';
+const dbPassword =
+  process.env[migrationIdentity.passwordKey] ||
+  (migrationIdentity.passwordKey === 'DB_PASSWORD' ? process.env.MYSQL_ROOT_PASSWORD : '') ||
+  '';
 const lockName = `courtzon:migrate:${dbName}`;
 
 let connection;
@@ -404,7 +439,7 @@ try {
   connection = await mysql.createConnection({
     host: process.env.DB_HOST || 'localhost',
     port: Number(process.env.DB_PORT || '3306'),
-    user: process.env.DB_USER || 'root',
+    user: migrationIdentity.user,
     password: dbPassword,
     ...dbTls.mysql2,
   });

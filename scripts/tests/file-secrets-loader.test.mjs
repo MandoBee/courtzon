@@ -426,6 +426,46 @@ test('required mode loads required and optional backup keys together', { skip: s
   });
 });
 
+test('dedicated migration password is optional in local config and validated when configured', { skip: skipReason }, () => {
+  withTempDir((dir) => {
+    const migration = join(dir, 'db_migration_password');
+    writeFileSync(migration, 'migration-value\n');
+    chmodSync(migration, 0o400);
+    const script = [
+      `. ${quoteShell(helper)}`,
+      'cz_load_file_secret DB_MIGRATION_PASSWORD',
+      `printf '%s' "\${DB_MIGRATION_PASSWORD-<unset>}"`,
+    ].join('\n');
+    const valid = spawnSync('sh', ['-c', script, helper], {
+      env: {
+        ...process.env,
+        CZ_REQUIRE_FILE_SECRETS: '1',
+        COURTZON_SECRET_ROOT: dir,
+        DB_MIGRATION_PASSWORD_FILE: migration,
+        CZ_SECRET_BACKUP_ENABLED: '0',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(valid.stdout, 'migration-value');
+
+    const direct = spawnSync('sh', ['-c', script, helper], {
+      env: {
+        ...process.env,
+        CZ_REQUIRE_FILE_SECRETS: '1',
+        COURTZON_SECRET_ROOT: dir,
+        DB_MIGRATION_PASSWORD_FILE: migration,
+        DB_MIGRATION_PASSWORD: 'untrusted-direct-migration',
+        CZ_SECRET_BACKUP_ENABLED: '0',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(direct.status, 0);
+    assert.match(direct.stderr, /direct DB_MIGRATION_PASSWORD is forbidden/);
+    assert.doesNotMatch(direct.stderr, /untrusted-direct-migration|migration-value/);
+  });
+});
+
 test('required mode rejects a direct MYSQL_PWD value', { skip: skipReason }, () => {
   withTempDir((dir) => {
     const db = join(dir, 'db_password');

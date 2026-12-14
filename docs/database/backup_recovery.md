@@ -89,7 +89,7 @@ GRANT SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER, PROCESS, REPLICATION CLIEN
 FLUSH PRIVILEGES;
 ```
 
-> **Not applied.** No backup account existed in the audited production state. Provisioning the account and these grants requires explicit approval; this document does not claim they have been created. Restrict the host part to the deployment's actual client network where possible, and note that MySQL 8.0.20+ may additionally require the global `SHOW_ROUTINE` privilege (or `SELECT` on `mysql.proc` in older versions) for `mysqldump --routines` to succeed.
+> **Current provisioning (CZ-035):** the canonical account definition is maintained in `backend/scripts/setup-db-users.sql` / `database/scripts/setup-db-users.sql`. It grants `PROCESS, SHOW_ROUTINE` globally and `SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER` on `courtzon_v3.*` to `courtzon_backup` (MySQL 8.0.20+ requires global `SHOW_ROUTINE` or `SELECT` on `mysql.proc` in older versions for `mysqldump --routines`). Restrict the host part to the deployment's actual client network where possible. This illustrative block is not the provisioning source of truth.
 
 ---
 

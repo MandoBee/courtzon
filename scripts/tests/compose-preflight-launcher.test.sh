@@ -37,7 +37,7 @@ setup() {
   for name in \
     session_secret db_password redis_password paymob_api_key paymob_secret \
     paymob_hmac_secret paymob_public_key paymob_merchant_id metrics_token \
-    backup_encryption_key db_backup_password
+    backup_encryption_key db_backup_password db_migration_password
   do
     printf x > "$root/backend/$name"; chmod 400 "$root/backend/$name"
   done

@@ -89,6 +89,8 @@ const ENV_ALLOWLIST = {
     'BACKUP_ENCRYPTION_KEY_FILE',
     'DB_BACKUP_PASSWORD_FILE',
     'DB_BACKUP_USER',
+    'DB_MIGRATION_USER',
+    'DB_MIGRATION_PASSWORD_FILE',
     'API_DOCS_TOKEN_FILE',
     'MAIL_PASS_FILE',
     'SUPER_ADMIN_PASSWORD_FILE',
@@ -370,6 +372,37 @@ test('T5: the shell loader makes backup secrets mandatory when backup is enabled
     /CZ_SECRET_BACKUP_ENABLED:-1/,
     'the loader must default CZ_SECRET_BACKUP_ENABLED to 1 so backup secrets stay required',
   );
+});
+
+test('T5: CZ-035 migration identity is optional, managed and separated from the app user', () => {
+  const environment = environmentOf(compose, 'backend');
+  assert.equal(
+    environment.DB_MIGRATION_PASSWORD_FILE,
+    '${DB_MIGRATION_PASSWORD_FILE:-}',
+    'backend: DB_MIGRATION_PASSWORD_FILE must remain an explicit opt-in path',
+  );
+  assert.equal(
+    environment.DB_MIGRATION_USER,
+    '${DB_MIGRATION_USER:-}',
+    'backend: DB_MIGRATION_USER must be externally supplied (non-secret)',
+  );
+  assert.equal(
+    MANAGED_SECRET_KEYS.includes('DB_MIGRATION_PASSWORD'),
+    true,
+    'DB_MIGRATION_PASSWORD is a private credential and must stay managed',
+  );
+  assert.equal(
+    MANAGED_SECRET_KEYS.includes('DB_MIGRATION_USER'),
+    false,
+    'DB_MIGRATION_USER is a username, not a secret',
+  );
+  const loader = readFileSync(join(ROOT, 'backend/scripts/load-file-secrets.sh'), 'utf8');
+  assert.match(loader, /DB_MIGRATION_PASSWORD\) printf '%s' 'db_migration_password'/);
+  const migrate = readFileSync(join(ROOT, 'backend/scripts/migrate.js'), 'utf8');
+  assert.match(migrate, /DB_MIGRATION_USER/);
+  assert.match(migrate, /DB_MIGRATION_PASSWORD/);
+  const entrypoint = readFileSync(join(ROOT, 'backend/docker-entrypoint.sh'), 'utf8');
+  assert.match(entrypoint, /unset DB_MIGRATION_PASSWORD_FILE/);
 });
 
 test('T5: DB_BACKUP_USER is externally supplied (unverified) and never a managed secret', () => {

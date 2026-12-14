@@ -22,7 +22,7 @@ setup() {
   for name in \
     session_secret db_password redis_password paymob_api_key paymob_secret \
     paymob_hmac_secret paymob_public_key paymob_merchant_id metrics_token \
-    s3_secret_key backup_encryption_key db_backup_password api_docs_token mail_pass
+    s3_secret_key backup_encryption_key db_backup_password db_migration_password api_docs_token mail_pass
   do
     printf x > "$root/backend/$name"
     chmod 400 "$root/backend/$name"
@@ -132,6 +132,15 @@ else
   echo "PASS: configured optional file missing rejected"
 fi
 printf x > "$root/backend/db_backup_password"; chmod 400 "$root/backend/db_backup_password"
+
+rm "$root/backend/db_migration_password"
+if env COURTZON_SECRET_ROOT="$root" CZ_REQUIRE_FILE_SECRETS=1 \
+  DB_MIGRATION_PASSWORD_FILE=/run/secrets/db_migration_password sh "$script" >/dev/null 2>&1; then
+  echo "FAIL: configured migration file missing accepted"; fail=1
+else
+  echo "PASS: configured migration file missing rejected"
+fi
+printf x > "$root/backend/db_migration_password"; chmod 400 "$root/backend/db_migration_password"
 
 if env COURTZON_SECRET_ROOT="$tmp/missing" CZ_REQUIRE_FILE_SECRETS=0 sh "$script" >/dev/null 2>&1; then
   echo "PASS: local mode skips required checks"

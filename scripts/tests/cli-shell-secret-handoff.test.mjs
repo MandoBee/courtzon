@@ -130,6 +130,63 @@ for (const rel of ['backend/scripts/migrate.js', 'backend/scripts/seed.js']) {
   });
 }
 
+test('migrate.js: dedicated migration credential is used without exposing the app password', { skip: posixOnly }, () => {
+  const fixture = makeRoot('migration-path');
+  const migrationFile = join(fixture.root, 'backend', 'db_migration_password');
+  writeFileSync(migrationFile, 'handoff-migration-password\n');
+  chmodSync(migrationFile, 0o400);
+  try {
+    const result = run('backend/scripts/migrate.js', {
+      COURTZON_SECRET_ROOT: fixture.root,
+      DB_USER: 'courtzon_app',
+      DB_PASSWORD_FILE: fixture.file,
+      DB_MIGRATION_USER: 'courtzon_migration',
+      DB_MIGRATION_PASSWORD_FILE: migrationFile,
+      DB_PASSWORD: 'stale-direct-value',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /SECRET_MODE_OK/);
+    assert.doesNotMatch(
+      `${result.stdout}${result.stderr}`,
+      /stale-direct-value|handoff-db-password|handoff-migration-password/,
+    );
+  } finally {
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('migrate.js: explicit mapped migration descriptor reaches Bash and the nested reader', { skip: linuxRootOnly }, () => {
+  const fixture = makeRoot('migration-fd');
+  const migrationFile = join(fixture.root, 'backend', 'db_migration_password');
+  writeFileSync(migrationFile, 'handoff-migration-password\n');
+  chmodSync(migrationFile, 0o400);
+  const fd = openSync(migrationFile, 'r');
+  try {
+    const result = run(
+      'backend/scripts/migrate.js',
+      {
+        CZ_SECRET_ENFORCE_ROOT_OWNER: '1',
+        COURTZON_SECRET_ROOT: fixture.root,
+        DB_USER: 'courtzon_app',
+        DB_PASSWORD_FILE: fixture.file,
+        DB_MIGRATION_USER: 'courtzon_migration',
+        DB_MIGRATION_PASSWORD_FILE: migrationFile,
+        CZ_SECRET_FD_DB_MIGRATION_PASSWORD: '3',
+        CZ_SECRET_TRUSTED_READY: '1',
+        CZ_SECRET_ENV_BIN: '/usr/bin/env',
+        CZ_SECRET_NODE_BIN: process.execPath,
+      },
+      ['ignore', 'pipe', 'pipe', fd],
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /SECRET_MODE_OK/);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /handoff-migration-password|handoff-db-password/);
+  } finally {
+    closeSync(fd);
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
 test('an invalid supplied descriptor never falls back to pathname reading', { skip: linuxRootOnly }, () => {
   const fixture = makeRoot('invalid-fd');
   try {

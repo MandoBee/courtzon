@@ -13,6 +13,7 @@ import swaggerUi from "@fastify/swagger-ui";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { resolveRateLimitKey, resolveRateLimitMax } from "./config/rate-limit-policy.js";
+import { resolveTrustProxy, toFastifyTrustProxy } from "./config/trust-proxy.js";
 import { bookingRoutes } from "./modules/booking/presentation/booking.routes.js";
 import { marketplaceRoutes } from "./modules/marketplace/presentation/marketplace.routes.js";
 import { activitiesRoutes } from "./modules/activities/presentation/activities.routes.js";
@@ -130,7 +131,10 @@ export const app = Fastify({
   requestIdHeader: 'x-request-id',
   genReqId: () => randomUUID(),
   bodyLimit: 10 * 1024 * 1024, // 10MB
-  trustProxy: true,
+  // CZ-035: fail closed by default. Production must list only its reverse
+  // proxy peers (TRUST_PROXY); trusting every peer lets clients spoof XFF.
+  // Numeric hop-only trust is rejected by Fastify 5 (fail-closed).
+  trustProxy: toFastifyTrustProxy(resolveTrustProxy(process.env)),
 });
 
 // Accept empty JSON bodies — Fastify's default parser rejects `Content-Type: application/json`

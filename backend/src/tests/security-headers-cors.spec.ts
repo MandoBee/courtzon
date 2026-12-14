@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import helmet from '@fastify/helmet';
 import cors from '@fastify/cors';
 import { describe, it, expect } from 'vitest';
+import { resolveTrustProxy, toFastifyTrustProxy } from '../config/trust-proxy.js';
 
 /**
  * CZ-034 Phase 2 — security headers and CORS (actual response headers).
@@ -30,7 +31,7 @@ const ALLOWED_ORIGINS = [
 type HarnessOptions = { isDev?: boolean; isDockerLocal?: boolean };
 
 async function buildHarness({ isDev = false, isDockerLocal = false }: HarnessOptions = {}): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false, trustProxy: true }); // mirrors app.ts:132
+  const app = Fastify({ logger: false, trustProxy: toFastifyTrustProxy(resolveTrustProxy(process.env)) }); // mirrors app.ts
 
   await app.register(helmet, {
     contentSecurityPolicy: {

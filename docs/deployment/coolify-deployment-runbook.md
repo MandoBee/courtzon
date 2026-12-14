@@ -23,12 +23,20 @@ BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/backup_encryption_key
 
 # Database passwords (create unique strong passwords; write to files)
 MYSQL_ROOT_PASSWORD_FILE=/run/secrets/root_password
+DB_USER=courtzon_app
 DB_PASSWORD_FILE=/run/secrets/db_password
+DB_MIGRATION_USER=courtzon_migration
+DB_MIGRATION_PASSWORD_FILE=/run/secrets/db_migration_password
+DB_BACKUP_USER=courtzon_backup
 DB_BACKUP_PASSWORD_FILE=/run/secrets/db_backup_password
 SUPER_ADMIN_PASSWORD_FILE=/run/secrets/super_admin_password  # one-time bootstrap
+# CZ-035: app DML, migration DDL and backup are separate least-privilege accounts.
+# The read-only account password lives outside the application mount.
 # CZ_SECRET_BACKUP_ENABLED=1 (default); set 0 only to disable backups explicitly.
-# MIGRATION_PASSWORD/BACKUP_PASSWORD/READONLY_PASSWORD belong to the separate
-# least-privilege DB-user phase; they are not part of CZ-035-B file mounts.
+
+# Trusted reverse-proxy peers for X-Forwarded-For (comma-separated IP/CIDR).
+# Never set to true. Production uses the internal Coolify/Docker network CIDR.
+TRUST_PROXY=172.16.2.0/24
 
 # Paymob live credentials (write values to the files; these are paths)
 PAYMOB_API_KEY_FILE=/run/secrets/paymob_api_key
@@ -311,6 +319,9 @@ DB_NAME=courtzon_v3
 DB_USER=courtzon_app
 # CZ-035-B: file path, not the value.
 DB_PASSWORD_FILE=/run/secrets/db_password
+# CZ-035: dedicated migration account (consumed only by the migration runner).
+DB_MIGRATION_USER=courtzon_migration
+DB_MIGRATION_PASSWORD_FILE=/run/secrets/db_migration_password
 
 # Redis
 REDIS_PORT=6379
@@ -330,6 +341,8 @@ CORS_ORIGINS=https://courtzon.cloud,https://www.courtzon.cloud,https://admin.cou
 
 # Security
 SESSION_SECRET_FILE=/run/secrets/session_secret
+# CZ-035: trust X-Forwarded-* only from the reverse-proxy network. Never true.
+TRUST_PROXY=172.16.2.0/24
 # JWT_SECRET has no consumer in the repository. Do not add a file for it until
 # an external consumer is verified.
 ENABLE_API_DOCS=false
@@ -502,22 +515,27 @@ receives only its own read-only secret directory, mounted from
              paymob_secret paymob_hmac_secret paymob_public_key
              paymob_merchant_id metrics_token
              s3_secret_key backup_encryption_key db_backup_password
-             api_docs_token mail_pass super_admin_password
+             db_migration_password api_docs_token mail_pass super_admin_password
   mysql/     root_password
   redis/     redis_password
   prometheus/ metrics_token
   grafana/   admin_password
+  readonly/  db_password   (host-only; not bind-mounted into any container)
 ```
 
 `S3_SECRET_KEY`, `BACKUP_ENCRYPTION_KEY`, `DB_BACKUP_PASSWORD`,
-`API_DOCS_TOKEN` and `MAIL_PASS` are feature secrets. Their enablement is
+`DB_MIGRATION_PASSWORD`, `API_DOCS_TOKEN` and `MAIL_PASS` are feature secrets. Their enablement is
 explicit: `STORAGE_PROVIDER=s3|r2`, `MAIL_TRANSPORT=smtp`,
 `ENABLE_API_DOCS=true`, and `CZ_SECRET_BACKUP_ENABLED=1` (default). When a
 feature is enabled, its file is mandatory in required mode even if its `*_FILE`
 variable is empty. A disabled feature needs no file; `CZ_SECRET_BACKUP_ENABLED=0`
-is the explicit backup opt-out. `SUPER_ADMIN_PASSWORD` is a one-time bootstrap
-secret loaded only through `with-bootstrap-secrets.sh` with
-`CZ_BOOTSTRAP_MODE=1`; it is not a backend startup requirement.
+is the explicit backup opt-out. `DB_MIGRATION_PASSWORD` is required when
+`DB_MIGRATION_USER` is set; both must be configured together. The backend
+entrypoint unsets the migration password, its file path and descriptor before
+starting the application server, so only the migration runner receives it.
+`SUPER_ADMIN_PASSWORD` is a one-time bootstrap secret loaded only through
+`with-bootstrap-secrets.sh` with `CZ_BOOTSTRAP_MODE=1`; it is not a backend
+startup requirement.
 
 The host/preflight path and the in-container path are distinct:
 `COURTZON_SECRET_ROOT` is the host directory used for mounts and host
@@ -527,10 +545,11 @@ is still `${COURTZON_SECRET_ROOT}/<service>`; the container path is
 `/run/secrets`.
 
 In required mode (`CZ_REQUIRE_FILE_SECRETS=1`) the loader rejects direct secret
-variables by name, including `SESSION_SECRET`, `DB_PASSWORD`, `REDIS_PASSWORD`,
-Paymob private keys, `METRICS_TOKEN`, optional feature secrets,
-`MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `GRAFANA_PASSWORD`,
-`SUPER_ADMIN_PASSWORD`, `JWT_SECRET` and `SECRET_KEY`. Use `*_FILE` only.
+variables by name, including `SESSION_SECRET`, `DB_PASSWORD`,
+`DB_MIGRATION_PASSWORD`, `REDIS_PASSWORD`, Paymob private keys,
+`METRICS_TOKEN`, optional feature secrets, `MYSQL_ROOT_PASSWORD`,
+`MYSQL_PASSWORD`, `GRAFANA_PASSWORD`, `SUPER_ADMIN_PASSWORD`, `JWT_SECRET` and
+`SECRET_KEY`. Use `*_FILE` only.
 Direct values must be removed from Coolify/.env before required mode is enabled.
 MySQL and Redis startup wrappers also reject direct `MYSQL_ROOT_PASSWORD` /
 `REDIS_PASSWORD` in required mode; Prometheus, Grafana and Frontend still rely
@@ -690,10 +709,17 @@ COURTZON_SECRET_ROOT=/etc/courtzon/secrets   # host/preflight root
 COURTZON_CONTAINER_SECRET_ROOT=/run/secrets # in-container root for CLI validation
 CZ_REQUIRE_FILE_SECRETS=1
 MYSQL_ROOT_PASSWORD_FILE=/run/secrets/root_password
+# CZ-035 least-privilege database identities:
+DB_USER=courtzon_app
+DB_MIGRATION_USER=courtzon_migration
+DB_MIGRATION_PASSWORD_FILE=/run/secrets/db_migration_password
+DB_BACKUP_USER=courtzon_backup
+DB_BACKUP_PASSWORD_FILE=/run/secrets/db_backup_password
+# Trusted reverse-proxy network only; never true.
+TRUST_PROXY=172.16.2.0/24
 # Feature paths (required only when the feature is enabled):
 # S3_SECRET_KEY_FILE=/run/secrets/s3_secret_key
 # BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/backup_encryption_key
-# DB_BACKUP_PASSWORD_FILE=/run/secrets/db_backup_password
 # API_DOCS_TOKEN_FILE=/run/secrets/api_docs_token
 # MAIL_PASS_FILE=/run/secrets/mail_pass
 # SUPER_ADMIN_PASSWORD_FILE=/run/secrets/super_admin_password (bootstrap only)
@@ -701,8 +727,8 @@ MYSQL_ROOT_PASSWORD_FILE=/run/secrets/root_password
 ```
 
 Remove the runtime secret values from Coolify's shared environment once the
-files are in place: `SESSION_SECRET`, `DB_PASSWORD`, `REDIS_PASSWORD`,
-`MYSQL_ROOT_PASSWORD`, `PAYMOB_API_KEY`, `PAYMOB_SECRET`,
+files are in place: `SESSION_SECRET`, `DB_PASSWORD`, `DB_MIGRATION_PASSWORD`,
+`REDIS_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `PAYMOB_API_KEY`, `PAYMOB_SECRET`,
 `PAYMOB_HMAC_SECRET`, `PAYMOB_PUBLIC_KEY`, `PAYMOB_MERCHANT_ID`,
 `METRICS_TOKEN`, `S3_SECRET_KEY`, `BACKUP_ENCRYPTION_KEY`,
 `DB_BACKUP_PASSWORD`, `API_DOCS_TOKEN`, `MAIL_PASS`, `GRAFANA_PASSWORD`,
@@ -710,14 +736,19 @@ files are in place: `SESSION_SECRET`, `DB_PASSWORD`, `REDIS_PASSWORD`,
 
 `JWT_SECRET` and `SECRET_KEY` have no active internal consumer and must not be
 described as required. `GRAFANA_PASSWORD` is legacy; Grafana uses
-`GF_SECURITY_ADMIN_PASSWORD__FILE`. The Compose MySQL service now explicitly
-sets `MYSQL_USER` and `MYSQL_PASSWORD` to empty, so an injected pair cannot
-create an application DB user. `DB_USER=root` remains temporary; least-privilege
-is a separate database phase.
+`GF_SECURITY_ADMIN_PASSWORD__FILE`. The Compose MySQL service explicitly sets
+`MYSQL_USER` and `MYSQL_PASSWORD` to empty, so an injected pair cannot create an
+application DB user.
 
-`DB_USER=root` is a temporary owner-approved state. Least-privilege DB user
-separation is a separate, explicitly authorized database phase and is not
-completed by this secret-isolation work.
+**CZ-035 least-privilege database accounts:** `database/scripts/setup-db-users.sql`
+and `backend/scripts/setup-db-users.sql` are identical. Provision four accounts
+with unique passwords written to the files above: `courtzon_app` (DML only),
+`courtzon_migration` (DDL/DML for migrations only), `courtzon_backup` (dump
+privileges) and `courtzon_readonly` (SELECT/SHOW VIEW; host-only credential).
+`courtzon_app` must never hold DDL privileges; the migration runner uses
+`DB_MIGRATION_USER`/`DB_MIGRATION_PASSWORD_FILE` and the entrypoint removes that
+credential before starting the app server. `DB_USER=root` is retired and must not
+be used in production.
 
 **Independent backend commands:** the main entrypoint loads all files before
 starting the server. Commands invoked separately inside the backend image must

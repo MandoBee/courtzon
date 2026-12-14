@@ -409,20 +409,24 @@ The following indexes are crucial for performance (created by schema baseline):
 
 ## Database Users & Permissions
 
-Four database users are defined in `database/scripts/setup-db-users.sql`:
+Four database users are defined in `database/scripts/setup-db-users.sql` and its identical copy `backend/scripts/setup-db-users.sql` (CZ-035):
 
 | User | Privileges | Purpose |
 |---|---|---|
-| `courtzon_app` | Full DML + DDL on app DB | Application runtime user |
-| `courtzon_migrator` | Schema change permissions | Migration script execution |
-| `courtzon_backup` | SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER | Database backups |
-| `courtzon_readonly` | SELECT, SHOW VIEW | Monitoring, reporting, analytics |
+| `courtzon_app` | DML only: SELECT, INSERT, UPDATE, DELETE on `courtzon_v3.*` | Application runtime user (`DB_USER`) |
+| `courtzon_migration` | DML + DDL/routines/triggers/events/views on `courtzon_v3.*` | Migration script execution (`DB_MIGRATION_USER`) |
+| `courtzon_backup` | PROCESS, SHOW_ROUTINE globally; SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER on `courtzon_v3.*` | Database backups (`DB_BACKUP_USER`) |
+| `courtzon_readonly` | SELECT, SHOW VIEW on `courtzon_v3.*` | Monitoring, reporting, analytics |
 
-All users require SSL (`REQUIRE SSL`). Set strong passwords after creation:
+All users require SSL (`REQUIRE SSL`). Set strong unique passwords after creation
+and store them only in the per-service secret files (production uses
+`/run/secrets/db_password` and `/run/secrets/db_migration_password`; the
+read-only credential is stored host-side outside the backend mount). Never leave
+the `CHANGE_ME_*` placeholders active:
 
 ```bash
 mysql -u root -p < database/scripts/setup-db-users.sql
-# Then ALTER USER for passwords
+# Then ALTER USER for each account with a unique strong password
 ```
 
 ## MySQL Server Configuration

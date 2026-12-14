@@ -77,6 +77,7 @@ test('Optional backend secret paths are opt-in, not literal secret values', () =
     'S3_SECRET_KEY_FILE',
     'BACKUP_ENCRYPTION_KEY_FILE',
     'DB_BACKUP_PASSWORD_FILE',
+    'DB_MIGRATION_PASSWORD_FILE',
     'API_DOCS_TOKEN_FILE',
     'MAIL_PASS_FILE',
     'SUPER_ADMIN_PASSWORD_FILE',
@@ -209,8 +210,12 @@ test('CLI wrappers delegate the secret handoff to buildCliChildEnv', () => {
     const text = readFileSync(rel, 'utf8');
     assert.match(text, /buildCliChildEnv\(/);
     assert.match(text, /--check-secrets-only/);
-    assert.match(text, /keys:\s*\['DB_PASSWORD'\]/);
+    assert.match(text, /keys:\s*\[/);
   }
+  const migrate = readFileSync('backend/scripts/migrate.js', 'utf8');
+  assert.match(migrate, /keys:\s*\[identity\.passwordKey\]/);
+  const seed = readFileSync('backend/scripts/seed.js', 'utf8');
+  assert.match(seed, /keys:\s*\['DB_PASSWORD'\]/);
   const keys = readFileSync('backend/scripts/secret-env-keys.js', 'utf8');
   assert.match(keys, /CZ_REQUIRE_FILE_SECRETS === '1'/);
   assert.match(keys, /delete env\[key\]/);
