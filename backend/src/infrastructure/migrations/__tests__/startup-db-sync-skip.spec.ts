@@ -60,9 +60,11 @@ function runBlock(options: RunOptions = {}): RunResult {
     const callLog = join(runDir, 'calls.log');
     const scriptPath = join(runDir, 'block.sh');
 
-    // Replace only the real CLI assignment with a recording stub. All shipped
-    // entrypoint lines are executed exactly as they appear between sentinels.
-    const localBlock = block.replace(/^_MYSQL=.*$/m, '_MYSQL=cz_mock_mysql');
+    // Replace only the real migration-client definition with a recording stub.
+    // All other shipped entrypoint lines are executed as they appear between sentinels.
+    const localBlock = block
+      .replace(/^[ \t]*_MIGRATION_MYSQL\(\) \{[\s\S]*?^[ \t]*\}[ \t]*\r?\n/m, '')
+      .replace(/^_MYSQL=.*$/m, '');
 
     const script = [
       'set -e',
@@ -101,6 +103,7 @@ cz_mock_mysql() {
 `,
       // Stubbed canonical runner: records the invocation; never spawns Node.
       'node() { printf "node %s\\n" "$*" >> "$CZ_CALL_LOG"; }',
+      '_MIGRATION_MYSQL() { cz_mock_mysql "$@"; }',
       localBlock,
       '',
     ].join('\n');

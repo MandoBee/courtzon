@@ -2,8 +2,8 @@
 // CZ-022 / B36 — Docker entrypoint fresh-boot stamping (NO DATABASE).
 //
 // Executes the REAL stamping block extracted from backend/docker-entrypoint.sh
-// between its CZ-022 sentinels, against a mocked `_MYSQL` client and the REAL
-// migration-guard.sh. No DB connection, no SQL operation, no Docker command.
+// between its CZ-022 sentinels, against a mocked `_MIGRATION_MYSQL` client and
+// the REAL migration-guard.sh. No DB connection, no SQL operation, no Docker command.
 //
 // The mock records every SQL statement the entrypoint would send and returns
 // canned `COUNT(*)` / provenance values, which makes provenance, coverage vs
@@ -103,11 +103,12 @@ function runBlock(options: RunOptions = {}): RunResult {
         'set -e',
         `source "${bashPath(GUARD_SCRIPT)}"`,
         'DB_NAME=cz022_stub',
-        '_MYSQL=cz_mock_mysql',
         `CZ_CALL_LOG="${bashPath(callLog)}"`,
         `CZ_COUNTS="${bashPath(countsFile)}"`,
         `CZ_PROVENANCE="${options.provenance ?? `${baselineContentHash}|content_sha256`}"`,
         MYSQL_STUB,
+        '_MYSQL() { cz_mock_mysql "$@"; }',
+        '_MIGRATION_MYSQL() { cz_mock_mysql "$@"; }',
         localBlock,
         '',
       ].join('\n'),
