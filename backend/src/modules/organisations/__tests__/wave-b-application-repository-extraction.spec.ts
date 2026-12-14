@@ -206,6 +206,15 @@ describe('subscription lifecycle repository', () => {
     expect(sql).toContain('FOR UPDATE');
   });
 
+  it('expires only active subscriptions whose end_date is before today', async () => {
+    const execute = vi.fn(async () => [[], []]);
+    await subscriptionLifecycleRepository.findExpiringSubscriptions({ execute } as any);
+    const [sql] = execute.mock.calls[0];
+    expect(sql).toContain("s.subscription_status = 'active'");
+    expect(sql).toContain('s.end_date < CURDATE()');
+    expect(sql).not.toContain('s.end_date > CURDATE()');
+  });
+
   it('marks reminders atomically and returns the affected-row result', async () => {
     const execute = vi.fn(async () => [{ affectedRows: 1 }, []]);
     const result = await subscriptionLifecycleRepository.markExpiryReminder(

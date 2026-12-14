@@ -40,7 +40,7 @@ export const subscriptionLifecycleRepository = {
               COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.plan_snapshot, '$.planName')), sp.plan_name, 'Unknown') as plan_name
        FROM organisation_subscriptions s
        LEFT JOIN subscription_plans sp ON sp.id = s.plan_id
-       WHERE s.subscription_status = 'active' AND s.end_date IS NOT NULL AND s.end_date > CURDATE()
+       WHERE s.subscription_status = 'active' AND s.end_date IS NOT NULL AND s.end_date < CURDATE()
          -- A scheduled renewal already secures the next period: the expiry
          -- reminders for the current period are no longer actionable.
          AND NOT EXISTS (
