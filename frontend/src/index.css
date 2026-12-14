@@ -151,7 +151,7 @@
   --navbar-border-color: var(--color-border);
 }
 
-.dark {
+html.dark {
   --color-primary: #10B981;
   --color-primary-dark: #059669;
   --color-primary-light: #34D399;
