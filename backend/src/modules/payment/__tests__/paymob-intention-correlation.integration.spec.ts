@@ -135,8 +135,8 @@ describe('Paymob booking_prepare correlation + expiry safety', () => {
     const [res] = await pool.execute<RowData>(
       `INSERT INTO payment_transactions (user_id, booking_id, reference_id, idempotency_key, reference_type, payment_method, gateway_provider,
         gateway_reference, amount, currency, payment_status, gateway_response, aggregate_version, created_at, updated_at)
-       VALUES (?, NULL, NULL, ?, 'booking_prepare', 'card', 'paymob', ?, 400, 'EGP', 'pending', ?, 1, NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 10 MINUTE)`,
-      [userId, prepareId, intentionOrderId,
+       VALUES (?, NULL, ?, ?, 'booking_prepare', 'card', 'paymob', ?, 400, 'EGP', 'pending', ?, 1, NOW() - INTERVAL 10 MINUTE, NOW() - INTERVAL 10 MINUTE)`,
+      [userId, Number(`88${Date.now().toString().slice(-11)}`), prepareId, intentionOrderId,
        JSON.stringify({
          id: intentionId,
          intention_order_id: Number(intentionOrderId),

@@ -140,10 +140,18 @@ the existing financial state is preserved.
 
 ## Sandbox Test Cards
 
-| Result | Card Number | Expiry | CVV |
-|--------|-------------|--------|-----|
-| Success | 4987654321098769 | 12/28 | 123 |
-| Failure | 4111111111111111 | 12/28 | 123 |
+Current Paymob Test Credentials documentation (updated 2026-06-01,
+`https://developers.paymob.com/paymob-docs/need-help/setup-guides/test-credentials`):
+
+| Network | Card Number | Expiry | CVV |
+|---------|-------------|--------|-----|
+| Mastercard | 5123456789012346 | 01/39 | 123 |
+| Mastercard | 5123450000000008 | 01/39 | 123 |
+| Visa | 4111111111111111 | 01/39 | 123 |
+
+The legacy Visa card `4987654321098769` (`12/28`) is no longer listed by Paymob; a
+2026-12-14 Sandbox attempt returned `AUTHENTICATION_NOT_SUPPORTED` for it.
+Sandbox Mobile Wallet test number: `01010101010` (MPIN `123456`, OTP `123456`).
 
 ## Payment URL
 

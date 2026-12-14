@@ -159,7 +159,8 @@ describe('BookingDataRepository — prepare linkage and refund semantics', () =>
 
     const link = await repo.linkPreparePaymentByCachedId(100, 321);
     expect((link as any).affectedRows).toBe(1);
-    expect(h.execute.mock.calls[0][1]).toEqual([100, 321]);
+    expect(normalise(h.execute.mock.calls[0][0] as string)).toContain('reference_id = ?');
+    expect(h.execute.mock.calls[0][1]).toEqual([100, 100, 321]);
 
     const status = await repo.findPaymentStatusById(321);
     expect(status).toEqual([{ id: 321, payment_status: 'paid' }]);
@@ -169,10 +170,11 @@ describe('BookingDataRepository — prepare linkage and refund semantics', () =>
   it('falls back to the newest unlinked prepare payment for the same user', async () => {
     await repo.linkPreparePaymentByUser(100, 42);
     const [sql, binds] = h.execute.mock.calls[0] as [string, unknown[]];
+    expect(normalise(sql)).toContain('reference_id = ?');
     expect(normalise(sql)).toContain(
       'WHERE user_id = ? AND reference_type = \'booking_prepare\' AND booking_id IS NULL ORDER BY id DESC LIMIT 1',
     );
-    expect(binds).toEqual([100, 42]);
+    expect(binds).toEqual([100, 100, 42]);
   });
 
   it('adds FOR UPDATE only when a transaction connection is supplied', async () => {

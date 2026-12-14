@@ -59,8 +59,12 @@ export const processPaymentHandler: CommandHandler<Command, ProcessPaymentResult
       paymentId: p.paymentId,
       aggregateVersion: transition.newVersion,
       referenceType: (payment as any).reference_type,
-      // Same referenceId precedence as _processPaymentOutcome (payment.service).
-      referenceId: (payment as any).reference_id || (payment as any).order_id || (payment as any).booking_id || null,
+      // Same referenceId precedence as _processPaymentOutcome (payment.service):
+      // linked booking payments must address the booking row, not the transient
+      // booking_prepare operation reference that was stored in reference_id.
+      referenceId: (payment as any).reference_type === 'booking' && (payment as any).booking_id
+        ? (payment as any).booking_id
+        : (payment as any).reference_id || (payment as any).order_id || (payment as any).booking_id || null,
       amount: Number((payment as any).amount),
       paymentMethod: (payment as any).payment_method || 'card',
       currency: (payment as any).currency_code || 'EGP',

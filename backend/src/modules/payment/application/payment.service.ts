@@ -904,7 +904,9 @@ export class PaymentService {
         const updateResult = await paymentStatusRepository.cancelPending(transaction.id, newStatus, conn);
         if (updateResult.affectedRows > 0) {
           log.info({ traceId, txnId: transaction.id, status: newStatus }, 'Payment cancelled/expired via webhook');
-          const refId = transaction.reference_id || transaction.order_id || transaction.booking_id || null;
+          const refId = transaction.reference_type === 'booking' && transaction.booking_id
+            ? transaction.booking_id
+            : transaction.reference_id || transaction.order_id || transaction.booking_id || null;
           const eventName = newStatus === 'cancelled' ? 'payment:cancelled-event' as const : 'payment:expired-event' as const;
           await eventBusV2.emit(eventName, {
             paymentId: transaction.id,
@@ -1243,7 +1245,9 @@ export class PaymentService {
     //      notification engine, socket publisher) after commit — no nested hook nesting.
     const freshRows = await paymentStatusRepository.findOutcomeProjection(transaction.id, conn);
     const fresh = (freshRows as any[])[0] || transaction;
-    const refId = fresh.reference_id || fresh.order_id || fresh.booking_id || null;
+    const refId = fresh.reference_type === 'booking' && fresh.booking_id
+      ? fresh.booking_id
+      : fresh.reference_id || fresh.order_id || fresh.booking_id || null;
     const commonMeta = {
       gatewayRef,
       userId: fresh.user_id,
@@ -2685,7 +2689,9 @@ export class PaymentService {
             );
             return;
           }
-          const refId = ptx.reference_id || ptx.order_id || ptx.booking_id || null;
+          const refId = ptx.reference_type === 'booking' && ptx.booking_id
+            ? ptx.booking_id
+            : ptx.reference_id || ptx.order_id || ptx.booking_id || null;
           await eventBusV2.emit('payment:expired-event', {
             paymentId: ptx.id,
             userId: ptx.user_id,

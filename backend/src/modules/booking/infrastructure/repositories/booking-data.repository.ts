@@ -255,9 +255,9 @@ export class BookingDataRepository {
 
   async linkPreparePaymentByCachedId(bookingId: number, paymentId: number): Promise<RowData> {
     const [rows] = await this.pool.execute<RowData>(
-      `UPDATE payment_transactions SET booking_id = ?, reference_type = 'booking'
+      `UPDATE payment_transactions SET booking_id = ?, reference_id = ?, reference_type = 'booking'
        WHERE id = ? AND reference_type = 'booking_prepare' AND booking_id IS NULL`,
-      [bookingId, paymentId],
+      [bookingId, bookingId, paymentId],
     );
     return rows;
   }
@@ -272,10 +272,10 @@ export class BookingDataRepository {
 
   async linkPreparePaymentByUser(bookingId: number, userId: number): Promise<RowData> {
     const [rows] = await this.pool.execute<RowData>(
-      `UPDATE payment_transactions SET booking_id = ?, reference_type = 'booking'
+      `UPDATE payment_transactions SET booking_id = ?, reference_id = ?, reference_type = 'booking'
        WHERE user_id = ? AND reference_type = 'booking_prepare' AND booking_id IS NULL
        ORDER BY id DESC LIMIT 1`,
-      [bookingId, userId],
+      [bookingId, bookingId, userId],
     );
     return rows;
   }
