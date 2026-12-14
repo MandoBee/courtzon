@@ -926,7 +926,8 @@ export class TournamentService {
 
     // ── Registration deadline must precede the tournament start date ──
     if (effective.registration_closes != null && effective.start_date != null) {
-      const closes = new Date(effective.registration_closes instanceof Date ? effective.registration_closes : String(effective.registration_closes));
+      const rawCloses: unknown = effective.registration_closes;
+      const closes = rawCloses instanceof Date ? rawCloses : new Date(String(rawCloses));
       const start = new Date(`${dateOnly(effective.start_date)}T00:00:00`);
       if (Number.isNaN(closes.getTime()) || Number.isNaN(start.getTime())) {
         throw new ConflictError('Invalid registration deadline or start date', ErrorCodes.TOURNAMENT_INVALID_SCHEDULE);
