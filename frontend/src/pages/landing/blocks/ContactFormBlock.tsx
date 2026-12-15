@@ -191,10 +191,13 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="cz-form-label">{t('auth.register.country')} *</label>
+              <label htmlFor="contact-country" className="cz-form-label">{t('auth.register.country')} *</label>
               <select
+                id="contact-country"
                 {...register('countryId', { valueAsNumber: true })}
                 className="cz-form-input w-full"
+                aria-invalid={errors.countryId ? true : undefined}
+                aria-describedby={errors.countryId ? 'contact-country-error' : undefined}
               >
                 <option value="">{t('common.select_country')}</option>
                 {countries.map((c) => (
@@ -204,7 +207,7 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
                 ))}
               </select>
               {errors.countryId && (
-                <p className="mt-1 text-sm text-[var(--color-danger)]">{errors.countryId.message}</p>
+                <p id="contact-country-error" className="mt-1 text-sm text-[var(--color-danger)]">{errors.countryId.message}</p>
               )}
             </div>
             <Controller
@@ -223,8 +226,14 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
           </div>
 
           <div>
-            <label className="cz-form-label">{t('landing.contact.subject')}</label>
-            <select {...register('subject')} className="cz-form-input w-full">
+            <label htmlFor="contact-subject" className="cz-form-label">{t('landing.contact.subject')}</label>
+            <select
+              id="contact-subject"
+              {...register('subject')}
+              className="cz-form-input w-full"
+              aria-invalid={errors.subject ? true : undefined}
+              aria-describedby={errors.subject ? 'contact-subject-error' : undefined}
+            >
               <option value="">{t('landing.contact.select_subject')}</option>
               {options?.generalSubjects?.map((s) => (
                 <option key={s.value} value={s.value}>{s.label}</option>
@@ -232,7 +241,7 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
               <option value="other">{t('landing.contact.other')}</option>
             </select>
             {errors.subject && (
-              <p className="mt-1 text-sm text-[var(--color-danger)]">{errors.subject.message}</p>
+              <p id="contact-subject-error" className="mt-1 text-sm text-[var(--color-danger)]">{errors.subject.message}</p>
             )}
           </div>
 
@@ -245,30 +254,35 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
           )}
 
           <div>
-            <label className="cz-form-label">{t('landing.contact.message')}</label>
+            <label htmlFor="contact-message" className="cz-form-label">{t('landing.contact.message')}</label>
             <textarea
+              id="contact-message"
               rows={6}
               {...register('message')}
               className="cz-form-input w-full resize-y"
               placeholder={t('landing.contact.message_placeholder')}
+              aria-invalid={errors.message ? true : undefined}
+              aria-describedby={errors.message ? 'contact-message-error' : undefined}
             />
             {errors.message && (
-              <p className="mt-1 text-sm text-[var(--color-danger)]">{errors.message.message}</p>
+              <p id="contact-message-error" className="mt-1 text-sm text-[var(--color-danger)]">{errors.message.message}</p>
             )}
           </div>
 
           <div>
-            <label className="cz-form-label">{t('landing.contact.attachments')}</label>
+            <label htmlFor="contact-attachments" className="cz-form-label">{t('landing.contact.attachments')}</label>
             <input
+              id="contact-attachments"
               ref={fileInputRef}
               type="file"
               multiple
               accept={acceptTypes}
               onChange={onFileChange}
               disabled={files.length >= maxFiles}
+              aria-describedby="contact-attachments-hint"
               className="block w-full text-sm text-[var(--color-text-muted)] file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-[var(--color-primary-bg)] file:text-[var(--color-primary)] hover:file:opacity-90"
             />
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+            <p id="contact-attachments-hint" className="mt-1 text-xs text-[var(--color-text-muted)]">
               {options?.acceptedFileTypesLabel ||
                 'JPEG, PNG, WebP, GIF, HEIC, or PDF (max 5 files, 5 MB each)'}
             </p>
@@ -291,15 +305,21 @@ export default function ContactFormBlock({ title, subtitle }: ContactFormBlockPr
           </div>
 
           <div>
-            <label className="cz-form-label">{t('landing.contact.referral_source')} *</label>
-            <select {...register('referralSource')} className="cz-form-input w-full">
+            <label htmlFor="contact-referral-source" className="cz-form-label">{t('landing.contact.referral_source')} *</label>
+            <select
+              id="contact-referral-source"
+              {...register('referralSource')}
+              className="cz-form-input w-full"
+              aria-invalid={errors.referralSource ? true : undefined}
+              aria-describedby={errors.referralSource ? 'contact-referral-source-error' : undefined}
+            >
               <option value="">{t('landing.contact.select_referral')}</option>
               {options?.referralSources?.map((r) => (
                 <option key={r.value} value={r.value}>{r.label}</option>
               ))}
             </select>
             {errors.referralSource && (
-              <p className="mt-1 text-sm text-[var(--color-danger)]">{errors.referralSource.message}</p>
+              <p id="contact-referral-source-error" className="mt-1 text-sm text-[var(--color-danger)]">{errors.referralSource.message}</p>
             )}
           </div>
 
