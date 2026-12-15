@@ -51,6 +51,7 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: backend
       - name: Run fresh migration then seed
+        working-directory: backend
         run: |
           node scripts/migrate.js --fresh --confirm-destructive-fresh
           node scripts/seed.js
@@ -66,7 +67,7 @@ jobs:
       - name: Verify required tables exist
         run: |
           TABLES=$(mysql -h 127.0.0.1 -u root -ptest_root courtzon_v2_test -e "SHOW TABLES;" 2>/dev/null | tail -n+2)
-          REQUIRED="app_settings users roles permissions organizations branches sports courts bookings payments feature_flags languages countries"
+          REQUIRED="app_settings users roles permissions organisations branches sports resources bookings payment_transactions feature_flags languages countries"
           MISSING=""
           for t in $REQUIRED; do
             echo "$TABLES" | grep -q "^$t$" || MISSING="$MISSING $t"
@@ -90,6 +91,7 @@ jobs:
           fi
           echo "Seed data verified."
       - name: Validate idempotency (re-run migration)
+        working-directory: backend
         run: node scripts/migrate.js
         env:
           DB_HOST: 127.0.0.1

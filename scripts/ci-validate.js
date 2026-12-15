@@ -401,7 +401,15 @@ console.log('\n14. Role Template Parity (rbac .ts ↔ scripts .mjs)');
 
 // `file://${windowsPath}` is not a valid file URL (it produces
 // `file://C:\…` and emits a Vite SSR warning). Convert via the URL helper.
+// `pathToFileURL` is platform-specific: on Linux it treats `C:\repo\x` as a
+// RELATIVE path and produces `file:///<cwd>/C:%5Crepo%5Cx`, which is invalid for
+// a caller (or CI leg) that passes a Windows absolute path. Normalise an
+// absolute Windows drive path explicitly so the helper is platform-independent.
 export function moduleFileUrl(filePath) {
+  if (/^[A-Za-z]:[\\/]/.test(filePath)) {
+    const normalized = filePath.replace(/\\/g, '/');
+    return `file:///${encodeURI(normalized).replace(/\?/g, '%3F').replace(/#/g, '%23')}`;
+  }
   return pathToFileURL(filePath).href;
 }
 

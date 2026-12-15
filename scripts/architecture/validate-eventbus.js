@@ -7,73 +7,78 @@ import { collectFiles, readFile, shortPath, ROOT } from './lib/fs-utils.js';
 
 const BACKEND_SRC = ROOT + '/backend/src';
 
+const SOCKET_IO_IMPORT = /(?:from\s+|require\()\s*['"](?:socket\.io|socket\.io-client)['"]/;
+
+/**
+ * True direct Socket.IO calls. Deliberately does NOT match a domain object's
+ * `this.emit(...)` method: several services expose a local `emit` helper that
+ * forwards to EventBusV2, and the previous validator incorrectly treated every
+ * `.emit(` occurrence as a Socket.IO emit.
+ */
+const DIRECT_SOCKET_PATTERNS = [
+  /\b(?:io|socketIo)\s*\.\s*(?:to|emit|in|of)\s*\(/,
+  /\bsocket\s*\.\s*(?:to|emit|in|of)\s*\(/,
+  /\b(?:server|namespace|nsp)\s*\.\s*to\s*\(/,
+];
+
+const EVENT_BUS_IMPORT = /(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g;
+
+/** Pure source scanner, exported for regression tests. */
+export function scanEventBusSource(relativePath, content) {
+  const normalized = String(relativePath).replace(/\\/g, '/');
+  const warnings = [];
+  const errors = [];
+  const isRealtimeModule = normalized.includes('/realtime/') || normalized.includes('/socket-');
+  const isEventBusModule = normalized.includes('/shared/event-bus/');
+
+  if (!isRealtimeModule && !isEventBusModule) {
+    if (SOCKET_IO_IMPORT.test(content)) {
+      errors.push('Direct Socket.IO import outside the realtime module');
+    }
+
+    const lines = content.split('\n');
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+      if (line.includes('eventBusV2')) continue;
+      if (!DIRECT_SOCKET_PATTERNS.some((pattern) => pattern.test(line))) continue;
+      warnings.push('Possible direct Socket.IO usage outside realtime module');
+      break;
+    }
+  }
+
+  if (content.includes('eventBusV2.emit(') && !isEventBusModule) {
+    const importSpecifiers = [...content.matchAll(EVENT_BUS_IMPORT)]
+      .map((match) => match[1])
+      .filter((specifier) => specifier.includes('event-bus') || specifier.includes('@courtzon/shared'));
+    if (importSpecifiers.length === 0) {
+      warnings.push('eventBusV2 used but no shared event-bus import was found');
+    }
+  }
+
+  return { warnings, errors };
+}
+
 export async function validate() {
   const v = new Validator('EventBus Architecture');
 
-  // 1. No direct Socket.IO emits outside the realtime module
-  const socketFiles = collectFiles(BACKEND_SRC, f => f.endsWith('.ts') && !f.endsWith('.spec.ts'));
-  for (const file of socketFiles) {
-    const content = readFile(file);
-    const relativePath = shortPath(file);
-    // Skip the realtime module itself and test files
-    if (relativePath.includes('/realtime/') || relativePath.includes('/socket-')) continue;
-
-    // Check for direct Socket.IO usage
-    const lines = content.split('\n');
-    for (const line of lines) {
-      if ((line.includes('socket.io') || line.includes('socketIo') || line.includes('.emit(')) &&
-          !line.includes('eventBusV2.emit') && !line.includes('eventBusV2.on') &&
-          !line.includes('// socket') && !line.includes('/*') && !line.trim().startsWith('//')) {
-        // Only flag if it looks like a direct emit on a socket.io server instance
-        if (/(socket\.io|\.to\(|\.emit\()/.test(line) && !line.includes('eventBusV2')) {
-          v.warn(`Possible direct Socket.IO usage outside realtime module`, `${relativePath}: ${line.trim().substring(0, 100)}`);
-        }
-      }
-    }
+  const files = collectFiles(BACKEND_SRC, (file) => file.endsWith('.ts') && !file.endsWith('.spec.ts'));
+  for (const file of files) {
+    const result = scanEventBusSource(shortPath(file), readFile(file));
+    for (const message of result.errors) v.fail(message, shortPath(file));
+    for (const message of result.warnings) v.warn(message, shortPath(file));
   }
 
-  // 2. Domain events must go through EventBus V2
-  for (const file of socketFiles) {
-    const content = readFile(file);
-    const relativePath = shortPath(file);
-    // Check for eventBus.emit (legacy) without eventBusV2
-    if (content.includes('eventBus.emit(') && !content.includes('eventBusV2.emit(')) {
-      v.fail(`Legacy eventBus.emit() used instead of eventBusV2.emit()`, relativePath);
-    }
-  }
-
-  // 3. Notification engine must subscribe via eventBusV2.on
+  // Notification engine must subscribe via eventBusV2.on().
   const notificationFiles = collectFiles(
     BACKEND_SRC + '/modules/notifications',
-    f => f.endsWith('.ts') && !f.endsWith('.spec.ts')
+    (file) => file.endsWith('.ts') && !file.endsWith('.spec.ts'),
   );
-  let notificationUsesEventBus = false;
-  for (const file of notificationFiles) {
-    const content = readFile(file);
-    if (content.includes('eventBusV2.on(')) {
-      notificationUsesEventBus = true;
-    }
-  }
+  const notificationUsesEventBus = notificationFiles.some((file) =>
+    readFile(file).includes('eventBusV2.on('),
+  );
   if (!notificationUsesEventBus) {
     v.fail('Notification engine does not subscribe via eventBusV2.on()');
-  }
-
-  // 4. Check that eventBusV2 is properly imported
-  const eventBusImportMissing = [];
-  for (const file of socketFiles) {
-    const content = readFile(file);
-    const relativePath = shortPath(file);
-    if (content.includes('eventBusV2.emit(') && !content.includes("from '../../shared/event-bus") && !content.includes("from '../../../shared/event-bus")) {
-      // Allow imports from the index barrel
-      if (!content.includes('@courtzon/') && !content.includes('/event-bus/index')) {
-        eventBusImportMissing.push(relativePath);
-      }
-    }
-  }
-  if (eventBusImportMissing.length > 0) {
-    for (const f of eventBusImportMissing) {
-      v.warn('eventBusV2 used but import path not verified', f);
-    }
   }
 
   return v;

@@ -15,7 +15,7 @@ import {
   resetWritePolicy,
   type WritePolicyRegistration,
 } from '../../../e2e/helpers/write-policy.js';
-import { api } from '../../../e2e/scenarios/p6/p6-helpers.js';
+import { api } from '../../../e2e/helpers/write-gated-api.js';
 
 /**
  * B-01 regression suite - P6/C4 write-before-gate.

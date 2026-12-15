@@ -300,9 +300,11 @@ describe('P5-05 Paymob Sandbox lifecycle — refund and refund-state recovery (o
 
     const result = await gateway().refund({ transactionId: '910001', amount: 250.5 } as any);
 
+    // A-1: a body with no affirmative success marker and no refund id is NOT a
+    // definitive failure — the outcome is unknown and the arm must be preserved.
     expect(result.success).toBe(false);
-    expect(result.status).toBe('failed');
-    expect(result.errorMessage).toContain('declined');
+    expect(result.outcome).toBe('unknown');
+    expect(result.status).toBe('pending');
   });
 
   it('recovers a fully refunded state from the filtered transaction lookup', async () => {
@@ -353,7 +355,7 @@ describe('P5-05 Paymob Sandbox lifecycle — transport containment', () => {
       if (url.endsWith('/v1/intention/')) return jsonResponse(intentionResponse());
       if (url.includes('/api/auth/tokens')) return jsonResponse(authTokenResponse());
       if (url.includes('/api/ecommerce/orders/')) return jsonResponse({ id: 810001, paid: true, status: 'paid' });
-      if (url.includes('/void_refund/refund')) return jsonResponse({ id: 770011 });
+      if (url.includes('/void_refund/refund')) return jsonResponse({ id: 770011, success: true });
       if (url.includes('/api/acceptance/transactions')) {
         return jsonResponse({
           results: [

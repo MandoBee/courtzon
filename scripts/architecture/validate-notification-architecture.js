@@ -2,83 +2,135 @@
 // Ensures every notification producer provides a valid action.route destination.
 
 import { Validator } from './lib/reporter.js';
-import { collectFiles, readFile, shortPath, ROOT } from './lib/fs-utils.js';
+import { readFile, shortPath, ROOT } from './lib/fs-utils.js';
 
 const NOTIFICATION_ENGINE = ROOT + '/backend/src/modules/notifications/application/notification-engine.ts';
 
+const DISPATCH_CALL = /\b(?:dispatchToUser|dispatchByRole|dispatchByOrg|dispatchToAll|dispatchByBranch|dispatchByUserIdsBulk)\s*\(/g;
+const EXEMPT_EVENT_BLOCKS = ['system:announcement', 'notification:broadcast'];
+
+/** Scan from `start` (the opening parenthesis) to its matching close, ignoring strings/comments. */
+function findCallEnd(source, start) {
+  let depth = 0;
+  let quote = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = start; i < source.length; i += 1) {
+    const char = source[i];
+    const next = source[i + 1];
+
+    if (inLineComment) {
+      if (char === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (char === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (char === '\\') {
+        i += 1;
+        continue;
+      }
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '(') depth += 1;
+    if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return source.length - 1;
+}
+
+/** Find the nearest preceding `events: [ ... ]` group for a call. */
+function findPrecedingEventBlock(source, callIndex) {
+  const before = source.slice(0, callIndex);
+  const matches = [...before.matchAll(/events\s*:\s*\[/g)];
+  if (matches.length === 0) return '';
+
+  const match = matches[matches.length - 1];
+  const open = before.indexOf('[', match.index);
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < before.length; i += 1) {
+    const char = before[i];
+    if (quote) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '[') depth += 1;
+    if (char === ']') {
+      depth -= 1;
+      if (depth === 0) return before.slice(match.index, i + 1);
+    }
+  }
+  return before.slice(match.index);
+}
+
+/** Pure source scanner, exported for regression tests. */
+export function scanNotificationEngineSource(source) {
+  const warnings = [];
+
+  for (const match of source.matchAll(DISPATCH_CALL)) {
+    const open = source.indexOf('(', match.index);
+    const end = findCallEnd(source, open);
+    const call = source.slice(match.index, end + 1);
+    const eventBlock = findPrecedingEventBlock(source, match.index);
+    if (EXEMPT_EVENT_BLOCKS.some((eventName) => eventBlock.includes(eventName))) continue;
+    if (/\b(?:route|action)\s*:/.test(call)) continue;
+
+    const line = source.slice(0, match.index).split('\n').length;
+    warnings.push(`dispatch call without route/action at line ${line}`);
+  }
+
+  return { warnings };
+}
+
 export async function validate() {
   const v = new Validator('Notification Architecture');
-
   const content = readFile(NOTIFICATION_ENGINE);
   if (!content) {
     v.fail('Cannot read notification-engine.ts');
     return v;
   }
 
-  // 1. Every dispatchToUser call must include action or route
-  const lines = content.split('\n');
-  let inDispatch = false;
-  let hasRoute = false;
-  let dispatchLine = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Detect dispatchToUser calls
-    if (line.includes('dispatchToUser({') || line.includes('dispatchByRole(') || line.includes('dispatchByOrg(')) {
-      inDispatch = true;
-      hasRoute = false;
-      dispatchLine = i + 1;
-    }
-
-    // Detect dispatchToAll
-    if (line.includes('dispatchToAll(')) {
-      inDispatch = true;
-      hasRoute = false;
-      dispatchLine = i + 1;
-    }
-
-    // Check for route or action in the options object
-    if (inDispatch) {
-      if (line.includes('route:') || line.includes('action:')) {
-        hasRoute = true;
-      }
-      // Closing parenthesis of dispatch call
-      if (line.includes('});') || line.includes(');')) {
-        if (inDispatch && !hasRoute) {
-          // System announcements and broadcasts are exempt
-          const block = lines.slice(Math.max(0, i - 5), i + 1).join('\n');
-          if (!block.includes('system:announcement') && !block.includes('notification:broadcast')) {
-            v.warn(`dispatchToUser call without route at line ${dispatchLine}`, shortPath(NOTIFICATION_ENGINE));
-          }
-        }
-        inDispatch = false;
-      }
-    }
+  const result = scanNotificationEngineSource(content);
+  for (const warning of result.warnings) {
+    v.warn(warning, shortPath(NOTIFICATION_ENGINE));
   }
 
-  // 2. Every event group handler must have at least one dispatch call
-  let handlerCount = 0;
-  let handlerHasDispatch = false;
-  for (const line of lines) {
-    if (line.includes('events: [')) {
-      handlerCount++;
-      handlerHasDispatch = false;
-    }
-    if ((line.includes('dispatchToUser') || line.includes('dispatchByRole') || line.includes('dispatchByOrg')) && !line.includes('//')) {
-      handlerHasDispatch = true;
-    }
-  }
-
-  // 3. No hardcoded screen/route maps in frontend
+  // No hardcoded screen/route maps in frontend.
   const frontendRoutes = ROOT + '/frontend/src/utils/notificationRoutes.ts';
   const routesContent = readFile(frontendRoutes);
   if (routesContent) {
-    // Verify the frontend no longer has routing maps
     if (routesContent.includes('SCREEN_MAP') || routesContent.includes('ROUTE_MAP') || routesContent.includes('routeFromEntityType')) {
       v.fail('Frontend still contains routing maps (SCREEN_MAP/ROUTE_MAP/routeFromEntityType)', shortPath(frontendRoutes));
     }
-    // Verify it reads action.route directly
     if (!routesContent.includes('action?.route') && !routesContent.includes('action.route')) {
       v.warn('Frontend getNotificationRoute may not use action.route', shortPath(frontendRoutes));
     }

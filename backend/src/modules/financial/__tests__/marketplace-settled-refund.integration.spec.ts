@@ -174,11 +174,14 @@ describe('Marketplace settled card-refund invariant (approved policy)', () => {
   }
 
   async function insertCardPayment(orderId: number, amount: number): Promise<number> {
+    // PY-01 — the mock gateway has no transaction callback, so seed the provider
+    // TRANSACTION id explicitly (same value as the order reference in this harness).
+    const gatewayReference = `mp_settled_${orderId}_${Date.now()}`;
     const [r] = await pool.execute<mysql.ResultSetHeader>(
       `INSERT INTO payment_transactions
-         (user_id, order_id, reference_type, reference_id, payment_method, gateway_provider, gateway_reference, amount, currency, payment_status, paid_at, trace_id)
-       VALUES (1, ?, 'order', ?, 'card', 'mock', ?, ?, 'EGP', 'paid', NOW(), UUID())`,
-      [orderId, orderId, `mp_settled_${orderId}_${Date.now()}`, amount],
+         (user_id, order_id, reference_type, reference_id, payment_method, gateway_provider, gateway_reference, amount, currency, payment_status, gateway_response, paid_at, trace_id)
+       VALUES (1, ?, 'order', ?, 'card', 'mock', ?, ?, 'EGP', 'paid', ?, NOW(), UUID())`,
+      [orderId, orderId, gatewayReference, amount, JSON.stringify({ paymobTransactionId: gatewayReference })],
     );
     const pid = Number((r as any).insertId);
     paymentIds.push(pid);

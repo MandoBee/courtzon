@@ -59,6 +59,7 @@ jobs:
           DB_PASSWORD: test_root
           NODE_ENV: test
       - name: Run migrations on restored DB
+        working-directory: backend
         run: node scripts/migrate.js
         env:
           DB_HOST: 127.0.0.1

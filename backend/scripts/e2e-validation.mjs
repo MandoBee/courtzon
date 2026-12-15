@@ -27,6 +27,7 @@ const FAIL = '❌';
 const SKIP = '⏭️';
 
 const results = [];
+let adminSessionHash = null;
 
 function record(workflow, step, pass, detail = '') {
   results.push({ workflow, step, pass, detail });
@@ -220,6 +221,7 @@ try {
   const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password: process.env.DB_PASSWORD, database:'courtzon_v3' });
   const adminToken = 'e2e-admin-' + Date.now();
   const hash = crypto.createHash('sha256').update(adminToken).digest('hex');
+  adminSessionHash = hash;
   const rth = crypto.createHash('sha256').update('r-' + Date.now()).digest('hex');
   await pool.execute('INSERT INTO user_sessions (session_token_hash, refresh_token_hash, user_id, ip_address, expires_at) VALUES (?, ?, 1, ?, DATE_ADD(NOW(), INTERVAL 10 MINUTE))', [hash, rth, '127.0.0.1']);
 
@@ -450,17 +452,49 @@ try {
   add({ workflow:'web-vitals', step:'report', status:'fail', detail:e.message });
 }
 
-// Cleanup test data
+// Cleanup test data. This is deliberately scoped to the exact run-created user
+// (unique timestamped email) and the exact synthetic admin session hash created
+// above. It never uses a wildcard, table truncation, or a cross-run predicate,
+// and it runs in one transaction so a partial cleanup cannot leave a misleading
+// "cleaned up" message. A failure is reported instead of being swallowed.
+let cleanupStatus = 'not-run';
 try {
   const mysql = await import('mysql2/promise');
   const pool = createGuardedPool(mysql, { host:'127.0.0.1', port:3307, user:'root', password: process.env.DB_PASSWORD, database:'courtzon_v3' });
-  await pool.execute('DELETE FROM wallet_transactions WHERE wallet_id IN (SELECT id FROM user_wallets WHERE user_id IN (SELECT id FROM users WHERE email = ?))', [testEmail]);
-  await pool.execute('DELETE FROM withdrawal_requests WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
-  await pool.execute('DELETE FROM payment_transactions WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
-  await pool.execute('DELETE FROM user_wallets WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
-  await pool.execute('DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM users WHERE email = ?)', [testEmail]);
-  await pool.execute('DELETE FROM users WHERE email = ?', [testEmail]);
-  await pool.execute('DELETE FROM user_sessions WHERE session_token_hash LIKE ?', ['e2e-admin-%']);
+  const [users] = await pool.execute('SELECT id FROM users WHERE email = ?', [testEmail]);
+  if (!users.length) {
+    cleanupStatus = 'no-run-user';
+  } else {
+    const userId = Number(users[0].id);
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [wallets] = await conn.execute('SELECT id FROM user_wallets WHERE user_id = ?', [userId]);
+      for (const wallet of wallets) {
+        await conn.execute('DELETE FROM wallet_transactions WHERE wallet_id = ?', [Number(wallet.id)]);
+      }
+      await conn.execute('DELETE FROM withdrawal_requests WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM payment_transactions WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM user_wallets WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM user_sessions WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM user_roles WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM player_profiles WHERE user_id = ?', [userId]);
+      await conn.execute('DELETE FROM users WHERE id = ? AND email = ?', [userId, testEmail]);
+      await conn.commit();
+      cleanupStatus = 'committed';
+    } catch (error) {
+      await conn.rollback();
+      cleanupStatus = 'failed';
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+  if (adminSessionHash) {
+    await pool.execute('DELETE FROM user_sessions WHERE session_token_hash = ?', [adminSessionHash]);
+  }
   await pool.end();
-  console.log('\nTest data cleaned up.');
-} catch {}
+  console.log(`\nTest data cleanup: ${cleanupStatus}`);
+} catch (error) {
+  console.warn(`\nTest data cleanup failed: ${error.message}`);
+}

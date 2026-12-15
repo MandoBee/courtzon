@@ -38,18 +38,21 @@ jobs:
   docker-scan:
     name: Docker Image Scan
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
-      - name: Build backend image
-        run: docker build -f backend/Dockerfile -t courtzon-backend:scan .
+      - name: Build ${{ matrix.target }} image
+        run: docker build -f ${{ matrix.target }}/Dockerfile -t courtzon-${{ matrix.target }}:scan .
       - name: Install Trivy
         run: |
           sudo apt-get update
           sudo apt-get install -y wget
           wget https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.deb
           sudo dpkg -i trivy_0.76.2_Linux-64bit.deb
-      - name: Scan backend image with Trivy
-        run: trivy image --severity HIGH,CRITICAL --exit-code 1 courtzon-backend:scan
+      - name: Scan ${{ matrix.target }} image with Trivy
+        run: trivy image --severity HIGH,CRITICAL --exit-code 1 courtzon-${{ matrix.target }}:scan
 
   secrets-scan:
     name: Secrets Detection
@@ -173,5 +176,12 @@ jobs:
           cache-dependency-path: ${{ matrix.dir }}/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: ${{ matrix.dir }}
+      # CZ-042: the frontend has a solution-style tsconfig (files: [] + project
+      # references), so `tsc --noEmit` checks zero files. Each leg now runs its
+      # own command and is guarded, so neither leg can silently skip.
       - run: npx tsc --noEmit
+        if: matrix.dir == 'backend'
+        working-directory: ${{ matrix.dir }}
+      - run: npm run typecheck
+        if: matrix.dir == 'frontend'
         working-directory: ${{ matrix.dir }}

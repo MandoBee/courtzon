@@ -2,7 +2,7 @@ name: Lint
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, fix/courtzon-live-phase1]
   pull_request:
     branches: [master, main]
 
@@ -37,5 +37,24 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npx tsc --noEmit
+      - run: npm run typecheck
       - run: npm run lint:gate
+
+  static-contracts:
+    name: Static Contracts & Architecture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # P7-03: architecture validators and their regression tests. No install
+      # step: the validators and the contract tests are dependency-free Node
+      # scripts, so a missing/renamed file fails here instead of silently
+      # passing.
+      - name: Architecture validators
+        run: node scripts/architecture/validate-all.js
+      - name: Architecture and CI contract tests
+        run: |
+          node --test scripts/architecture/__tests__/*.test.mjs
+          node --test scripts/tests/ci-typecheck-contract.test.mjs scripts/tests/ci-workflow-execution-contract.test.mjs

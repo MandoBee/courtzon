@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, fix/courtzon-live-phase1]
   pull_request:
     branches: [master, main]
 

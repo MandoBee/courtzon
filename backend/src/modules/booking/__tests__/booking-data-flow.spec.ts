@@ -396,7 +396,9 @@ describe('BookingService — card confirmation from prepare', () => {
     await service.confirmBookingFromPrepare({ prepareId: 'prepare-1', paymentId: 321 }, USER_ID);
 
     const linkCall = h.pool.execute.mock.calls.find((c) => String(c[0]).includes('UPDATE payment_transactions SET booking_id'));
-    expect(linkCall?.[1]).toEqual([BOOKING_ID, 321]);
+    // The linkage writes booking_id AND reference_id (both the booking), then
+    // targets the cached payment row: [bookingId, bookingId, paymentId].
+    expect(linkCall?.[1]).toEqual([BOOKING_ID, BOOKING_ID, 321]);
     expect(h.conn.execute.mock.calls.some((c) => String(c[0]).includes('INSERT INTO booking_slots'))).toBe(true);
     expect(h.pool.execute.mock.calls.some((c) => String(c[0]).includes('SELECT timezone FROM branches'))).toBe(true);
     expect(h.pool.execute.mock.calls.some((c) => String(c[0]).includes('SELECT id, payment_status FROM payment_transactions'))).toBe(true);

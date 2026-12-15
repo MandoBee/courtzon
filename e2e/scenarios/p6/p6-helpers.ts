@@ -13,8 +13,12 @@ import { query } from '../../helpers/database';
 import {
   assertWriteAllowed,
   installLocalZeroWritePolicy,
-  requiresWritePolicy,
 } from '../../helpers/write-policy';
+
+// B-01: the write-gated `api()` helper lives in `helpers/write-gated-api` so it
+// can be unit tested without loading Playwright. Re-exported here for existing
+// P6 scenarios.
+export { api } from '../../helpers/write-gated-api';
 
 // B-01: install the local zero-write policy at module load, so every
 // write-capable request below is gated before it is issued. A missing
@@ -57,31 +61,6 @@ export async function loginContext(env: Record<string, string>, key: string): Pr
   const actorId = Number(body.user?.id ?? body.data?.user?.id);
   expect(actorId, `actor id ${key}`).toBe(Number(env[`C7_${key}_ID`]));
   return ctx;
-}
-
-export async function api<T = any>(
-  ctx: APIRequestContext,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; data: T }> {
-  // B-01: enforce the write policy BEFORE the transport is invoked.
-  if (requiresWritePolicy(method)) {
-    assertWriteAllowed(`${String(method).toUpperCase()} ${path}`);
-  }
-  const response = await ctx.fetch(path, {
-    method,
-    data: body === undefined ? undefined : body,
-    headers: { 'Content-Type': 'application/json' },
-  });
-  const text = await response.text();
-  let data: any;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = text;
-  }
-  return { status: response.status(), data: data as T };
 }
 
 export async function db<T = any[]>(sql: string, params: unknown[] = []): Promise<T> {
