@@ -10,7 +10,7 @@ import {
   sortAgeIds,
 } from '../../lib/tournamentEligibility';
 
-vi.mock('../services/api', () => ({
+vi.mock('../../services/api', () => ({
   default: {
     get: vi.fn((url: string) =>
       url === '/player-levels'

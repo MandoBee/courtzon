@@ -4,7 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import EligibilityFormSection, { EMPTY_ELIGIBILITY, type TournamentEligibilityFormValue } from './EligibilityFormSection';
 import EligibilitySummary from './EligibilitySummary';
 
-vi.mock('../services/api', () => ({
+// P7-09: the component imports '../../services/api' (src/services/api); the
+// previous mock path ('../services/api') targeted a non-existent module, so the
+// real axios client ran and the level assertions depended on a live backend.
+vi.mock('../../services/api', () => ({
   default: {
     get: vi.fn((url: string) =>
       url === '/player-levels'
