@@ -31,7 +31,7 @@ const LABELS: Record<string, string> = {
   'admin.dashboard.audit_log': 'Audit Log',
 };
 vi.mock('../../i18n', () => ({ useTranslation: () => ({ t: (key: string) => LABELS[key] ?? key }) }));
-vi.mock('../../components/ui', () => ({ Sparkline: () => <div data-testid="sparkline" /> }));
+vi.mock('../../components/ui/Sparkline', () => ({ Sparkline: () => <div data-testid="sparkline" /> }));
 
 const mockAuth: { user: { permissions: string[]; roles: string[]; fullName: string } | null } = {
   user: { permissions: [], roles: [], fullName: 'QA Accountant' },

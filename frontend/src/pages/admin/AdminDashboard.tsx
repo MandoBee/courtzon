@@ -7,7 +7,7 @@ import { useCan } from '../../hooks/useCan';
 import { canAccessAdminPath } from '../../permissions/adminRoutePermissions';
 import { useTranslation } from '../../i18n';
 import { formatPrice } from '../../utils/currency';
-import { Sparkline } from '../../components/ui';
+import { Sparkline } from '../../components/ui/Sparkline';
 import { ActionCenter } from '../../components/dashboard/ActionCenter';
 import { AdminDataErrorState } from '../../components/ui/AdminDataErrorState';
 import type { ApiData } from '../../types/api';

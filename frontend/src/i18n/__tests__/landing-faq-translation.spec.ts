@@ -6,7 +6,8 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../../services/api', () => ({ default: apiMock }));
 
-import { getRegistryDefaultsMap, translationKeysRegistry, t, useI18nStore } from '../index';
+import { getRegistryDefaultsMap, t, useI18nStore } from '../index';
+import { translationKeysRegistry } from '../translation-keys.registry';
 
 const FAQ_KEY = 'landing.nav.faq';
 const FAQ_EN = 'FAQ';

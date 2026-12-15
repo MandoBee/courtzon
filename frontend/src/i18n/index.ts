@@ -1,17 +1,17 @@
 import { useCallback, type ReactNode } from 'react';
 import { create } from 'zustand';
 import api from '../services/api';
-import { getRegistryDefaultsMap, type TranslationKeyEntry } from './translation-keys.registry';
+import { getGeneratedLocaleDefaults } from './translation-defaults.generated';
 
 export type Locale = string;
 
-const registryDefaults = getRegistryDefaultsMap();
+const registryDefaults = getGeneratedLocaleDefaults('en');
 const localeDefaultsCache: Record<string, Record<string, string>> = { en: registryDefaults };
 
 /** Locale-aware offline fallback; DB-backed bundles always take precedence. */
 function getLocaleDefaults(locale: string): Record<string, string> {
   if (!localeDefaultsCache[locale]) {
-    localeDefaultsCache[locale] = getRegistryDefaultsMap(locale);
+    localeDefaultsCache[locale] = getGeneratedLocaleDefaults(locale);
   }
   return localeDefaultsCache[locale];
 }
@@ -153,9 +153,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   return children;
 }
 
-/** Re-export registry helpers for tooling. */
-export type { TranslationKeyEntry };
-export { getRegistryDefaultsMap, translationKeysRegistry } from './translation-keys.registry';
+/** Registry-compatible helper backed by the compact generated defaults. */
+export function getRegistryDefaultsMap(locale = 'en'): Record<string, string> {
+  return getGeneratedLocaleDefaults(locale);
+}
+
+/** Re-export registry types for tooling (type-only; no runtime bundle impact). */
+export type { TranslationKeyEntry } from './translation-keys.registry';
 
 // Bootstrap locale on module load
 const initial = getInitialLocale();

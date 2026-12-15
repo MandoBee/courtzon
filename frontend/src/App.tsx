@@ -1,6 +1,5 @@
 import { useEffect, useState, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import WithdrawalPage from './pages/player/WithdrawalPage';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
 import { useAuthStore } from './store/auth.store';
@@ -92,6 +91,7 @@ const PlayerQRProfilePage = lazy(() => import('./pages/player/QRProfilePage'));
 const PlayerDeviceManagementPage = lazy(() => import('./pages/player/DeviceManagementPage'));
 const PlayerWalletPage = lazy(() => import('./pages/player/WalletPage'));
 const PlayerPaymentsPage = lazy(() => import('./pages/player/PaymentsPage'));
+const WithdrawalPage = lazy(() => import('./pages/player/WithdrawalPage'));
 const PlayerRankHistoryPage = lazy(() => import('./pages/player/RankHistoryPage'));
 const PlayerTournamentsPage = lazy(() => import('./pages/player/TournamentsPage'));
 const PublicTournamentsPage = lazy(() => import('./pages/player/PublicTournamentsPage'));
