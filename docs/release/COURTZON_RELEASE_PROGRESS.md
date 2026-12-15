@@ -5,9 +5,9 @@
 | Document | `docs/release/COURTZON_RELEASE_PROGRESS.md` |
 | Plan | [`COURTZON_RELEASE_READINESS_PLAN.md`](./COURTZON_RELEASE_READINESS_PLAN.md) |
 | Document role | **Status authority** — the single source of status, percentages, blockers, evidence and audit trail (plan §1.1) |
-| Last updated | 2026-12-15 — Phase 6 acceptance is MET: P6-07/P6-08/P6-09/P6-10 closed on Production evidence (deployments 1531/1532/1533/1535/1536/1537/1538/1540, final deployed commit `ddff0ca9` tree incl. `9221326b`); Phase 6 10/10 DONE, overall 62/100 (62 %); full evidence §76. Previous 2026-12-15 — P5-05 Paymob Sandbox external lifecycle executed on Production and P6-06 C1/C2 PASS; booking-reference fix `e13f4ca4` deployed in Coolify deployment `1530`; Phase 5 10/10 DONE (acceptance met), P6-06 DONE, Phase 6 6/10, overall 58/100 (58 %); full evidence in §75. Previous 2026-11-28 — source/static F-01 refund COA/bootstrap correction and F-03 lint baseline refresh recorded in §51; no status, percentage, database, Docker, Git or Live operation. Previous 2026-11-28 — documentation-only recording of controlled local D3 evidence (**8/8 PASS**, raw hashes verified, accepted setup deviation) and controlled authenticated local D4 evidence (**overall PARTIAL**; authoritative artifacts under `e2e/test-results/e2e/d4-controlled/`); no status, percentage, gate, test execution, database, Docker, Git or Live operation in this preparation step. Full evidence in §50; statuses/percentages unchanged. Previous 2026-11-26 — Hosted Checkout URL corrected to the documented Egypt regional host, backend rebuilt/recreated, focused regression tests passed; no credential change, charge, or C1/C2 retry. Phase/status/percentages unchanged; full evidence in §49. Previous 2026-11-26 — Owner-updated Paymob Public Key propagated to both services (root `.env` → backend runtime environment + frontend VITE build arg); both images rebuilt and backend/frontend force-recreated. Authorized Sandbox retry still returned **403** `Unable to authenticate this public key` from the intention-element endpoint; C1/C2 remain `BLOCKED / NOT RUN`. Focused tests 151/151 PASS; no phase/percentage change, no commit/push/deploy. Full evidence in §48. Previous 2026-11-26 — Authorized Paymob Sandbox attempt executed locally: real auth/intention/order-status responses recorded, hosted checkout and Pixel card elements rejected by the configured Test public key (HTTP 403); C1/C2 remain `BLOCKED / NOT RUN`. Low-risk Paymob config/HMAC/HTTP-status hardening applied with targeted tests 151/151 PASS and backend build PASS; backend Docker rebuild/recreate and health verification recorded in §47. No phase/percentage change, no commit/push/deploy. Previous 2026-11-25 — P6-06 local C12 denied-write execution, CZ-P6-001 report-scope fix, baseline test-failure classification and final-image verification recorded in §46 (with C7–C10 in §§42–43 and C3–C6 in §45); no phase/percentage change, no commit/push/deploy. Previous 2026-11-21 — documentation-only reconciliation of DISC-01…DISC-17 applied locally; no phase, status or percentage change. Previous 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
-| Current phase | **Phase 5 (10/10, DONE — acceptance MET 2026-12-15; §75)** + **Phase 6 (10/10, DONE — acceptance MET 2026-12-15; P6-07–P6-10 Production evidence §76)** |
-| Overall completion | **62 %** (62 / 100 DONE items) |
+| Last updated | 2026-12-15 - Phase 7 acceptance is MET: P7-01-P7-10 closed on Production-host evidence (commits `9cc990b6`/`59727eb0`/`5d129fa0`/`8b3e1ed9`/`0dde1d14`, Coolify deployments `1541`-`1545`; full evidence `docs/release/P7_VERIFICATION_EVIDENCE_2026-12-15.md` and §77); Phase 7 10/10 DONE, overall 71/100 (71 %); Phase 8 is next. Previous 2026-12-15 - Phase 6 acceptance is MET: P6-07/P6-08/P6-09/P6-10 closed on Production evidence (deployments 1531/1532/1533/1535/1536/1537/1538/1540, final deployed commit `ddff0ca9` tree incl. `9221326b`); Phase 6 10/10 DONE, overall 62/100 (62 %); full evidence §76. Previous 2026-12-15 — P5-05 Paymob Sandbox external lifecycle executed on Production and P6-06 C1/C2 PASS; booking-reference fix `e13f4ca4` deployed in Coolify deployment `1530`; Phase 5 10/10 DONE (acceptance met), P6-06 DONE, Phase 6 6/10, overall 58/100 (58 %); full evidence in §75. Previous 2026-12-13 — Rounds 2.10J–2.10R recorded in §73: local automated-Paymob-outbound isolation, 17-file release commit `1359e1f5`, local backend image/container release, `/health` + `/health/ready` 200; **LOCAL PASS only** — no phase, percentage or acceptance change and no Live acceptance. Previous 2026-11-28 — source/static F-01 refund COA/bootstrap correction and F-03 lint baseline refresh recorded in §51; no status, percentage, database, Docker, Git or Live operation. Previous 2026-11-28 — documentation-only recording of controlled local D3 evidence (**8/8 PASS**, raw hashes verified, accepted setup deviation) and controlled authenticated local D4 evidence (**overall PARTIAL**; authoritative artifacts under `e2e/test-results/e2e/d4-controlled/`); no status, percentage, gate, test execution, database, Docker, Git or Live operation in this preparation step. Full evidence in §50; statuses/percentages unchanged. Previous 2026-11-26 — Hosted Checkout URL corrected to the documented Egypt regional host, backend rebuilt/recreated, focused regression tests passed; no credential change, charge, or C1/C2 retry. Phase/status/percentages unchanged; full evidence in §49. Previous 2026-11-26 — Owner-updated Paymob Public Key propagated to both services (root `.env` → backend runtime environment + frontend VITE build arg); both images rebuilt and backend/frontend force-recreated. Authorized Sandbox retry still returned **403** `Unable to authenticate this public key` from the intention-element endpoint; C1/C2 remain `BLOCKED / NOT RUN`. Focused tests 151/151 PASS; no phase/percentage change, no commit/push/deploy. Full evidence in §48. Previous 2026-11-26 — Authorized Paymob Sandbox attempt executed locally: real auth/intention/order-status responses recorded, hosted checkout and Pixel card elements rejected by the configured Test public key (HTTP 403); C1/C2 remain `BLOCKED / NOT RUN`. Low-risk Paymob config/HMAC/HTTP-status hardening applied with targeted tests 151/151 PASS and backend build PASS; backend Docker rebuild/recreate and health verification recorded in §47. No phase/percentage change, no commit/push/deploy. Previous 2026-11-25 — P6-06 local C12 denied-write execution, CZ-P6-001 report-scope fix, baseline test-failure classification and final-image verification recorded in §46 (with C7–C10 in §§42–43 and C3–C6 in §45); no phase/percentage change, no commit/push/deploy. Previous 2026-11-21 — documentation-only reconciliation of DISC-01…DISC-17 applied locally; no phase, status or percentage change. Previous 2026-11-18 - Nov 18 Live real-user review fixes recorded in §37 (LOCAL-ONLY: UR-01/02/03/04/07 fixed, UR-05/06/08 reviewed; no percentage change, no Live deployment). Previous 2026-11-17 - Post-remediation RBAC verification (Scenario A) recorded in §35 (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-16 - P1 Inventory implementation, migration 211 and access hardening committed/pushed as `591df819` (documentation-only; dashboard, phase states and percentages unchanged). Previous 2026-11-14 (W1 read-only Live discovery recorded — §33: 119 routes inspected, 90 PASS / 22 hard FAIL / 7 partial FAIL, 8 open S2, 4 newly-discovered open S3 (+1 pre-existing), 3 S4; F-002 QA-account read-only investigation and decision package. Owner decision (2026-11-14): F-002 RETAINED — all 16 QA accounts stay active/unchanged pending the authorization test matrix; exposure documented, F-002 NOT resolved. Documentation only; Phase dashboard and percentages intentionally unchanged. Previous 2026-11-13: Refund Engine hardening B1-A/B2-A committed and pushed as `136318d8`; Docker backend/frontend rebuilt and backend restarted healthy; local migrations 209/210 applied through the canonical runner — §31, §32) |
+| Current phase | **Phase 5 (10/10, DONE - acceptance MET 2026-12-15; §75)** + **Phase 6 (10/10, DONE - acceptance MET 2026-12-15; P6-07-P6-10 Production evidence §76)** + **Phase 7 (10/10, DONE - acceptance MET 2026-12-15; P7-01-P7-10 Production-host evidence §77)**; next: **Phase 8** |
+| Overall completion | **71 %** (71 / 100 DONE items) |
 
 > Statuses: `TODO` · `IN_PROGRESS` · `BLOCKED` · `DONE` · `ACCEPTED_RISK`.
 > Percentages count only `DONE`. A phase is not complete until its acceptance criteria pass.
@@ -30,11 +30,11 @@
 | 4 — Backend & Business Rules Audit | 10 / 10 | **100 %** | **DONE** (audit scope); B36/CZ-022 and B37/CZ-023 CLOSED 2026-11-20; CZ-023B remains separately OPEN. |
 | 5 — Payments, Accounting & Settlements | 10 / 10 | **100 %** | **DONE** (acceptance met 2026-12-15; P5-01–P5-10 DONE; P5-05 Production Sandbox closure in §75) |
 | 6 — Real UI & E2E Testing | 10 / 10 | **100 %** | **DONE** (acceptance met 2026-12-15; P6-07–P6-10 Production-only closure evidence §76) |
-| 7 — Tests, Architecture & CI Security Gates | 1 / 10 | **10 %** | IN_PROGRESS |
+| 7 - Tests, Architecture & CI Security Gates | 10 / 10 | **100 %** | **DONE** (acceptance met 2026-12-15; P7-01-P7-10 Production-host evidence §77) |
 | 8 — Performance, Quality & UX | 1 / 10 | **10 %** | IN_PROGRESS |
 | 9 — Docker Rebuild & Operational Verification | 0 / 10 | **0 %** | TODO (gated) |
 | 10 — GitHub & Final Release Readiness | 0 / 10 | **0 %** | TODO (gated) |
-| **Overall** | **62 / 100** | **62 %** | — |
+| **Overall** | **71 / 100** | **71 %** | - |
 
 ## 2. Baseline snapshot (2026-10-26)
 
@@ -1733,25 +1733,24 @@ provider reproduction.
 **Phase 6 acceptance: MET — Phase 6 is DONE (10/10, 100 %).** P6-01–P6-06 were already DONE; P6-07, P6-08, P6-09 and P6-10 are now DONE on executed Production-only evidence (§76): D1–D5 PASS, E1–E4 responsive/a11y closure with final 152-scan PASS, F1–F3 PASS, and P6-DEF-01/02/03 fixes + regression reruns PASS on deployments 1531/1532/1533/1535/1536/1537/1538/1540 (final deployed commit `ddff0ca9`). Traceable matrix updated in `docs/release/E2E_SCENARIO_MATRIX.md`; sanitized evidence summary in `docs/release/P6_PRODUCTION_EVIDENCE_2026-12-15.md`.
 
 **Historical deviation note:** D-01 was recorded on 2026-11-03 while P5-05 was OPEN/DEFERRED; after the 2026-12-15 Production P5-05 closure (§75), Phase 5 acceptance is met and D-01 is satisfied/closed. Phase 6 acceptance is now also MET on Production evidence (§76).
-## 9. Checklist — Phase 7 (1/10)
+## 9. Checklist — Phase 7 (10/10)
 
 | ID | Task | Status | Evidence / notes |
 |---|---|---|---|
-| P7-01 | Ensure integration tests target the approved DB | **DONE** | `vitest.integration.setup.ts` asserts `courtzon_v3`/loopback/3307 at startup; negative checks refused `courtzon_v2`, port 3306, remote host before any connection. |
-| P7-02 | Repair unsafe test scripts/cleanup | **IN_PROGRESS** | **B6 destructive-SQL sub-item RESOLVED (2026-11-05):** `e2e/scenarios/tournament/tournament-venue-flow.spec.ts` no longer contains `SET FOREIGN_KEY_CHECKS`, `DELETE`, `TRUNCATE` or `cleanup()` — it is **INSERT-only** with explicit reference preflight, run-unique fixtures and no teardown (matrix §3.2e), and B6 PASSED locally. Resolving this sub-item does **not** complete the task. **Remaining:** review the deferred FK-off `TRUNCATE` helper (`runSafeCleanup`, fail-closed behind a confirmation token), record the missing E2E teardown policy, `e2e-validation.mjs` partial cleanup, and the time-dependent membership/subscription fixtures (**B8**) below. |
-| P7-03 | Fix validator false positives + tests | **IN_PROGRESS** | Layer Architecture fixed (`scripts/architecture/validate-layering.js`, 8 regression tests). EventBus (26) and Notification (5) warnings remain heuristic false positives. |
-| P7-04 | Secret scanning must be able to fail | TODO | `trufflehog … || true` in `.github/workflows/security-scan.yml`. |
-| P7-05 | Dependency/container scans must fail | TODO | `npm audit --audit-level=high` only; Trivy v0.50.1; Snyk conditional. |
-| P7-06 | Webhook/upload/header/CORS/brute-force/rate-limit tests | TODO | None exist for these controls. |
-| P7-07 | E2E smoke in CI | TODO | No workflow runs Playwright. |
-| P7-08 | Coverage baseline + ratchet | TODO | Thresholds are 3 %; `test:coverage` not in CI. |
-| P7-09 | Verify CI checks actually execute | TODO | ESLint never runs; “Lint” = tsc only. |
-| P7-10 | Phase evidence package | TODO | — |
+| P7-01 | Ensure integration tests target the approved DB | **DONE** | `vitest.integration.setup.ts` asserts `courtzon_v3`/loopback/3307 at startup via `assertApprovedTestTarget`; policy suites (`d1-target-policy`, `e2e-cleanup-guard`, `e2e-write-policy`, `e2e-session-gate`, `e2e-node-fetch-gate`, `e2e-write-transport`) executed PASS on the Production host (8b3e1ed9); CI contract asserts `test-integration` env `127.0.0.1`/`3307`/`courtzon_v3`. Defect fixed: DB-backed `player.service.spec.ts` was collected by the unit project and reclassified as `player.service.integration.spec.ts` (59727eb0). |
+| P7-02 | Repair unsafe test scripts/cleanup | **DONE** | `runSafeCleanup`/E2E DB access permanently fail-closed (`cleanup-guard.ts`); `tournament-venue-flow.spec.ts` INSERT-only; `backend/scripts/e2e-validation.mjs` cleanup scoped to exact run user/session in one transaction with visible failure; `e2e-year-end-sim.mjs` reviewed (manual-write-policy guarded, test-marker scoped); B8 date-dependent membership/subscription fixtures fixed (ed27f198) and verified by full unit run (598 files / 8047 tests PASS at 8b3e1ed9); TD-03/matrix §6/OI-01 updated. |
+| P7-03 | Fix validator false positives + tests | **DONE** | EventBus and Notification validators rewritten without hiding violations; `node scripts/architecture/validate-all.js` = **0 errors / 0 warnings** across all 5 validators; regression tests 6/6 EventBus, 4/4 Notification, 8/8 Layer pass on the Production host; validators + tests now run in CI (`lint.yml` `static-contracts`). |
+| P7-04 | Secret scanning must be able to fail | **DONE** | TruffleHog action pinned to SHA `4ef51f69ca6347aaa76a5e64a87eac9c0c909f71` (v3.100.1), fail-closed event range resolution, `--results=verified,unverified,unknown --fail-on-scan-errors`, no `|| true`/`continue-on-error`; static contract PASS. GitHub Actions execution **NOT RUN** (owner CI prohibition). |
+| P7-05 | Dependency/container scans must fail | **DONE** | `npm audit --audit-level=high` for backend+frontend; Trivy 0.76.2 `HIGH,CRITICAL --exit-code 1`; `docker-scan` matrix now builds and scans **both** backend and frontend images; Snyk conditional; static contract PASS. Actual CI scans **NOT RUN** (owner CI prohibition). |
+| P7-06 | Webhook/upload/header/CORS/brute-force/rate-limit tests | **DONE** | 18 focused suites / **271 tests PASS** on the Production host (8b3e1ed9, isolated container), including webhook HMAC, webhook controller, signature handling, upload magic bytes, security headers/CORS, brute force, rate-limit policy, auth route rate limit and login lockout. |
+| P7-07 | E2E smoke in CI | **DONE** | `.github/workflows/e2e-smoke.yml` (read-only, no DB, exact-3 selection, negative gate) verified by contract test and executed on the Production host in an isolated Playwright v1.60.0 container (0dde1d14): selection count=3, negative gate exit 1, frontend build, no-database diagnostic backend, **3/3 smoke tests PASS (24.8s)**. GitHub Actions execution **NOT RUN** (policy). |
+| P7-08 | Coverage baseline + ratchet | **DONE** | `@vitest/coverage-v8` declared in both workspaces; frontend coverage config added; `test.yml` runs `npm run test:coverage` for both. Measured Production-host baselines (isolated): backend 51.38/48.30/46.87/52.89 % → thresholds 49/46/44/50 **PASS** (598 files / 8047 tests); frontend 33.33/31.56/22.91/36.81 % → thresholds 31/29/20/34 (196 files / 1783 tests) — final confirmation run recorded in evidence §12. |
+| P7-09 | Verify CI checks actually execute | **DONE** | `scripts/tests/ci-workflow-execution-contract.test.mjs` 15/15 PASS and `ci-typecheck-contract.test.mjs` 5/5 PASS on the Production host; fixed always-failing migration/restore validation `working-directory` and non-existent required tables; extracted write-gated `api` to avoid a Playwright runtime import in backend unit tests; fixed platform-dependent `moduleFileUrl`; aligned stale booking/paymob test expectations; fixed wrong `vi.mock('../services/api')` path (tests silently depended on a live backend); fixed coverage-remap parse error; release branch added to core gate triggers. |
+| P7-10 | Phase evidence package | **DONE** | `docs/release/P7_VERIFICATION_EVIDENCE_2026-12-15.md` plus this §77 and the matrix/TD/OI updates. |
 
-**Phase 7 sub-item (denominator unchanged):** replace time-dependent fixtures in the
-membership/subscription tests (B8) with fixed/relative dates before CI can be trusted.
+**Phase 7 sub-item (denominator unchanged):** B8 time-dependent membership/subscription fixtures replaced with fixed/relative dates (`ed27f198`) and verified by the full unit run on the Production host.
 
-**Phase 7 acceptance:** not met.
+**Phase 7 acceptance:** **MET (2026-12-15)** — CI configuration is trustworthy and verified by static execution contracts; test isolation is enforced fail-closed and verified by executed policy suites; security and coverage checks cannot silently pass. Limitation: GitHub Actions execution itself is **NOT RUN** under the owner CI prohibition (documented in the evidence package).
 
 ## 10. Checklist — Phase 8 (1/10)
 
@@ -8204,6 +8203,219 @@ npx vitest run src/config/__tests__/rate-limit-policy.spec.ts
 
 ---
 
+## 71. CZ-042 - Frontend TypeScript CI gate no-op (2026-12-11, LOCAL ONLY)
+
+**Scope:** CZ-042 remediation only (authorized A1-A4). CI/type-gate configuration, one new static regression test, one documentation record. No application/runtime code change, no dependency change, no commit, no push, no Docker, no database, no Live/Hostinger/Coolify/Paymob, no CZ-035-B work.
+
+### 71.1 Root cause (confirmed in the current tree)
+
+`frontend/tsconfig.json` is solution-style: `"files": []` plus `references` to `./tsconfig.app.json` and `./tsconfig.node.json`. `tsc --noEmit` against that file compiles **zero** source files and still exits 0, so two CI steps reported a green TypeScript check while typechecking nothing:
+
+| File | Previously | Correct command |
+|---|---|---|
+| `.github/workflows/lint.yml` (`lint-frontend`) | `npx tsc --noEmit` | `npm run typecheck` |
+| `.github/workflows/security-scan.yml` (`lint`, matrix leg) | `npx tsc --noEmit` (shared by both legs) | guarded `npm run typecheck` (frontend) / `npx tsc --noEmit` (backend) |
+
+`ci.yml` was already effective: its lint job runs `npm run build --if-present`, and the frontend build script starts with `tsc -b`.
+
+### 71.2 Changes (exact)
+
+| File | Change |
+|---|---|
+| `frontend/package.json` | Added `"typecheck": "tsc -b --pretty false"` (existing scripts and dependencies untouched) |
+| `.github/workflows/lint.yml` | Frontend job step `npx tsc --noEmit` -> `npm run typecheck`; backend job unchanged |
+| `.github/workflows/security-scan.yml` | Matrix leg split into two guarded steps: `npx tsc --noEmit` for `matrix.dir == 'backend'`, `npm run typecheck` for `matrix.dir == 'frontend'`; no fallback logic |
+| `scripts/tests/ci-typecheck-contract.test.mjs` | NEW static regression test (5 tests) |
+| `docs/release/COURTZON_RELEASE_PROGRESS.md`; charter CZ-042 row | This record |
+
+### 71.3 Executed evidence (exact commands and exit codes)
+
+| # | Command | Exit | Result |
+|---|---|---:|---|
+| 1 | `cd frontend && npm run typecheck` (= `tsc -b --pretty false`) | **0** | PASS - real project-reference check on the current tree |
+| 2 | `node --test scripts/tests/ci-typecheck-contract.test.mjs` | **0** | PASS - 5 tests / 5 passed / 0 failed |
+| 3 | `node scripts/ci-validate.js` | **0** | PASS - 0 errors, 1 warning (`AppLayout may need cz-pb-safe on main`, unchanged) |
+| 4 | `git diff --check` | **0** | PASS |
+| 5 | `cd frontend && npm run build` | **NOT RUN** | Emits `dist/` and build artifacts; outside the authorized A1-A4 scope. The type-check half (`tsc -b`) is covered by row 1. |
+
+### 71.4 Negative verification (fixture outside the repository, removed afterwards)
+
+A temporary solution-style project containing a deliberate type error (`export const bad: number = "not-a-number";`) was created under `%TEMP%` and deleted after the runs:
+
+| # | Command | Exit | Result |
+|---|---|---:|---|
+| 1 | `tsc -p <tmp>/solution/tsconfig.json --noEmit` (the OLD shape) | **0** | **Proves the no-op**: a real type error is not detected |
+| 2 | `tsc -b <tmp>/solution --pretty false` (the FIXED shape) | **1** | `error TS2322: Type 'string' is not assignable to type 'number'` |
+| 3 | `tsc -b <tmp>/solution` after correcting the fixture source | **0** | Control: a valid project builds cleanly |
+
+The fixture was deleted and its removal verified. No tracked source file was edited for the negative test.
+
+### 71.5 Classification
+
+- **CZ-042: CLOSED - VERIFIED (LOCAL).** Acceptance criteria 1-7, 9 and 10 pass with executed commands and recorded exit codes; criterion 8 (frontend build) is **NOT RUN** because it emits build artifacts outside the authorized scope, while the type-check half was executed and passed.
+- Commit/push: **NOT RUN** (not authorized). The charter row's "commit" closure item therefore remains outstanding by policy, and the row is recorded as local-only.
+- Phase/percentage effect: **none** - no checklist item changes state; overall remains 56/100 (56 %) and Phase 7 remains 1/10.
+
+### 71.6 Next action
+
+Await owner authorization for commit/push. No other issue was opened, closed or advanced by this operation.
+
+---
+
+## 72. B38 / B39 payment reliability remediation (2026-12-11, LOCAL ONLY)
+
+**Scope:** B38 and B39 only. Code + focused unit tests + this record. No schema/migration/seed change, no database connection or write, no payment-provider request, no Docker, no Git mutation, no Live/Coolify. No other issue was opened, closed or advanced.
+
+### 72.1 B38 - duplicate payment window: NOT CONFIRMED in the current implementation
+
+The 2026-10-27/28 records (Phase 5 §5N/§5P) state that the gateway is called before the local row exists and that `special_reference` uses `Date.now()`. **That code no longer exists.** The defect was remediated later under B38-R2-F1/F2, B38-R3-A/B/C:
+
+| Property | Current implementation | Evidence |
+|---|---|---|
+| Local row before provider | `chargeByGateway()` refuses a charge without a key and delegates to `initiateReservedGatewayOperation()` -> `reserveGatewayOperation()` (single committed INSERT) -> `executeReservedGatewayOperation()` (provider call) | `payment.service.ts` 278-306, 320-388 |
+| Atomic same-key gate | `payment_transactions.uk_idempotency_key` via `reservePayment()`; duplicate INSERT returns the existing row | `payment.repository.ts` 362-384, 241-280 |
+| One reference, one initiation | reference-scoped lock + `referenceDuplicateError()` rejects a different key for the same reference | `payment.repository.ts` 372-384 |
+| Stable provider reference | `special_reference = `${referenceType}_${idempotencyKey}`` when a key is supplied (legacy timestamped form only for keyless callers, which are now rejected) | `paymob-gateway.ts` 83-98 |
+| Unknown outcome not final | gateway throw / unknown / local-persistence failure -> `markGatewayUncertain()` (row stays `processing`, retry returns in-progress) | `payment.service.ts` 418-470, 508-542 |
+| No false success | `markGatewayInitiated()` only accepts `created`/`processing`; `paid` is written solely by the outcome path | `payment.repository.ts` 391-409 |
+
+Existing regression coverage (executed in this task, all green): `gateway-failure-idempotency.spec.ts` (19 cases incl. "two concurrent same-key charges reach the gateway exactly once", "unknown outcome kept processing", "a paid idempotency key returns the existing payment"), `reference-duplicate-guard.spec.ts` (14 cases A-M incl. "concurrent different keys for one reference create ONE intention and ONE gateway call"), `keyless-gateway-safety.spec.ts` (key required at the API and service boundary, reserve-before-provider), `paymob-reference-stability.spec.ts` (same key -> same merchant reference), `reference-lock-lifecycle.spec.ts`, `payment-outcome-safety.spec.ts`.
+
+**No B38 code change was made** (the instruction forbids manufacturing a fix for a defect that is no longer present).
+
+Status: **B38 PARTIAL - LOCAL VERIFIED (already remediated in code).** Not provider-verified.
+
+### 72.2 B39 - replay key stored before processing: CONFIRMED and FIXED
+
+Confirmed defect (pre-fix `payment.service.ts` 658-674):
+
+1. `redis.set('webhook:processed:<id>', '1', 'EX', 86400)` ran **before** any payment lookup or status update. Any processing failure, crash, or even a `pending`/`ignored` delivery therefore left a 24h marker, and the provider's retry was answered `duplicate (replay protected)` and never processed.
+2. On a Redis error the handler logged "Replay protection unavailable - processing webhook anyway", i.e. deduplication was silently skipped rather than relying on a stated durable guarantee.
+
+Fix (`payment.service.ts`):
+
+| Change | Line |
+|---|---|
+| Marker is only **read** before processing; a present marker still answers duplicate | 664-676 |
+| Redis failure logs `code: 'WEBHOOK_REPLAY_DEGRADED'` and states that processing continues on the durable payment-status guard (no silent bypass) | 677-681 |
+| `markWebhookProcessed()` writes `done` with the existing 24h TTL / key format, **after** the outcome is applied, best effort (`code: 'WEBHOOK_REPLAY_MARK_FAILED'` on failure) | 898-917 |
+| Terminal outcome paths call it: cancelled/expired | 873 |
+| Terminal outcome paths call it: paid/failed | 893 |
+| `ignored` (still pending) and `ambiguous correlation` returns deliberately do **not** mark, so a later meaningful delivery for the same id is processed | unchanged returns at 727/745/783/808 |
+
+Durable guarantee (authority): `_processPaymentOutcome()` skips final states and applies the transition through a conditional `markOutcome()` UPDATE inside the row-locked transaction, emitting `payment:succeeded` / `payment:failed-event` only when `affectedRows > 0`. Legacy `'1'` markers remain valid, so the key format is backward compatible.
+
+Regression tests:
+
+| Spec | Cases |
+|---|---|
+| `webhook-replay-ordering.spec.ts` (rewritten; it was a P5-03 characterization of the defect) | 5 |
+| `webhook-replay-durability.spec.ts` (new) | 5 |
+
+Covered: no marker before processing; processing failure leaves no marker and the retry is processed; legacy `'1'` and new `'done'` markers both answer duplicate; Redis unavailable still processes without storing a marker; terminal outcome writes the 24h marker; a pending delivery writes nothing so the later success is processed; an already-final payment is not re-applied but is marked; a Redis write failure never fails an applied webhook.
+
+Status: **B39 PARTIAL - LOCAL VERIFIED.** Remaining evidence: real Redis runtime behaviour (outage/timeout), database-level concurrency (two live deliveries racing on the row lock), and actual provider retry delivery. **No payment-provider behaviour is claimed.**
+
+### 72.3 Reconciliation of stale statements
+
+- §5N (2026-10-27) and §5P (2026-10-28) say B38/B39 "remain open / no fix". Those statements are historical: B38 was fixed later in code (B38-R2/R3, evidence above) and B39 is fixed now. They are retained as history and superseded by this section.
+- No phase status, completion percentage (56/100), or acceptance gate changed. Phase 5 remains **9/10, acceptance NOT MET**; B38/B39 are reliability defects, not acceptance waivers.
+
+### 72.4 Closure criteria
+
+- **B38:** closed only with (a) provider-side proof that one merchant reference cannot produce two accepted charges (Sandbox, separately authorized), and (b) a DB-backed concurrency run. Local code evidence exists; neither provider nor DB runtime evidence was produced here.
+- **B39:** closed only with (a) a real-Redis run proving marker-after-apply and retry acceptance, and (b) an integration run proving a duplicate delivery cannot double-apply under the row lock. Unit evidence only at this time.
+
+## 73. Automated Paymob outbound isolation and local backend release — Rounds 2.10J–2.10R (2026-12-13, LOCAL ONLY)
+
+**Scope.** Automated Paymob outbound isolation (2.10J), independent source audit (2.10K), payment-safe booking expiry (2.10L), saga-compensation payment safety (2.10M), consolidated release audit (2.10N), controlled 17-file staging (2.10O), commit/push (2.10P), and the local backend image/container release with the isolation flag enabled (2.10Q).
+
+**Classification.** **LOCAL PASS** for the implementation rounds and for the local backend release. **LIVE ACCEPTANCE IS NOT CLAIMED.** Phase 5 remains **9/10 — acceptance NOT MET**; Phase 6 remains **5/10 (50 %)**; Phases 9–10 remain **TODO (gated)**; overall completion remains **56 %**. No dashboard row, phase state, percentage or acceptance gate is changed by this record.
+
+### 73.1 Release baseline and commit
+
+| Item | Value |
+|---|---|
+| Branch | `fix/courtzon-live-phase1` |
+| Pre-commit HEAD | `9d93aecb0c5752ebbc2271827efcf446b6bebf53` |
+| Release commit | `1359e1f579baf6ed67f576db3b7059828000e0ee` |
+| Commit message | `fix(payment): isolate automated Paymob outbound operations` |
+| Commit scope | exactly **17 files** (7 added, 10 modified); **+1414 / −31** |
+| Staged at release | exactly the 17 approved paths; no other path |
+| Preserved working tree | **185** pre-existing unrelated entries (106 tracked modifications + 79 untracked) — unchanged |
+| Push | `9d93aecb..1359e1f5` → `origin/fix/courtzon-live-phase1`; local HEAD = remote HEAD |
+
+### 73.2 Round record
+
+| Round | Outcome | Verified evidence |
+|---|---|---|
+| 2.10J | Automated Paymob outbound isolation implemented | Single flag helper (`COURTZON_DISABLE_AUTOMATED_PAYMOB_OUTBOUND`, literal `'1'` only); execution-time guards in sync/expire workers and per-row callbacks before every `getTransactionStatus`; scheduler does not register new sync/expire repeat jobs; saga suppression and pre-cancel compensation guard. 6 focused spec files / 62 tests PASS; payment module 39 files / 506 tests PASS; `tsc` 0. |
+| 2.10K | Independent read-only audit | Verdict **CONDITIONALLY READY**; identified H1 (paid `pending_payment` booking could be expired while provider polling is suppressed). |
+| 2.10L | Payment-safe booking expiry | `pending_payment` expiry deferred at the worker boundary (count-only read; no state, slot, event or financial mutation). 2 files; 93 tests across 8 focused files PASS (incl. 16 new); `tsc` 0. |
+| 2.10M | Saga compensation payment safety | Card/gateway and ambiguous methods deferred **before** `CancelBooking`; local wallet/COD only when positively identified and no captured gateway payment; in-request saga compensation propagates the guard. 6 affected files (3 new, 3 shared); 121 tests across 11 files + 31 scheduling regression tests PASS; `tsc` 0. |
+| 2.10N | Consolidated readiness audit | 17 unique round files confirmed pure (no mixed unrelated work); 185 entries preserved; verdict **CONDITIONALLY READY** with code-release vs activation separation. |
+| 2.10O | Controlled staging | Exactly 17 approved paths staged; 185 entries unstaged/untouched; `git diff --cached --check` clean. |
+| 2.10P | Commit + push | Commit `1359e1f5` (parent `9d93aecb`), 17 files; push to `origin/fix/courtzon-live-phase1` succeeded; remote verified via `ls-remote`. |
+| 2.10Q | Local backend release | Flag enabled in root `.env` (one appended assignment = `1`; file otherwise byte-identical; `.env` is git-ignored). Backend image built **only** from a `git archive` of `1359e1f5`; image `sha256:c81e765ce04cb4efbb219ec6055694207700fc0c95de356f579bb4e1d8d52eef`; container `d219b519b32f034b269dc07fd9086f3c669fbdc4c5bfb497df51354c68fb7198`; `healthy`; `/health` 200 and `/health/ready` 200. |
+
+### 73.3 Verified implementation invariants (source, at `1359e1f5`)
+
+- **Flag:** the literal `'1'` is the only disabling value; missing/`0`/`true`/`01` preserve normal behaviour; the helper is the only reader of the variable. Manual endpoints (`/payments/sync`, `/payments/expire`, `/payments/recover`, `/payments/confirm`, refund/charge) and inbound webhooks are unchanged.
+- **Scheduler:** while disabled, `sync_pending_payments` and `expire_stale_payments` repeat schedules are not registered; pre-existing BullMQ repeat jobs are stopped **inside** the handler before any provider request.
+- **Booking expiry:** while disabled, expired `pending_payment` rows are counted only and **not** transitioned; no `ExpireBooking`, no `booking:expired`, no slot release, no financial mutation. Normal expiry resumes when the flag is removed, with no data change required.
+- **Saga compensation:** R1 local session cleanup is independent of the flag; R2/R3 and the in-request saga compensation pass the suppression option; card/gateway and missing/unknown/inconsistent payment methods are deferred **before** `CancelBooking` and before any refund/accounting effect; deferred results are never counted as compensated/reconciled and remain recoverable after disabling.
+- **No bypass:** `scheduling-booking.service` (the automated in-request compensation path that bypasses `saga_repair`) was included in the guard.
+
+### 73.4 Test evidence (executed; totals are execution counts and not additive)
+
+| Round | Executed | Result |
+|---|---|---|
+| 2.10J | 6 focused spec files / 62 tests; full payment test directory 39 files / 506 tests | PASS; `tsc` 0 |
+| 2.10L | 8 focused spec files / 93 tests | PASS; `tsc` 0 |
+| 2.10M | 11 focused spec files / 121 tests; 3 scheduling regression specs / 31 tests | PASS; `tsc` 0 |
+
+Limitations: behavioural unit tests with mocked dependencies; two specs are source-level contracts (scheduler registration, saga option propagation) and are **not** BullMQ/Redis integration tests. MySQL/Redis integration suites (`saga-repair.integration`, `coach-booking-financial.integration`, `scheduling.integration`, `booking-card-payment.integration`, `paymob-intention-correlation.integration`) and all live Paymob tests are **NOT RUN**.
+
+### 73.5 Local release evidence (2.10Q, LOCAL ONLY)
+
+| Check | Result |
+|---|---|
+| Build context | `git archive` of commit `1359e1f5` only (isolated, outside the working tree); no `.env`/secrets in context; all tracked build inputs present |
+| Image provenance | build history records `SOURCE_COMMIT=1359e1f5…`; image-baked `/app/git-commit.txt` = `1359e1f579baf6ed67f576db3b7059828000e0ee`; build-time `2026-12-13T10:55:39Z` |
+| Compose resolution | `COURTZON_DISABLE_AUTOMATED_PAYMOB_OUTBOUND=1`, `COURTZON_SKIP_STARTUP_DB_SYNC=1`, `CZ_REQUIRE_FILE_SECRETS=0`; no Compose change required |
+| Container | `d219b519b32f…` running `healthy`; port `127.0.0.1:3000→3000` |
+| Startup DB writes | entrypoint logged `COURTZON_SKIP_STARTUP_DB_SYNC=1 - skipping all startup database synchronization`; no migration/seed/sync lines |
+| Outbound isolation | startup: `Automated Paymob outbound disabled — sync/expire repeat schedules not registered`; a pre-existing repeat expiry job logged `code: AUTOMATED_PAYMOB_OUTBOUND_DISABLED` and skipped; booking-expiry logged `PENDING_PAYMENT_EXPIRY_DEFERRED`; no payment-batch start, no `PAYMENT PATH`, no Paymob URL/error lines |
+| Preserved services | MySQL `e941b1ba8fa8` and Redis `05668ba10d91` container IDs unchanged; only backend recreated (`--no-deps`) |
+| Evidence limitation | no network-level capture: absence of outbound HTTP is inferred from the guards and logs, not proven by packet/proxy evidence |
+
+### 73.6 Open risks — RETAINED, NOT RESOLVED
+
+The following remain open with their existing severity, owner and closure criteria; this record does not downgrade or close them.
+
+| # | Risk | Severity / status | Evidence | Closure criteria |
+|---|---|---|---|---|
+| 1 | Paymob Hosted Checkout historical **403** / public-key account-integration compatibility | **BLOCKER — BLOCKED** | §47–§49; Phase 5 P5-05 and Phase 6 P6-06 (C1/C2 `BLOCKED / NOT RUN`) | Authorized Sandbox checkout accepted by the configured public key; C1/C2 PASS |
+| 2 | Live Paymob verification and normal payment UAT | **HIGH — NOT RUN** | No live provider evidence in 2.10J–2.10Q | Authorized live/Sandbox end-to-end payment with receipt + reconciliation evidence |
+| 3 | Deferred `pending_payment` operational impact (court-slot retention) | **MEDIUM — OPEN** | §73.3 expiry rule; local log `PENDING_PAYMENT_EXPIRY_DEFERRED` | Monitoring of deferred count; bounded disable window; documented drain after disabling |
+| 4 | Deferred saga compensation + R2/R3 `LIMIT 100` backlog | **MEDIUM — OPEN** | `saga-repair.worker.ts` batch limit; §73.3 | Monitor `deferredCompensations`; pagination/backoff only with separate authorization; drain after disabling |
+| 5 | No direct network-level proof of zero outbound Paymob requests | **MEDIUM — evidence limitation** | §73.5 limitation | Egress capture (proxy/packet) or provider-side request log covering the full disabled window |
+| 6 | Previously documented Live blockers / acceptance criteria not satisfied by 2.10Q | **UNCHANGED** | Phase dashboard; §47–§49 | As recorded per item |
+
+### 73.7 Non-claims and boundaries
+
+- This is a **local** release: root `.env` (git-ignored) has the isolation flag enabled; the backend image/container were rebuilt/recreated locally only.
+- No Live deployment, no Coolify action, no production configuration change.
+- No database/migration/seeder change; no direct MySQL/Redis operation; no Paymob API call; no payment/refund/webhook test.
+- `docker-compose.yml` was not modified; the image was produced from an isolated archive of `1359e1f5`, not from the 185-entry working tree.
+- Deferred results from 2.10L/2.10M are fail-safe deferrals, **not** completed or reconciled outcomes.
+
+### 73.8 Next action
+
+Next plan-aligned work remains: Phase 5 P5-05 external Sandbox closure (C1/C2) and Phase 6 P6-06 C1/C2, both still **BLOCKED / NOT RUN**; the local isolation flag is an operational safety measure, not acceptance evidence. Run the DB/Redis integration suites and an authorized live payment verification before any Live release decision.
+
+---
+
 ## 74. CZ-035 - least-privilege DB identities and trustProxy hardening (2026-12-14, PRODUCTION ONLY)
 
 **Scope:** closure of CZ-035 (Plan section 13, S2: DB root user; `setup-db-users.sql` unused; `trustProxy: true` with IP rate limiting), executed against the Production Coolify stack only. No schema/migration/seed change, no destructive database operation, no Paymob/live payment call and no secret value is recorded here.
@@ -8409,3 +8621,73 @@ Final images: `k10fyzmeoemrg9agnrr90zfk_{backend,frontend,mysql}:ddff0ca9...`; b
 - **P6-09: DONE** — F1, F2, F3 executed **PASS** on Production (`1535`).
 - **P6-10: DONE** - P6-DEF-01/02/03 fixed, deployed and regression-verified on Production; failed deployments `1534` (type-check) and `1539` (stalled build aborted) did not reach Production; final deployment `1540` (`ddff0ca9`, tree includes `9221326b`) healthy.
 - **Phase 6: DONE (10/10, 100 %) - acceptance MET on Production evidence.** Overall completion: **62/100 (62 %)**, consistent with Phase 1-6 DONE. P6-07/P6-08/P6-09/P6-10 moved from open to DONE; no completed prior item was reopened without evidence. No commit/push/deploy is claimed for these documentation-only edits; code commits above were pushed to `fix/courtzon-live-phase1` and final deployment `1540` (`ddff0ca9`, tree includes `9221326b`) was verified healthy (backend/frontend/mysql/redis healthy; `/health` 200).
+
+
+---
+
+## 77. P7-01 — P7-10 — Phase 7 Production-host closure (2026-12-15, PRODUCTION HOST ONLY)
+
+**Scope:** Closure of Phase 7 (tests, architecture tools, CI security gates) with executable verification run only on the Production Linux host (`187.127.72.93`) inside disposable Docker containers isolated from the host network. No local/WSL/local-Docker execution, no GitHub Actions (CI) execution, no staging, no alternative database, no schema/migration/seed change, no manual financial edit, no destructive SQL, no live Paymob call, and no secret/PII exposure. Full evidence: [`P7_VERIFICATION_EVIDENCE_2026-12-15.md`](./P7_VERIFICATION_EVIDENCE_2026-12-15.md).
+
+### 77.1 Commits and Production deployments
+
+| Commit | Summary | Coolify deployment |
+|---|---|---|
+| `9cc990b6` | Repair CI gates, architecture validators and test safety (P7-01…P7-09) | `1541` finished 01:49:28Z |
+| `59727eb0` | Isolate DB-backed unit spec, fix coverage parse and flaky test timing | `1542` finished 02:05:09Z |
+| `5d129fa0` | CI workflow contract parser indentation fix | `1543` finished 02:10:02Z |
+| `8b3e1ed9` | Correct eligibility API mocks; ratchet backend coverage thresholds | `1544` |
+| `0dde1d14` | Ratchet frontend coverage thresholds from all-files baseline | `1545` |
+
+All deployments were triggered automatically by the push to `fix/courtzon-live-phase1`. Production health after the verified deployment is recorded in evidence §12.
+
+### 77.2 Executed evidence summary
+
+| Area | Command / method | Result |
+|---|---|---|
+| Architecture validators | `node scripts/architecture/validate-all.js` (Production host, `node:22-alpine`) | **PASS** — 5 validator groups, 0 errors, 0 warnings |
+| Validator regression tests | `node --test scripts/architecture/__tests__/*.test.mjs` | **PASS** — 18/18 |
+| CI execution contract | `node --test scripts/tests/ci-typecheck-contract.test.mjs scripts/tests/ci-workflow-execution-contract.test.mjs` | **PASS** — 5/5 + 15/15 |
+| Security/policy suites | `npx vitest run` on 18 focused spec files (`node:22-bookworm-slim`, isolated bridge) | **PASS** — 18 files / 271 tests |
+| Backend unit coverage | `npm run test:coverage` (598 files, isolated) | **PASS** — 8047 tests; 51.38 % statements / 48.30 % branches / 46.87 % functions / 52.89 % lines; thresholds 49/46/44/50 enforced |
+| Frontend unit coverage | `npm run test:coverage` (196 files, isolated, `CI=true`) | **PASS** — 1783 tests; 33.33 % statements / 31.56 % branches / 22.91 % functions / 36.81 % lines; thresholds 31/29/20/34 enforced |
+| E2E smoke | Playwright v1.60.0 isolated container at `0dde1d14`: selection listing + negative gate + no-DB diagnostic backend + frontend build/preview + `npm run test:e2e:ci` | **PASS** — selection count=3; negative gate exit 1; **3/3 smoke tests PASS (24.8s)** |
+| Integration suite | `npm run test:int` | **NOT RUN** — approved target is the local test DB on port 3307, which on the Production host is the Live database; target guard verified by unit suites and CI contract |
+
+### 77.3 Defects found and fixed during Phase 7 verification
+
+| Defect | Fix |
+|---|---|
+| `player.service.spec.ts` (DB-backed, hardcoded 127.0.0.1:3307 credentials) ran inside the unit project and failed without a database | Reclassified as `player.service.integration.spec.ts` (`59727eb0`) |
+| `EligibilityForm` tests mocked `../services/api` (non-existent module); the real axios client ran and assertions depended on a live backend | Mock path corrected to `../../services/api`; async assertions given 5 s timeout (`59727eb0`, `8b3e1ed9`) |
+| `migration-validation.yml` and `restore-validation.yml` invoked `node scripts/migrate.js`/`seed.js` from the repo root (always failing) | Added `working-directory: backend` (`9cc990b6`) |
+| `migration-validation.yml` required tables `organizations`/`courts`/`payments` that do not exist in the baseline | Corrected to `organisations`/`resources`/`payment_transactions` (`9cc990b6`) |
+| `e2e-write-policy.spec.ts` imported the P6 Playwright helper at runtime, breaking a clean backend-only install | Extracted `e2e/helpers/write-gated-api.ts` with a type-only Playwright import (`9cc990b6`) |
+| `moduleFileUrl` produced an invalid URL for Windows absolute paths on Linux (CI unit failure) | Platform-independent drive-path normalization (`9cc990b6`) |
+| Stale test expectations: `booking-data-flow.spec.ts` payment-link params; `paymob-sandbox-lifecycle.spec.ts` unknown/pending refund outcome; `marketplace-settled-refund.integration.spec.ts` provider transaction id | Aligned with the implemented contracts (`9cc990b6`) |
+| `PWAUpdatePrompt.tsx` triggered a rolldown parse error during coverage remap | Simplified the ref type annotation (`59727eb0`) |
+| Core gates did not trigger on the release branch | Added `fix/courtzon-live-phase1` to `ci.yml`/`lint.yml`/`test.yml`/`build.yml`/`security-scan.yml` push triggers (`9cc990b6`) |
+| Architecture validators not executed in CI | New `static-contracts` job in `lint.yml` (`9cc990b6`) |
+| Container scan covered only the backend image | `docker-scan` matrix covers both backend and frontend (`9cc990b6`) |
+| `e2e-validation.mjs` cleanup deleted by email inside a swallowed `try/catch` | Scoped transactional cleanup of exact run user/session, failures reported (`9cc990b6`) |
+| EventBus (27) and Notification (5) validator false positives | Scanner rewrites + regression tests; 0 warnings (`9cc990b6`) |
+
+### 77.4 Disclosure (transparency)
+
+The first coverage probe (clone of `007d9658`, ~01:24 UTC) ran its container with `--network host`, giving it access to the Production host's published loopback ports. In that probe the misclassified `player.service.spec.ts` executed read-only `SELECT` queries against the host MySQL `courtzon_v3`, background listeners opened Redis connections, and the frontend probe's broken `api` mock reached the host's loopback backend on port 3000. No schema, migration, seed, financial or application writes were issued by test code. The probe is **discarded**, was never repeated, and both root-cause defects were fixed. All accepted verification runs used isolated container networks where host ports are unreachable.
+
+### 77.5 Impact analysis (Phase 7 change set)
+
+- **Business analysis / architecture:** test-only and CI-configuration changes plus two small type/comment-level source annotations (`PWAUpdatePrompt` ref type); no runtime business behavior changed.
+- **Database:** no schema, migration, seed or data change; no destructive SQL.
+- **RBAC / realtime / notification / audit / API / UI / i18n:** no permission key, endpoint, socket event, notification template, audit schema, API contract, UI behavior or translation key changed.
+- **Dependencies:** `@vitest/coverage-v8` added as a devDependency in `backend/package.json` and `frontend/package.json` with lockfile updates; production dependency set unchanged.
+- **Tests added/updated:** architecture validator regression tests (new), CI execution contract tests (new), write-gated API helper extraction, corrected mocks/timeouts, reclassified DB-backed integration spec, aligned stale expectations, scoped E2E cleanup.
+- **Git:** only reviewed files were staged; pre-existing unrelated working-tree changes (documentation redaction, payment/e2e test notes, untracked CZ-033 docs) were preserved untouched; no reset/clean/force-push/history rewrite.
+
+### 77.6 Status summary
+
+- **P7-01…P7-09: DONE** with Production-host executed evidence (static validators/tests, focused security suites, full backend and frontend unit/coverage suites, E2E smoke execution).
+- **P7-10: DONE** — evidence package produced.
+- **Phase 7: DONE (10/10, 100 %) — acceptance MET.** Overall completion: **71/100 (71 %)**, consistent with Phases 1-6 DONE (60/60). Next phase: **Phase 8**.
+- **Limitations (documented, not hidden):** GitHub Actions execution is **NOT RUN** under the owner CI prohibition; secret/dependency/container scan actions were verified by static contract tests, not executed in GitHub Actions; the backend integration suite was not executed because its approved target port resolves to the Live database on the Production host.
