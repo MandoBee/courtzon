@@ -1040,6 +1040,12 @@ All six pages rendered (HTTP 200, `#root` non-empty) — **no page was BLOCKED**
    (persistent Docker volume). The data is not treated as disposable by default; any cleanup is a separate,
    explicitly authorized operation under plan §10.5 that must name the target and affected tables. Tests never call
    `cleanup()` (`database.ts:82–89`).
+   **Phase 7 update (2026-12-15, commit `9cc990b6`):** owner policy CZ-033 E1-R permanently disables E2E database
+   access and the destructive `runSafeCleanup`/`TRUNCATE` helper (`e2e/helpers/cleanup-guard.ts` fails closed; no
+   environment variable can bypass it). The manual `backend/scripts/e2e-validation.mjs` routine now deletes only the
+   exact run-created user (by id + unique timestamped email) and the exact synthetic admin session hash in one
+   transaction, and reports cleanup failure instead of swallowing it. `backend/scripts/e2e-year-end-sim.mjs` stays
+   behind `manual-write-policy` and removes only rows owned by its `E2E-*-%` users / `e2e-year-end-%` organisations.
 2. **Target pinning.** `connect()` asserts `courtzon_v3` on loopback:3307 before opening a pool (`database.ts:23–26`).
 3. **Destructive SQL is forbidden** in routine tests. The former violation in `tournament-venue-flow.spec.ts`
    (`SET FOREIGN_KEY_CHECKS=0`, `DELETE FROM resources/branches`) was **removed on 2026-11-05** (P7-02): the spec is now

@@ -54,19 +54,25 @@ No item below was implemented as part of P8.7.14.
 
 | | |
 |---|---|
-| Status | Open (governance decision required) |
+| Status | Open (governance decision required); cleanup-script sub-items remediated in P7-02 (2026-12-15, commit `9cc990b6`) |
 | Risk | High for data integrity of the test database |
-| Evidence | `backend/scripts/e2e-validation.mjs:441`, `backend/scripts/e2e-year-end-sim.mjs:178,489`, `backend/src/tests/helpers/integration-setup.ts`, `backend/vitest.integration.global-setup.ts`, plan Amendment A1 |
+| Evidence | `backend/scripts/e2e-validation.mjs` (run-scoped transactional cleanup, P7-02), `backend/scripts/e2e-year-end-sim.mjs:178,489` (manual-write-policy guarded, test-marker scoped), `e2e/helpers/cleanup-guard.ts` (E2E DB access and `runSafeCleanup`/TRUNCATE permanently disabled), `backend/src/tests/helpers/integration-setup.ts`, `backend/vitest.integration.global-setup.ts`, plan Amendment A1 |
 
-- `[CONFIRMED]` E2E scripts delete users directly (`DELETE FROM users ...`) without cleaning dependent booking rows,
-  which is the most plausible source of the 22 orphan bookings (`[HYPOTHESIS]`, provenance unproven).
+- **P7-02 remediation (2026-11-05 → 2026-12-15):** `e2e/scenarios/tournament/tournament-venue-flow.spec.ts` is
+  INSERT-only (no `SET FOREIGN_KEY_CHECKS`/`DELETE`/`TRUNCATE`); `runSafeCleanup` and E2E database access are
+  permanently fail-closed; `backend/scripts/e2e-validation.mjs` cleanup now deletes only the exact run-created user
+  (by id + unique timestamped email) and exact synthetic admin session hash in a single transaction, and reports
+  failure instead of swallowing it; `e2e-year-end-sim.mjs` remains guarded by the manual-write policy and deletes
+  only rows owned by its `E2E-*-%` users / `e2e-year-end-%` organisations.
+- `[CONFIRMED]` The original scripts deleted users without cleaning dependent rows (most plausible source of the 22
+  orphan bookings, `[HYPOTHESIS]`); the historical local residue remains OWNER ACCEPTED/RETAINED under OI-01.
 - `[CONFIRMED]` The integration `globalSetup` writes an accounting period into `courtzon_v3` and most integration
-  specs run against that persistent database; the rest start Testcontainers.
-- `[CONFIRMED]` Plan Amendment A1 forbids extra databases/containers and declares `courtzon_v3` data disposable,
-  so "isolation" is currently policy-based, not technical.
-- `[RECOMMENDATION]` Choose one: guarded campaign-scoped cleanup (current policy) or a disposable database per run.
-  Either way, E2E scripts must clean their own aggregates (users + bookings + payments) in dependency order.
-- Related: [OI-09](./OUTSTANDING_ISSUES.md).
+  specs run against that persistent database; the rest start Testcontainers. `vitest.integration.setup.ts` now
+  fails closed on any target other than `courtzon_v3`/loopback/3307 (`assertApprovedTestTarget`).
+- `[CONFIRMED]` The owner has not chosen a per-run disposable database; E2E database access is disabled by policy.
+- `[RECOMMENDATION]` The governance decision (persistent campaign database vs. per-run database) is still open for
+  the owner; no schema or environment change was made by P7-02.
+- Related: [OI-01](./OUTSTANDING_ISSUES.md), [OI-09](./OUTSTANDING_ISSUES.md).
 
 ---
 

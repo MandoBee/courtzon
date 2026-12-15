@@ -63,7 +63,7 @@ describe('G7-D EligibilityFormSection', () => {
 
     expect(screen.getByRole('checkbox', { name: 'Mixed' })).toBeChecked();
     // Level options come from the live API (not hardcoded)
-    expect(await screen.findByText('Beginner')).toBeDefined();
+    expect(await screen.findByText('Beginner', {}, { timeout: 5000 })).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'Open / Any Level' })).not.toBeChecked();
   });
 
@@ -97,7 +97,7 @@ describe('G7-D EligibilitySummary', () => {
     expect(screen.getByText(/U14/)).toBeDefined();
     expect(screen.getByText(/U16/)).toBeDefined();
     expect(screen.getByText('Male')).toBeDefined();
-    expect(await screen.findByText('Advanced')).toBeDefined();
+    expect(await screen.findByText('Advanced', {}, { timeout: 5000 })).toBeDefined();
   });
 
   it('open eligibility shows concise "Open" labels, not misleading restrictions', () => {

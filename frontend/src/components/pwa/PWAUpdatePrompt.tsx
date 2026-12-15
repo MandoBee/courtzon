@@ -25,7 +25,7 @@ export default function PWAUpdatePrompt() {
   const { t } = useTranslation();
   const siteName = useAppSettingsStore((s) => s.siteName);
   const { confirm } = useHaptics();
-  const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const updateSWRef = useRef<((reloadPage: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (!import.meta.env.PROD) return;

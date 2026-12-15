@@ -55,8 +55,11 @@ Priorities below are **agent recommendations** for sequencing, not owner decisio
 ### Evidence-based hypothesis (not proven)
 
 - `[HYPOTHESIS]` The orphans are test/E2E residue. Supporting evidence, not proof:
-  - `backend/scripts/e2e-validation.mjs:441` performs `DELETE FROM users WHERE email = ?`;
-  - `backend/scripts/e2e-year-end-sim.mjs:178, 489` perform `DELETE FROM users WHERE id IN (...)` / `... WHERE id = ?`;
+  - `backend/scripts/e2e-validation.mjs:441` performed `DELETE FROM users WHERE email = ?` (remediated in P7-02,
+    2026-12-15 commit `9cc990b6`: cleanup is now transaction-scoped to the exact run-created user/session and
+    reports failure; it no longer deletes by wildcard or swallows errors);
+  - `backend/scripts/e2e-year-end-sim.mjs:178, 489` perform `DELETE FROM users WHERE id IN (...)` / `... WHERE id = ?`
+    (guarded by `manual-write-policy`, limited to its `E2E-*-%` test users);
   - no `database/**/*.sql` file references any of the sampled missing user ids;
   - because `bookings.user_id` has no FK, deleting a user leaves its bookings intact.
   - No audit row or log links these deletions to a specific run, so provenance is **not proven**.

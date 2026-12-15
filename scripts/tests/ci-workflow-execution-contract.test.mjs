@@ -33,7 +33,7 @@ function indentOf(line) {
 function parseSteps(jobLines) {
   const stepsLine = jobLines.findIndex((line) => /^\s{4}steps:\s*$/.test(line));
   if (stepsLine < 0) return [];
-  const stepIndent = jobLines[stepsLine].length + 2;
+  const stepIndent = indentOf(jobLines[stepsLine]) + 2;
   const steps = [];
   let current = null;
   for (let i = stepsLine + 1; i < jobLines.length; i += 1) {

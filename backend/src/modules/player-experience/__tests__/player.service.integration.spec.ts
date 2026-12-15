@@ -1,3 +1,10 @@
+// P7-01/P7-09: this is a DB-backed spec. It was previously collected by the
+// unit project (`src/**/*.spec.ts`), hardcoded local Docker credentials and
+// failed whenever no database existed at 127.0.0.1:3307. It is now classified
+// as an integration spec so the unit suite is database-independent and this
+// spec runs under vitest.integration.config.ts (approved courtzon_v3 target
+// assertion via assertApprovedTestTarget).
+//
 // The player service (via database/mysql.js → config/env.js) validates required
 // environment variables at import time and exits if they are missing. Provide a
 // test-safe env BEFORE importing the module under test (same pattern as the other
