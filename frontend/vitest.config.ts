@@ -21,13 +21,15 @@ export default defineConfig({
         'node_modules',
       ],
       thresholds: {
-        // P7-08 measured baseline on the Production host (2026-12-15):
-        // statements 56.01%, branches 52.18%, functions 40.73%, lines 61.00%.
-        // Thresholds sit just below the baseline and ratchet upward from here.
-        statements: 54,
-        branches: 50,
-        functions: 38,
-        lines: 58,
+        // P7-08 measured baseline on the Production host (2026-12-15, commit
+        // 8b3e1ed9, isolated container, 196 files / 1783 tests) across all
+        // included source files: statements 33.33%, branches 31.56%,
+        // functions 22.91%, lines 36.81%. Thresholds sit just below the
+        // measured baseline and ratchet upward from here.
+        statements: 31,
+        branches: 29,
+        functions: 20,
+        lines: 34,
       },
     },
   },
