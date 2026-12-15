@@ -343,8 +343,318 @@ Ask the owner to choose: (a) keep Amendment A1 and require the guarded, explicit
 
 ---
 
+## OI-10 -- Frontend lint baseline drift on a clean branch
+
+| Field | Value |
+|---|---|
+| Status | **Open** (pre-existing; unrelated to P8-02) |
+| Class | CI gate / baseline maintenance |
+| Suggested priority | **Medium** (lint gate exits non-zero on the branch) |
+| Source | P8-02 Production-host isolated verification 2026-12-15 (baseline clone + optimized build) |
+
+### Confirmed facts
+
+- `[CONFIRMED]` `npm run lint:gate` (in `frontend/`) fails on an untouched clean clone of `1f00e542` and on the P8-02
+  optimized build with the identical five baseline differences:
+  - new: `src/pages/player/WalletPage.test.tsx` -> `@typescript-eslint/no-explicit-any:error` (+6);
+  - increased: `AccountingPeriodsPage.tsx` (11->12), `BookingFormPage.test.tsx` (3->7), `BookingFormPage.tsx` (12->13),
+    `OrgAccountingPeriodsPage.tsx` (10->11).
+- `[CONFIRMED]` Totals are unchanged at **3,474 findings (3,391 errors, 83 warnings)** in both runs; file count changes
+  777 -> 780 only because P8-02 adds 3 files, and none of the P8-02 changed/added files appears in the delta.
+- `[CONFIRMED]` The baseline clone and optimized build were run in isolated Production-host containers with no local
+  execution.
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Fix the five pre-existing findings or deliberately refresh `frontend/lint-baseline.json` in a separate reviewed change
+(not P8-02); then verify `npm run lint:gate` exits 0.
+
+---
+
+## OI-11 -- Query performance review findings and DB telemetry gap (P8-03)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (review complete; remediation not authorized under review-only P8-03) |
+| Class | Database performance / observability |
+| Suggested priority | **Medium** (owner-approved indexes/telemetry first; no Critical/High confirmed issue) |
+| Source | P8-03 Production read-only review 2026-12-15 (`P8-03_QUERY_PERFORMANCE_REVIEW_2026-12-15.md`, `/tmp/cz-p8-03/`) |
+
+### Confirmed facts
+
+- `[CONFIRMED]` Production MySQL 8.0.46 (`courtzon_v3`): 333 base tables (all with PK), data 40.28 MB, index 70.69 MB;
+  `Slow_queries=0`, slow query log OFF (`long_query_time=10`), `Select_full_join=0`, `Created_tmp_disk_tables=0`,
+  buffer pool 128 MB > 111 MB database.
+- `[CONFIRMED]` Runtime digest captured only text-protocol statements: outbox poll query **12,525 runs / 4,187 s
+  (~3.0/s), avg 0.19 ms** (15 subscribers, 5 s interval, cursors at max id 12,221, 0 rows returned) and academy
+  expired-holds scan **34 runs, avg 1.59 ms, max 29.51 ms, SELECT_SCAN** (table empty). Prepared `pool.execute()`
+  queries did not appear in digest; no application DB timing/APM exists.
+- `[CONFIRMED]` Read-only EXPLAIN found full scan+filesort on `notification_audit_trail` (78,264 rows, no created_at
+  index) and `notification_analytics` from/to filters (77,796 rows); 112 prefix-overlap index pairs and 9 exact duplicate
+  index sets; potential repeated-query/N+1 patterns in auth `checkPermission`, per-request session activity UPDATE, org
+  guards, settlement entitlements, booking-settlement page, academy schedule conflict evaluation, marketplace shipping
+  and template apply; leading-wildcard LIKE searches; widespread `SELECT *`.
+- `[CONFIRMED]` No code/schema/index/settings change was made in P8-03; production remained at deployment `1546` /
+  `1f00e542` serving baseline `index-BfaG7zsh.js` (P8-02 local changes uncommitted/undeployed).
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Enable owner-approved DB telemetry (slow query log threshold / app query timing) and re-baseline before latency
+optimization claims; add indexes or rewrite queries for notification audit/analytics; consolidate duplicate indexes via a
+reviewed migration; batch the N+1 loops with transaction/authorization tests; filter permission queries and throttle
+session activity updates while preserving RBAC/session semantics. Track as TD-15.
+
+---
+
+## OI-12 -- Background jobs and realtime findings (P8-04)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (review complete; remediation not authorized under review-only P8-04) |
+| Class | Background jobs / realtime / observability / operational resilience |
+| Suggested priority | **High** (BRF-01 digest storm); **Medium** (BRF-02 backup, BRF-03 observability, BRF-05 presence, BRF-06 socket eviction); Low rest |
+| Source | P8-04 Production read-only review 2026-12-15 (`P8-04_BACKGROUND_REALTIME_REVIEW_2026-12-15.md`, `/tmp/cz-p8-04/`) |
+
+### Confirmed facts
+
+- `[CONFIRMED runtime+source]` **BRF-01 (High)** hourly digest feedback loop: 86,998 `system:digest` notifications since 2026-11-01, **86,995 unread across 108/116 users**; 1,836 created on 2026-12-15 by 15:44Z (108/hour; 216 at 08:00); last-hour unread 108/108 are digests; `notification_delivery` 87,824 (87,004 queued / 820 delivered); `notification_audit_trail` 89,506. Cause: `listUnreadDigestUsers` includes prior unread digest notifications; each hourly/daily run creates another unread digest + queued delivery.
+- `[CONFIRMED runtime historical]` **BRF-02 (Medium)** 7 consecutive nightly `database_backup` failures 2026-12-08..14 (`BACKUP_ENCRYPTION_KEY is required: AES-256-GCM is the only supported backup format`); 2026-12-15 00:00 artifact 3,696,277 B with SHA-256 MATCH; current node env includes `BACKUP_ENCRYPTION_KEY`; next run 2026-12-16T00:00:00Z scheduled; stale failed records + no backup alert remain.
+- `[CONFIRMED source+runtime]` **BRF-03 (Medium)** no queue/worker/job/outbox-lag/socket alert metrics; `NotificationDeliveryFailure` and `RedisUnavailable` alert expressions mis-targeted; outbox metric counts poll cycles (9,162) not events. Extends QPF-13 (OI-11/TD-15) without reclassifying it.
+- `[CONFIRMED runtime]` Queue state healthy at observation: 17 queues, waiting/active/paused/stalled 0, delayed 43 repeat placeholders, default completed 313 / failed 7 (backup history), notifications completed 2,815 / failed 89 (Oct 31 history), Redis 8.56 MB/512 MB evicted 0, blocked_clients 17; outbox 15 subscribers cursors all 12,223 lag 0, 9 DLQ rows all resolved. Realtime: socket clients 0, rooms 0, presence keys 0, reconnect_queue keys 105, 0 SocketAuth logs, 0 active sessions; live socket behavior NOT RUN.
+- `[CONFIRMED source]` **BRF-05 (Medium)** presence TTL 120 s never refreshed (`refreshPresence` 0 call sites) + single-socket disconnect deletes presence; **BRF-06 (Medium)** logout/revocation does not evict established sockets (no `disconnectSockets` in source; advisory `user.force.logout` only); **BRF-07 (Low)** `finance`/`marketplace:seller:*`/`branch:*` rooms never joined; **BRF-08 (Low/Medium)** single-instance in-memory Socket.IO/no Redis adapter; **BRF-09 (Low)** outbox new-subscriber default cursor 0/no overlap guard; **BRF-10 (Low)** unknown handler silently completes/dead job types; **BRF-11 (Low)** first-role/first-org socket scoping, non-atomic/uncapped reconnect queue, SocketAuth console identity logs (P8-05 note); **BRF-04 (Low)** historical Oct 31 digest failures not recurring, stale failed records cleanup unverified.
+- `[CONFIRMED]` No code/config/schema/queue/session change made in P8-04; production remains deployment `1546` / `1f00e542` serving baseline `index-BfaG7zsh.js` (P8-02 uncommitted/undeployed); QPF-01/02/09/13 untouched; P8-04 review-only DONE; Phase 8 acceptance NOT met pending authorized remediation of BRF-01/02/03/05/06.
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Authorize a follow-up remediation task: fix digest unread selection/dedup (BRF-01) with tests and owner-approved backlog cleanup plan; verify next backups and add backup staleness/failure alert (BRF-02); add BullMQ/outbox/socket metrics and correct alerts (BRF-03); refresh presence and evict sockets on session revocation (BRF-05/BRF-06); join/target authorized seller/finance rooms or drop dead targets (BRF-07); document single-replica constraint or add Redis adapter before scaling (BRF-08); harden outbox cursor default/overlap guard/metric and fail unknown handlers (BRF-09/10); scope all active roles/orgs, atomic cap reconnect queue, and review SocketAuth logs under P8-05 (BRF-11). Track as TD-16.
+
+---
+
+## OI-13 -- Production logging and sensitive-data exposure findings (P8-05)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (review complete; remediation not authorized under review-only P8-05) |
+| Class | Production logging / sensitive-data exposure / privacy |
+| Suggested priority | **Medium** (PLF-01 nginx query/reset token+email logging, PLF-02 mailer PII/body logging); **Low/Medium** (PLF-03 frontend debug console PII/clientSecret); Low rest; Informational PLF-07 |
+| Source | P8-05 Production read-only review 2026-12-15 (`P8-05_PRODUCTION_LOGGING_SECURITY_REVIEW_2026-12-15.md`, `/tmp/cz-p8-05/` summaries only) |
+
+### Confirmed facts
+
+- `[CONFIRMED deployed config/source; not observed]` **PLF-01 (Medium):** nginx default combined access log active to Docker stdout (`/var/log/nginx/access.log -> /dev/stdout`; no `access_log` directive/redaction); 4,507 access lines include client IP+UA all lines; 4 query lines only `cz-theme`/`t`; frontend temp-reset flag baked `true`, email in URL `/temporary-reset-password?email=...`, reset link `/reset-password?token=...` (1 h TTL) → any reset flow logs email/token to frontend logs (operator-accessible; Docker json-file 10 MB ×3 rotation).
+- `[CONFIRMED source+config; not observed]` **PLF-02 (Medium):** `mailer.service.ts` logs recipient/subject always and full body under default `log` transport; production `MAIL_TRANSPORT=unset`; public `POST /public/contact` calls `sendEmail` directly with PII; 0 mailer lines/contact rows current window; notification email channel currently unused (`user_channel_preferences=0`, default in_app).
+- `[CONFIRMED deployed]` **PLF-03 (Low/Medium):** deployed frontend debug console logs booking payloads + `clientSecret`/paymentId and full profile user/form PII (browser console local device only; no server persistence/cross-user; no server secrets; no sourcemaps/.env; no frontend `/run/secrets` mount).
+- `[CONFIRMED source+deployed; potential]` **PLF-04 (Low):** backend URL sanitizer only `token`; search query values potentially PII logged verbatim; observed query keys only `cz-theme`/`t`; client IP in backend 2,530 request lines and nginx 4,507 lines (operator-only).
+- `[CONFIRMED source; not observed]` **PLF-05 (Low):** raw error-object logging via pino default `err` serializer (`app.log.error(error)`, `request.log.error`, `{err}`); Fastify logger lacks redaction/allowlisted error serializer; root logger redaction 4 paths only; production window 29,734 info/2 warn/0 error; 0 err/stack/headers objects.
+- `[CONFIRMED source+deployed; not observed]` **PLF-06 / BRF-11 (Low, still Open):** SocketAuth console userId/role/orgId + err code/message in source and deployed dist (`SocketAuth`=1, `ACCEPT: userId=`=1); 0 SocketAuth lines in current logs (0 socket connections/sessions); not closed.
+- `[OBSERVED DB]` **PLF-07 (Informational):** `audit_logs` 996 rows (IP 809, UA 803, before_state 18, after_state 441, email 76 USER.REGISTER, 0 password/hash/token/resetLink; `/admin/audit-logs` auth+`audit.view`); `client_error_reports`/`web_vitals_metrics` 0 rows (ErrorBoundary telemetry unwired; future wiring must sanitize error_message/stack/page_url/user_agent).
+- `[CONFIRMED]` **No actual secret value** (password/token/cookie/JWT/API key/HMAC/DB/Redis credential/card PAN) observed in sampled production logs/metrics/frontend config; backend log audit found 0 mailer/SocketAuth/err/stack/header lines; metrics 448 series 0 suspicious labels; MySQL/Redis logs no sensitive patterns; raw logs not exported. Cloudflare/Coolify UI/historical rotated logs NOT RUN. No code/config/schema/secret/queue/session change in P8-05; P8-02 preserved uncommitted/undeployed; production `1546`/`1f00e542`, `/health` 200 at 16:00:57Z. P8-05 review-only DONE; Phase 8 acceptance remains NOT met pending authorized remediation of BRF-01/02/03/05/06 and PLF-01/02 etc.
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Authorize a remediation task: disable or sanitize nginx access logging (`$uri` without args) and move reset token/email out of URL query (PLF-01); remove recipient/subject/body logging from mailer and require explicit production transport (PLF-02); remove/DEV-gate frontend debug logs and strip console in prod build (PLF-03); expand URL query redaction keys or log route templates, document IP logging (PLF-04); configure allowlisted error serializer + extended redaction tests (PLF-05); replace SocketAuth console with structured minimal logs, coordinate BRF-11 closure (PLF-06); document audit retention/access and sanitize client telemetry before enabling (PLF-07). Track as TD-17.
+
+---
+
+## OI-14 -- Accessibility audit findings (P8-06)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (umbrella: **A11Y6-03 RESOLVED/CLOSED 2026-12-15**; remaining A11Y6 findings open) |
+| Class | Accessibility / WCAG 2.1 A-AA / UX |
+| Suggested priority | **Resolved Critical:** A11Y6-03 `/contact` labels closed 2026-12-15 (deployment `1548`); **Serious/High** A11Y6-01 GSK tab contrast, A11Y6-02 pinch-zoom block, A11Y6-16 pricing featured light contrast; **Medium** A11Y6-04..12, 15; Low/Info rest |
+| Source | P8-06 Production-host audit 2026-12-15 (`P8-06_ACCESSIBILITY_AUDIT_2026-12-15.md`, `/tmp/cz-p8-06/out/`) |
+
+### Confirmed facts
+
+- `[CONFIRMED runtime]` Fresh isolated Production-host audit (deployment `1546` / `1f00e542`): 240 axe scans (Playwright 1.60.0, @axe-core/playwright 4.14.0, axe-core 4.14.1, tags wcag2a/2aa/21a/21aa) on 19 public route instances: 224 PASS / 16 FAIL records. Core 11 public routes ×4 viewports ×light/dark ×en/ar = **176/176 PASS, 0 violations**; GSK `/tournaments/public/10` 8 scans: **4 dark-theme FAIL serious `color-contrast`** selected tab `#ffffff` on `#10b981` **2.53:1** (`PublicTournamentDetailPage.tsx:191-201`); CMS 7 pages 56 scans: `/contact` **8/8 FAIL critical `label`** (file input) + **critical `select-name`** (3 selects countryId/subject/referralSource; `ContactFormBlock.tsx:194-295`), `/sell-with-us` light **4 FAIL serious `color-contrast`** 9 nodes `#64748b` on `#f2faf8` **4.48:1** (`PricingPlansBlock.tsx:112-150`, `index.css:656`) — A11Y6-16.
+- `[CONFIRMED runtime+source+deployed]` **A11Y6-02 pinch-zoom blocked:** viewport meta allows zoom (`width=device-width, initial-scale=1.0, viewport-fit=cover`), but runtime synthetic `gesturestart` `defaultPrevented=true` and `main.tsx:15-20` prevents gesturestart/gesturechange/gestureend; `index.css:1041` `body { touch-action: pan-x pan-y; }`; deployed bundle contains gesture markers. Historical P6 A11Y-007 meta fix remains but behavioral pinch-zoom block is still open (recorded fresh; historical evidence not rewritten).
+- `[CONFIRMED runtime/source]` **Manual/source A11Y6-04..15:** (plus A11Y6-16 pricing serious contrast above) missing H1 on 5 public routes + skipped heading levels; missing landmarks `/forgot-password`/`/reset-password`/`/temporary-reset-password`/`/tournaments/public*` and no skip link; identical page title all routes; `PasswordInput.tsx:33-35` Show password `tabIndex=-1` keyboard-unreachable; form errors unassociated/unannounced (`Input.tsx:46-49`, `PasswordInput.tsx:51`, `PhoneNumberInput.tsx:57`) + required/autocomplete gaps; `Toast.tsx:46-58` no live region/close label; `Modal.tsx` `a11yDialog` opt-in only 7/101 usages, `BottomNav.tsx:100` More sheet and `AdminLayout.tsx:36-49` drawer lack dialog semantics/focus trap/restore; public non-GSK match card inert focusable `<button>` (`MatchCard.tsx:78-80`); Arabic `lang=ar dir=rtl` works but content mostly/entirely English without `lang="en"` parts (landing 112 Arabic vs 2,011 Latin; tournaments public 0/687); reduced-motion ignored for splash/landing animations; touch targets <24px observations; GSK tabs incomplete ARIA keyboard pattern.
+- `[CONFIRMED positive]` 0 overflow at 240 scans + 24/24 reflow 320×640 combos; 0 offscreen/page errors/failed navigations; visible focus indicators on all reached tab stops; all images alt; isolation 48 TCP attempts/0 connected + 0 sensitive env keys; non-GET only `POST /auth/refresh` aborted (0 sent); no login/forms/state change; P6 A11Y-001..006 fixes retained; historical authenticated 13 routes/admin offscreenHits=3/GSK drawer NOT RUN (no authorized session/public GSK matches); screen reader/device UAT NOT RUN.
+- `[CONFIRMED]` No code/CSS/config/schema/secret/session/deploy change in P8-06; P8-02 preserved uncommitted/undeployed; production unchanged at 16:53:11Z (`/health` 200, asset `index-BfaG7zsh.js`). P8-06 review-only DONE; Phase 8 acceptance NOT met pending authorized remediation of critical/serious findings plus prior BRF/PLF items.
+
+- `[RESOLVED/CLOSED 2026-12-15]` **A11Y6-03:** `/contact` `ContactFormBlock.tsx` fixed with explicit `htmlFor`/`id` labels for country/subject/message/attachments/referral and `aria-invalid`/`aria-describedby` error association; new `ContactFormBlock.a11y.test.tsx` red 3/3 fail on original/green 9/9 pass fixed + typecheck exit 0 on isolated Production host; commit `bebd4c4c` pushed (`6bae34e8..bebd4c4c`) and deployed by Coolify `1548` (finished `2026-12-15T20:56:04Z`, images `...:bebd4c4c...`, four containers healthy); post-deploy isolated `/contact` 8/8 combinations (en/ar x light/dark x desktop/mobile) HTTP 200, axe 0 violations (0 critical/serious/moderate/minor), 0 `label`/`select-name`, `inputsMissingLabel=0`, all four controls explicit label association + accessible names in rendered accessibility tree (`Country *`/`الدولة *`, `Subject *`, `How did you hear about us? *`, `Attachments (optional)`); smoke 10/10 public routes 200, 0 page/console/asset-HTTP errors; evidence `A11Y6-03_REMEDIATION_2026-12-15.md`. Remaining A11Y6 findings open; Phase 8 acceptance NOT MET.
+
+### Recommendation (`[RECOMMENDATION]`)
+
+A11Y6-03 (`/contact` label/select associations) is RESOLVED/CLOSED 2026-12-15 (commit `bebd4c4c`, Coolify deployment `1548`, 8/8 axe/accessibility-tree PASS). Remaining accessibility remediation follow-up: GSK selected-tab/pricing-featured contrast tokens (A11Y6-01 + pricing), remove pinch-zoom blocks (A11Y6-02), then form error/required/autocomplete + password toggle keyboard + heading/landmark/title + Toast/Modal/drawer semantics + inert match card + Arabic content/language parts + reduced motion + touch targets + GSK tabs. Verify with isolated axe (240-scan matrix), manual keyboard/DOM, screen reader/device UAT; update A11Y-007 closure only with new evidence. Track as TD-18.
+
+---
+
+## OI-15 -- Responsive behavior findings (P8-07)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (review complete; remediation not authorized under review-only P8-07) |
+| Class | Responsive / layout / mobile UX / RTL |
+| Suggested priority | **Low/Medium** RSP-02 320 px registration stepper, RSP-03 320 px landing hero stat clip; **Low** RSP-01 English landing header clip at 768–769 px, RSP-04 14 px form controls iOS focus-zoom risk (device UAT NOT RUN), RSP-05 `/sell-with-us` Arabic RTL step connectors off-grid |
+| Source | P8-07 Production-host responsive review 2026-12-15 (`P8-07_RESPONSIVE_BEHAVIOR_REVIEW_2026-12-15.md`, `/tmp/cz-p8-07/out/`) |
+
+### Confirmed facts
+
+- `[CONFIRMED runtime]` Fresh isolated Production-host review (deployment `1546` / `1f00e542`, asset `index-BfaG7zsh.js`): **456 combinations** (19 public routes × 6 viewports 320×640 DSF2 / 390×844 DSF3 / 768×1024 DSF2 / 1024×768 DSF2 / 1366×768 DSF1 / 1440×900 DSF1 × light/dark × en/ar); 33 cold-load/splash-captured records revalidated 33/33 clean; all 456 HTTP 200 after revalidation; 0 page errors, 0 locale/dir mismatch, 0 clipped-hard/ellipsis, 0 image overflow/distortion; **410/456 layout clean**, **46/456** with confirmed responsive defect. Isolation 48 TCP attempts/0 connected + 0 sensitive env keys; non-GET only `POST /auth/refresh` aborted (0 sent); `maps.google.com` blocked 115 scans; no login/forms/state change.
+- `[CONFIRMED runtime+source]` **RSP-01 (Low):** English landing header `Get Started` CTA right edge 770 px at 768 viewport (`#root.scrollWidth=770`, some scans 772 = 4 px; 769 overflow 1 px; fits at ≥770) on 13 LandingLayout routes × en × light/dark = 26 combos; clipped by `#root overflow-x:hidden`; Arabic fits. Source `LandingLayout.tsx:95,109,133`.
+- `[CONFIRMED runtime+source]` **RSP-02 (Low/Medium):** `/register/organization` and `/register/seller` 5-step indicator overflows 16 px beyond 320 px viewport (container 288 px, content 320 px; last circle x=304..336 en / x=-16..16 ar; `#root.scrollWidth=336`; 8 combos). Player 3-step fits; no page overflow at 340+; fits column at 352. Source `OrganizationRegisterPage.tsx:234-243`, `SellerRegisterPage.tsx:243-252`.
+- `[CONFIRMED runtime+source]` **RSP-03 (Low/Medium):** `/` hero stat `10,000+` (151 px) overflows 132 px cell in 2-column hero stats grid at 320 px; clipped 3 px (en x=172..323; ar x=-3..148); `#root.scrollWidth=323`; grid scrollWidth 307 vs 288; 4 combos (en/ar light/dark). Source `StatsBlock.tsx:11-15`, `index.css:609,461`.
+- `[CONFIRMED source+computed; iOS behavior NOT RUN]` **RSP-04 (Low):** public form controls compute 14 px (`--form-control-font-size: 14px` `index.css:64`, `.cz-form-control` `index.css:307`) at all viewports; below 16 px iOS Safari focus auto-zoom threshold; actual iOS behavior NOT RUN; related to but distinct from A11Y6-02 pinch-zoom block.
+- `[CONFIRMED runtime+source]` **RSP-05 (Low):** `/sell-with-us` Arabic RTL steps connectors (physical `left`/`right`, `StepsBlock.tsx:25-26`) draw away from next step and 141 px beyond grid right; clipped off-screen at 768 (x=664..856) and 1024 (x=851..1101), misaligned at 1366/1440; 8 combos (ar × light/dark × 4 md+ viewports); English LTR works. Related A11Y6-12 but distinct geometry root cause.
+- `[CONFIRMED positive]` Breakpoint transition exact 767→768; mobile menu opens/fits/closes at 390/320 en/ar light/dark (8 links, 0 offscreen); sticky header top 0..65 after `#root.scrollTop=500`, footer reaches bottom, no visible fixed overlay; long pages `/terms` 8,233 px `/privacy` 2,921 `/contact` 3,840 `/faq` 1,287/2,718 at 320 clean horizontal; phone landscape 844×390 8 checks clean; pricing scale within viewport; password overlap intentional 44×44 (96 records; `PasswordInput.tsx:26,36`).
+- `[CONFIRMED]` No code/CSS/config/schema/secret/session/deploy change in P8-07; P8-02 preserved uncommitted/undeployed; production unchanged at 17:38:02Z (`/health` 200, asset `index-BfaG7zsh.js`); own `cz-p8-07-*` containers removed; authenticated 13 routes/admin/GSK drawer runtime/physical device/iOS auto-zoom/WebKit/forms/error-loading-empty states/external map content NOT RUN/BLOCKED; P8-07 review-only DONE; Phase 8 acceptance NOT met (RSP + prior critical/serious findings open).
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Authorize a responsive remediation follow-up: fix 320 px registration stepper (allow wrap/compact connectors) and hero stat clipping (responsive stat font/grid), fix English header at 768–769 px (compact nav/gaps or raise md breakpoint), set ≥16 px form-control font on mobile and verify on physical iPhone UAT, and use logical/RTL positioning in `StepsBlock`. Add regression checks measuring `#root.scrollWidth` at 320/768/769/1024 en/ar light/dark on affected routes; re-run public responsive matrix after deploy. Track as TD-19.
+
+---
+
+## OI-16 -- Error, loading and empty-state findings (P8-08)
+
+| Field | Value |
+|---|---|
+| Status | **Open** (review complete; remediation not authorized under review-only P8-08) |
+| Class | Error / loading / empty states / UX / accessibility / localization |
+| Suggested priority | **Medium** ELM-02 CMS fetch failure shown as 404 no Retry, ELM-03 ignored query errors → false empty/zero states (source-reviewed; protected runtime NOT RUN); **Low/Medium** ELM-01 malformed tournament ID infinite spinner, ELM-04 raw error detail exposure, ELM-05 missing accessible loading/error status semantics, ELM-06 GSK Qualification unresolved placeholders; **Low** ELM-07 GSK public Groups organizer-only copy + non-GSK standings omitted, ELM-08 LegalConsent modal no Retry (source-reviewed) |
+| Source | P8-08 Production-host review 2026-12-15 (`P8-08_ERROR_LOADING_EMPTY_STATES_REVIEW_2026-12-15.md`, `/tmp/cz-p8-08/out/`) |
+
+### Confirmed facts
+
+- `[CONFIRMED runtime]` Fresh isolated Production-host review (deployment `1546` / `1f00e542`, asset `index-BfaG7zsh.js`): **64 natural records** (8 public routes/scenarios × 390×844 DSF3 / 1440×900 × light/dark × en/ar) all HTTP 200 shell, **0 page errors**, **0 body overflow**; natural API 404s observed for `/public/tournaments/999999999` and `/public/pages/nonexistent-public-route-xyz`; GSK 6 tabs ×8 combos; client-side interception delays/synthetic-500 (no server errors/mutations) observed loading + error + Retry recovery (list 258→1152, detail 55→500). Isolation 48 TCP attempts/0 connected + 5 env keys/0 sensitive; non-GET only `POST /auth/refresh` aborted (0 sent); blocked hosts `[]`; no login/forms/state/record/DB/Redis/Paymob changes.
+- `[CONFIRMED runtime+source]` **ELM-01 (Low/Medium):** `/tournaments/public/not-a-number` 8/8 combos infinite spinner (root textLen 0, 1 spinner, 0 buttons/links, 0 alert/status/live); `PublicTournamentDetailPage.tsx:47-50` `if (isLoading || !Number.isFinite(tid)) return Spinner`.
+- `[CONFIRMED runtime simulation + source]` **ELM-02 (Medium):** client-side 500 on `/public/pages/about` renders `404 Page not found Go Home` + full landing layout (textLen 289/388), identical to real missing CMS slug 404 (textLen 289, byte-identical PNG), no Retry; `LandingPage.tsx:47-58,77-85` catch maps all failures to `'Page not found'`.
+- `[CONFIRMED source-reviewed]` **ELM-03 (Medium):** many admin/org/public queries ignore `isError` → false empty/zero states with no retry; `AdminDataErrorState` used 3 admin surfaces (`AdminDashboard.tsx:44`, `OrdersPage.tsx:45`, `BookingsTable.tsx:181`) + `FinanceDashboardPage.tsx:64-73` custom; confirmed examples `OrganisationListPage.tsx:56,70,329`, `AuditLogPage.tsx:29,34,61-62`, `AcademyListPage.tsx:6,8,31`, `UserListPage.tsx:68,95,215`, `ProductsPage.tsx:18,43,72`, `AccountingDashboardPage.tsx:31,40-45,51-55`, `ContactFormBlock.tsx:53,67,229,297`; heuristic 90/266 files using `useQuery` lacked recognized error marker (upper-bound; 6 samples manually confirmed). Protected runtime NOT RUN.
+- `[CONFIRMED runtime+source]` **ELM-04 (Low/Medium):** PublicTournamentsPage synthetic 500 displays `(Request failed with status code 500)` (`PublicTournamentsPage.tsx:33-34`); `ErrorBoundary.tsx:40` renders raw `error.message`, reset-only Try Again, no role alert; `LandingPage.tsx:129` JSON.parse risk.
+- `[CONFIRMED runtime+source]` **ELM-05 (Low/Medium):** public spinners lack role/aria-label/aria-busy; public error/404/empty states and 64 natural records `alertCount=0`/`live=[]`/`status=0`; source `Spinner.tsx:12-24`, `PageLoader` `App.tsx:329-334`, `LegalConsent.tsx:103-110`; P8-06 explicitly deferred loading/error states (existing A11Y6-08/09 preserved, not duplicated).
+- `[CONFIRMED runtime+source]` **ELM-06 (Low/Medium):** GSK Qualification tab 8/8 combos shows literal `Top {2} per group{} · ordering: {rank}`; `GskCompetitionViews.tsx:149,272` double-brace default vs `i18n/index.ts:105` single-brace replacement; generated defaults double-brace keys `tournaments.hub.gsk.qualRuleText` and latent `financial_position.open_entitlements`.
+- `[CONFIRMED runtime+source]` **ELM-07 (Low):** GSK Groups public empty copy tells anonymous viewers “Generate groups from the competition actions.” (no public control; `GskCompetitionViews.tsx:24-26`, `PublicTournamentDetailPage.tsx:249`) in 8/8 combos; non-GSK `/tournaments/public/26` renders Details/Venue/Bracket but omits Standings section with no empty message (`PublicTournamentDetailPage.tsx:326`); GSK Matches/Knockout/Standings copy clear.
+- `[CONFIRMED source; runtime NOT RUN]` **ELM-08 (Low):** `LegalConsent.tsx:24-31,103-130` loading spinner no status; failure message “Unable to load this document right now. Please try again later.” with no Retry control; runtime NOT RUN (component on later registration step; step 1 openCount 0; form progression prohibited).
+- `[CONFIRMED positive]` Public list/detail Retry recovers after client-side 500; natural 404 detail terminal no retry loop + back link; NotFoundPage clear 404 + Back to Home; AdminDataErrorState role=alert/no backend echo + MatchErrorState + retryUnlessNotFound + source tests; root/AppContent/layout ErrorBoundaries exist; 64/64 runtime records 0 page errors/0 body overflow; 0 blocked hosts/other writes.
+- `[CONFIRMED]` No application/CSS/config/schema/secret/session/DB/Redis/record/deploy change in P8-08; P8-02 preserved uncommitted/undeployed; production unchanged at `18:09:23Z` (backend internal `/health` 200 JSON, 4 containers healthy, asset `index-BfaG7zsh.js`); own `cz-p8-08-*` containers removed. P8-08 review-only DONE; Phase 8 acceptance NOT met (ELM + prior critical/serious findings open).
+
+### Recommendation (`[RECOMMENDATION]`)
+
+Authorize an error/loading/empty-state remediation follow-up: fix non-finite tournament ID to render an explicit unavailable state with back link; differentiate CMS 404 vs network/5xx with Retry/Home and role=alert; standardize query error handling across admin/org/public data views using `AdminDataErrorState`-style surface (never map error→empty/zero, add error/retry tests); remove raw error.message from user UI and harden ErrorBoundary fallback (localized message, recovery actions, reporting); add accessible status/alert/live/aria-busy semantics to `Spinner`/`PageLoader`/public async states; fix GSK double-brace i18n placeholders and add interpolation tests; add public-specific Groups pending copy and non-GSK standings empty state; add LegalConsent error Retry + status semantics. Re-run isolated runtime matrix (natural + client-side failure/retry), protected UAT after authorized login, and record under TD-20.
+
+---
+
+## P8-09 Consolidated Traceability, Severity and Priority View (2026-12-15)
+
+**Authority:** P8-09 (`COURTZON_RELEASE_READINESS_PLAN.md` Phase 8 — *"Record remaining technical debt with severity and rationale."*). This section consolidates status and traceability in the existing issue register; it does not create a parallel tracker, delete IDs, close findings, or rewrite prior evidence. Detailed 14-field active inventory is recorded in `TECHNICAL_DEBT.md` **P8-09 Consolidated Active Debt Inventory**.
+
+### P8-09 totals (canonical active items counted once)
+
+| Severity band | Count |
+|---|---:|
+| Critical | 0 |
+| High | 6 |
+| Medium | 40 |
+| Low | 30 |
+| Informational | 1 |
+| **Total canonical active items** | **77** |
+
+- **P8-10/A11Y6-03 updates (2026-12-15):** TD-13 was **resolved** by the owner-authorized P8-02 release (commit `6bae34e8`, Coolify deployment `1547`, P8-10 sections 17-18/22); **A11Y6-03 was resolved/closed** by the owner-authorized remediation release (commit `bebd4c4c`, Coolify deployment `1548`, `A11Y6-03_REMEDIATION_2026-12-15.md`); both P8-09 inventory rows are preserved as resolved historical records and excluded from active count. P8-09 snapshot totaled **79** active items (Critical 1/High 7); current active count is **77** (**Critical 0**; High **6**: BRF-01, A11Y6-01, A11Y6-02, A11Y6-16, OI-05, OI-09; Medium 40; Low 30; Informational 1). P8-02 main optimization is Production-verified in deployment `1547`; residual TD-14 components and all other findings remain active.
+- **Family counts (canonical):** Legacy TD/OI **12 active** (TD-13 resolved/excluded; P8-09 snapshot 13); P8-01/P8-02/TD-14 components **7**; QPF **13**; BRF **11**; PLF canonical **6** (PLF-01..05 + PLF-07; PLF-06 counted under BRF-11 logging facet); A11Y6 **15 active** (A11Y6-03 resolved/excluded; P8-09 snapshot 16); RSP **5**; ELM **8**.
+- **Evidence classification (primary per item):** Runtime-observed **44**, Source-reviewed **22**, Historical **13**. Runtime NOT RUN/BLOCKED conditions remain explicit in each item's dependencies/explanation; protected/admin runtime and physical-device/screen-reader UAT are not claimed.
+- **Severity changes:** **NONE (0).** No item was downgraded, upgraded, closed, or silently rewritten by P8-09. Composite labels (`Medium/Low`, `Low/Medium`, `Medium-High`, `Low/Informational`, `Serious`) are preserved verbatim in item Severity; for summary bands, composite labels are counted in the **higher** named band (conservative, no downgrade), `Serious` mapped to High band, and `Low/Informational` counted Low (higher). Informational-only item is PLF-07. Legacy TD-02/TD-09/TD-10/TD-11/TD-04 labels are preserved in the alias table, not altered.
+- **P8-02 release status (P8-10 update):** the ten P8-02 frontend files were committed as `6bae34e8`, pushed, and deployed by Coolify deployment `1547`; Production now serves `assets/index-BcObE2m1.js` / `i18n-bhSB8_NB.js`; P8-02 in-scope bundle/code-splitting improvements are Production-verified (initial JS -44.16%, combined -41.11%, entry -42.19%, i18n -66.31%, initial HTTP transfer -34.30%, browser JS transfer -29.17%). TD-14 residual components (P8-01-F1/F3/F5/F2-residual, OI-10, P8-02-T1/T2) remain active/open; all other findings remain open. Historical P8-09 pre-release statement above is superseded only for this release status.
+
+### Duplicate / overlap relationships (preserved, not merged or deleted)
+
+| Relationship | Relationship type / explanation | Canonical preservation / disposition |
+|---|---|---|
+| BRF-11 ↔ PLF-06 | **Identical defect facet (duplicate re-verification):** SocketAuth console.log userId/role/orgId + err code/message. BRF-11 is broader (also room scope/reconnect queue); PLF-06 is the P8-05 logging re-verification of the same SocketAuth logging facet. | Canonical counted item: **BRF-11** (logging facet included). PLF-06 preserved as alias/cross-reference, remains Open; not counted twice; neither closed/merged. |
+| A11Y6-01 ↔ tournament contrast observations | **Identical root cause within same component:** selected tab and group filter pills both use bg-[var(--color-primary)] text-white with #10b981 2.53:1; group filter lines 217/227 included in A11Y6-01 scope. A11Y6-16 /sell-with-us pricing contrast is **related contrast theme**, different component/background/token context, not identical. | A11Y6-01 canonical for GSK tab+group filter; A11Y6-16 separate; both preserved/open. |
+| A11Y6-02 ↔ RSP-04 | **Related shared mobile-zoom impact, distinct root causes:** A11Y6-02 = JS gesture preventDefault + body touch-action blocking pinch zoom; RSP-04 = 14px form-control font-size below 16px iOS focus-auto-zoom threshold. Neither proven identical; RSP-04 iOS behavior NOT RUN. | Both Open and counted separately; cross-referenced; remediation must not assume fixing one closes the other; RSP-04 requires physical iPhone/Safari UAT. |
+| A11Y6-03 ↔ ELM-05 | **Related accessibility/forms-state component overlap, distinct defects:** A11Y6-03 = critical unlabeled controls on /contact (labels/select-name); ELM-05 = general lack of loading/error status/live/alert/busy semantics across public async states. | A11Y6-03 resolved/closed 2026-12-15 (deployment `1548`); ELM-05 remains Open/counted separately; fixing labels did not add async live regions; cross-referenced. |
+| A11Y6-08 ↔ ELM-05; A11Y6-09 ↔ ELM-05 | **Related accessibility/status-message theme, distinct components/states:** A11Y6-08 form validation attributes/errors; A11Y6-09 Toast live region/close name; ELM-05 async loading/error spinner/card semantics. | All preserved/Open, not merged; P8-06 explicitly deferred loading/error states to P8-08. |
+| A11Y6-12 ↔ RSP-05 / ELM-06 / ELM-07 | **Related Arabic/RTL/i18n area, distinct root causes:** A11Y6-12 untranslated English content/language tags; RSP-05 physical CSS RTL connector geometry; ELM-06 double-brace placeholder formatting; ELM-07 public empty copy semantics. | All preserved/Open, counted separately; cross-referenced. |
+| QPF-03/QPF-04 ↔ BRF-01 | **Related data-scale interaction, distinct root causes:** BRF-01 digest feedback loop continuously grows notifications/audit/delivery; QPF-03/QPF-04 missing created_at indexes still cause full scans on 78k tables independently. | All Open/counted separately; BRF-01 fix reduces growth but does not replace index/pagination work; cross-referenced. |
+| QPF-13 ↔ BRF-03 ↔ TD-12 | **Related observability theme, distinct scopes/components:** QPF-13 DB query telemetry; BRF-03 queue/worker/outbox/socket metrics-alerts; TD-12 startup/log noise classification. | All Open/counted separately; not identical; shared ops observability owner. |
+| TD/OI legacy mirrored pairs (TD-01/02/03/04/05/07/08/09/10/11 and OI-01/02/03/04/05/06/09) | **Identical / overlap / subset relationships** documented in alias mapping above; no history deleted. | Canonical IDs counted once; all original TD/OI IDs, evidence and historical statuses preserved; severity labels preserved (composite legacy labels included as recorded). |
+| TD-14 components and P8-02 release | **Container relationship, not duplicate findings:** TD-14 umbrella contains P8-01-F1/F3/F5/F2-residual, OI-10, P8-02-T1/T2; P8-01-F2 main initial-JS/i18n reduction was released in commit `6bae34e8` / Coolify deployment `1547` and Production-verified by P8-10; P8-01-F4 fixed/superseded. | 7 active component items counted under TD-14 container; P8-02 main optimization is Production-verified/excluded historical; TD-14 residual components remain active/open. |
+
+### Legacy/new ID alias and traceability mapping (all records accounted for)
+
+| Existing ID | Area | Original severity / priority preserved | Canonical counted ID | Relationship / traceability note | Evidence class |
+|---|---|---|---|---|---|
+| TD-01 | Backend notifications | Medium | TD-01 (canonical) | Related to OI-01 (not identical: dispatch classification vs residue/policy). | Historical |
+| TD-02 | Data integrity / referential | Medium-High (legacy label preserved) | OI-01 (policy facet) | Overlapping/duplicate policy decision: booking-user referential policy DEFER / RM-BK-01; TD-02 preserved as debt rationale. | Historical |
+| TD-03 | Test cleanup / governance | High | OI-09 (governance) + TD-03 remediation record | Overlap for residual database-choice governance; cleanup-script sub-items remediated P7-02 (not active). | Historical |
+| TD-04 | Startup template sync | Low-Medium (legacy label preserved) | OI-02 | Identical underlying behavior (startup template refresh write amplification); canonical OI-02. | Historical |
+| TD-05 | Migration history | Medium | OI-04 | Identical underlying defect (legacy hashes/orphan/duplicate rows); canonical OI-04. | Historical |
+| TD-06 | Migration runner safety | Medium | TD-06 (canonical) | Unique tooling safety debt; related OI-05/TD-08 and OI-03/TD-05; preserved. | Historical |
+| TD-07 | Build provenance | Low | OI-06 | Identical underlying defect (gitCommit unknown); canonical OI-06. | Historical |
+| TD-08 | Rollback image retention | High | OI-05 | Identical underlying defect (immutable rollback retention); canonical OI-05. | Historical |
+| TD-09 | Test determinism (fixed clocks) | Medium | OI-03 (subset) | Same root cause as 4 calendar-dependent failures in OI-03; not separately counted; preserved. | Historical |
+| TD-10 | Proxy contract tests | Low-Medium (legacy label preserved) | OI-03 (subset) | Same root cause as 2 proxy-contract failures in OI-03; not separately counted; preserved. | Historical |
+| TD-11 | Static migration validation | Low-Medium (legacy label preserved) | OI-03 (subset) | Same root cause as 1 static-validation failure in OI-03; not separately counted; preserved. | Historical |
+| TD-12 | Observability/alert noise | Medium | TD-12 (canonical) | Related to OI-01/TD-01, OI-02/TD-04, OI-07, OI-08 and BRF-03 (shared observability component, different root causes). | Historical |
+| TD-13 | Uncommitted working-tree dependence | High | TD-13 (resolved 2026-12-15; historical) | Unique reproducibility debt; no duplicate; **resolved by P8-10 owner-authorized P8-02 release: commit `6bae34e8` pushed, Coolify deployment `1547` built/deployed images tagged `...:6bae34e8...` from that commit, four containers healthy; closure criteria met**. Historical row preserved; excluded from active count. | Historical |
+| TD-14 | Frontend asset/compression/fonts/i18n/lint | Medium (umbrella) | P8-01-F1/F3/F5/F2-residual + OI-10 + P8-02-T1/T2 | Container for 7 active component items; P8-02 in-scope main bundle optimization is local/uncommitted/unpublished and not Production behavior; P8-01-F4 fixed/historical excluded. | Runtime-observed (components) |
+| TD-15 | Query performance | Medium (umbrella) | QPF-01..13 / OI-11 | Container only; findings counted individually. | Runtime-observed/Source-reviewed |
+| TD-16 | Background jobs/realtime | High/Medium/Low (umbrella) | BRF-01..11 / OI-12 | Container only; findings counted individually. | Runtime-observed/Source-reviewed |
+| TD-17 | Production logging/PII | Medium..Informational (umbrella) | PLF-01..05, PLF-07 / OI-13; PLF-06 alias of BRF-11 | Container only; PLF-06 is identical logging facet of BRF-11 (not counted twice; preserved); findings counted individually. | Runtime-observed/Source-reviewed |
+| TD-18 | Accessibility | Critical..Low (umbrella) | A11Y6-01..16 / OI-14 | Container only; findings counted individually. | Runtime-observed/Source-reviewed |
+| TD-19 | Responsive behavior | Low/Medium/Low (umbrella) | RSP-01..05 / OI-15 | Container only; findings counted individually. | Runtime-observed |
+| TD-20 | Error/loading/empty states | Medium..Low (umbrella) | ELM-01..08 / OI-16 | Container only; findings counted individually. | Runtime-observed/Source-reviewed |
+| OI-01 | Orphan refs/policy | Medium | OI-01 (canonical) | Related TD-01 (dispatch), TD-02 (policy overlap), TD-03 (cleanup); local residue owner-accepted, policy deferred (PARTIALLY VERIFIED). | Historical |
+| OI-02 | Template refresh | Low | OI-02 (canonical) | Identical TD-04; not separately duplicated. | Historical |
+| OI-03 | Backend unit failures | Medium | OI-03 (canonical) | Umbrella for 6 suites; TD-09/TD-10/TD-11 are subsets/root-cause details; not separately counted. | Historical |
+| OI-04 | Migration history | Medium | OI-04 (canonical) | Identical TD-05; not separately duplicated. | Historical |
+| OI-05 | Rollback retention | High | OI-05 (canonical) | Identical TD-08; not separately duplicated. | Historical |
+| OI-06 | Build provenance | Low | OI-06 (canonical) | Identical TD-07; not separately duplicated. | Historical |
+| OI-07 | Startup validator list | Low | OI-07 (canonical) | Related TD-12 shared log-noise umbrella; specific stale list distinct. | Historical |
+| OI-08 | CLI deprecation warnings | Low | OI-08 (canonical) | Related TD-12 shared log-noise umbrella; cosmetic specific item distinct. | Historical |
+| OI-09 | Integration test governance | High | OI-09 (canonical) | Overlaps TD-03 residual governance; cleanup-script remediation P7-02 recorded in TD-03. | Historical |
+| OI-10 | Lint baseline drift | Medium | OI-10 (component under TD-14) | Counted once as component of TD-14; preserved. | Runtime-observed |
+| OI-11 | Query performance findings | Medium | Container for QPF-01..13 | No separate finding count; findings counted individually. | Runtime-observed/Source-reviewed |
+| OI-12 | Background/realtime findings | High..Low | Container for BRF-01..11 | No separate finding count; findings counted individually. | Runtime-observed/Source-reviewed |
+| OI-13 | Logging/PII findings | Medium..Informational | Container for PLF-01..05/07; PLF-06 alias BRF-11 | No separate finding count; PLF-06 preserved as alias of BRF-11. | Runtime-observed/Source-reviewed |
+| OI-14 | Accessibility findings | Critical..Low | Container for A11Y6-01..16 | No separate finding count; findings counted individually. | Runtime-observed/Source-reviewed |
+| OI-15 | Responsive findings | Low/Medium/Low | Container for RSP-01..05 | No separate finding count; findings counted individually. | Runtime-observed |
+| OI-16 | Error/loading/empty findings | Medium..Low | Container for ELM-01..08 | No separate finding count; findings counted individually. | Runtime-observed/Source-reviewed |
+
+### Historical / closed / excluded items (preserved in prior records)
+
+- **A11Y-001** (historical P6 login select-name fixed) and **A11Y-002..006** (historical contrast/link fixes retained, fresh 176 core scans 0 violations): **Historical fixed — not active**; historical records not rewritten.
+- **A11Y-007** (historical viewport meta zoom): meta fix remains valid, but behavioral pinch-zoom block is active under **A11Y6-02**; historical record not rewritten.
+- **P8-01-F4** (stale P8-01 progress entry): **Fixed/superseded** in P8-01 docs; excluded from active count; historical note preserved.
+- **P8-01-F2 main initial-JS/i18n chunk reduction:** implemented in P8-02 commit `6bae34e8`, deployed via Coolify `1547`, and **Production-verified by P8-10** (initial JS 1,365,712 -> 762,651 B raw -44.16%, i18n 440,568 -> 148,437 B -66.31%, entry 720,310 -> 416,447 B -42.19%); **resolved/excluded from active open debt**; residual runtime translation fetch remains active under P8-01-F2-residual.
+- **TD-13 (uncommitted working-tree dependence):** **resolved 2026-12-15 by P8-10** - ten reviewed P8-02 files committed `6bae34e8`, pushed `origin/fix/courtzon-live-phase1`, official Coolify webhook deployment `1547` built/deployed images tagged `...:6bae34e8...` from that commit; all four Production containers healthy; working-tree/no-reset policy documented; unrelated docs/e2e changes remain local and are not Docker build inputs. Preserved as resolved historical record; excluded from active count (78 active).
+- **A11Y6-03** (Critical `/contact` unlabeled controls): **Resolved/Closed 2026-12-15** - commit `bebd4c4c` deployed via Coolify `1548`; regression red/green + typecheck on isolated Production host; post-deploy 8/8 `/contact` axe 0 violations + explicit labels + accessible names in rendered tree; evidence `A11Y6-03_REMEDIATION_2026-12-15.md`; excluded from active count (77 active), historical P8-06 audit row preserved.
+- **OI-01 local residue:** 23 orphan bookings / 1,317 orphan notifications retained by explicit owner decision 2026-12-07; not a remediation task; policy decision remains active under OI-01.
+- **BRF-04 historical failures (Oct 31):** non-recurring historical observation; still tracked active Low for regression-test confirmation/stale failed-record cleanup because cleanup unverified; not claimed as current production failure.
+
+### Practical priority and dependency view (not a new roadmap; official task order unchanged)
+
+| Priority group (recommended sequencing only) | Active items (canonical IDs) | Dependencies / blockers / verification requirements |
+|---|---|---|
+| **1. High blockers to Phase 8 acceptance (P8-10/A11Y6-03 updated)** | High: BRF-01, A11Y6-01, A11Y6-02, A11Y6-16, OI-05, OI-09. Critical A11Y6-03 resolved/closed 2026-12-15 (deployment `1548`); TD-13 resolved P8-10 (deployment `1547`). | Authorized code/config fix + deploy + Production regression; A11Y6-02 requires physical/screen-reader UAT; OI-05/OI-09 require owner governance/deployment authorization (test DB choice, rollback retention/restore drill); BRF-01 needs owner-approved backlog cleanup separate; A11Y6-01/16 axe contrast regression after deploy. |
+| **2. Medium security/ops/product debt requiring disposition** | PLF-01, PLF-02, PLF-03; BRF-02, BRF-03, BRF-05, BRF-06; ELM-02, ELM-03, ELM-01, ELM-04, ELM-05, ELM-06; RSP-02, RSP-03; QPF-03, QPF-04, QPF-05, QPF-06, QPF-07, QPF-09, QPF-13; A11Y6-04,05,06,07,08,09,10,11,12; TD-01, TD-12, OI-01, OI-03, OI-04, TD-06, P8-01-F1, OI-10. | Most require authorization; protected/admin runtime verification (ELM-03, A11Y6-10, authenticated QPF) requires approved login/session UAT; PLF-01/02 need config/log-flow change + authorized mail/reset UAT; BRF-02 waits next nightly backups + alert; BRF-05/06 need isolated socket test; QPF indexes/telemetry require DBA/owner approval; RSP-02/03 CSS+responsive regression; A11Y6 needs axe/manual + AT UAT; P8-01-F1 needs owner-approved asset optimization; OI-10 requires dedicated lint cleanup; OI-01/OI-03/OI-04/TD-06 need owner decisions/test env. |
+| **3. Low polish / hygiene debt** | QPF-01,02,08,10,11,12; BRF-04,07,08,09,10,11; PLF-04,05; A11Y6-13,14,15; RSP-01,04,05; ELM-07,08; OI-02,06,07,08; P8-01-F3,F5,F2-residual; P8-02-T2. | Low remediation priority; still require authorization/deploy regression for fixes; RSP-04 and A11Y6-14/02 need physical iPhone/mobile UAT; A11Y6-13 reduced-motion browser check; P8-02-T2 waits P8-10 post-deploy re-measure; PLF-04/05 logging config; P8-01-F3/F5 waiting owner decisions; BRF-08 pre-scale gate; BRF-11 logging facet closure coordinated with PLF-06. |
+| **4. Accepted / deferred / informational (tracked, no active remediation required now)** | P8-02-T1 (accepted trade-off; Production re-measured P8-10), PLF-07 (informational), QPF-12 (Low/Informational), A11Y6-14 (Low/Informational; included low band above), BRF-04 historical non-recurring note; OI-01 local residue retained owner decision; A11Y-001..006 fixed historical (excluded); TD-13 resolved P8-10 historical excluded; P8-01-F2 main Production-verified P8-10 historical excluded. | Informational/monitoring only; P8-02-T1 confirmed +5 JS requests / net -135,123 B JS transfer; P8-02-T2 remains Low/Open/inconclusive after post-deploy n=3; telemetry enablement (PLF-07) requires owner approval; no closure of open items without evidence/regression. |
+
+### Quality checks executed (documentation only)
+
+- All 77 active canonical items as of A11Y6-03 remediation 2026-12-15 (79 in P8-09 snapshot; TD-13 resolved P8-10; A11Y6-03 resolved 2026-12-15, both preserved below with resolution status) have stable IDs, titles, severity/band/literal label, category, component, evidence reference, evidence class, technical explanation, impact, rationale, owner, dependencies/blockers, testable closure criteria, and remediation authorization state (verified programmatically by the P8-09 generator; P8-10/A11Y6-03 updates documented in technical debt inventory/change log).
+- All alias/legacy IDs TD-01..TD-20 and OI-01..OI-16 are mapped above; no existing finding removed/downgraded/closed; duplicate relationships preserve history and canonical counting.
+- Evidence references point to existing P8-01..P8-08 reports, `TECHNICAL_DEBT.md`/`OUTSTANDING_ISSUES.md`, or existing source paths; historical vs runtime vs source-reviewed distinguished.
+- P8-09: P8-02 ten files untouched; no code/build/test/DB/Redis/Docker/Git/deploy change in P8-09 (documentation-only). P8-10 update (2026-12-15): authoritative owner authorization executed the P8-02 release (commit `6bae34e8`, Coolify deployment `1547`) and Production post-deployment verification; TD-13 resolved by that executed evidence; remaining active findings preserved, no other closure/severity change.
+
+
+---
+
 ## Change log for this register
 
 | Date | Change |
 |---|---|
 | 2026-10-31 | Created from P8.7.14.5 -- P8.7.14.13 evidence. No status marked `Completed` in this release. |
+| 2026-12-15 | OI-10 added: pre-existing frontend lint baseline drift observed identically on baseline and P8-02 optimized builds. |
+| 2026-12-15 | OI-11 added: P8-03 query performance review findings and DB telemetry gap (QPF-01..13, TD-15). |
+| 2026-12-15 | OI-12 added: P8-04 background jobs/realtime findings (BRF-01..11, TD-16) incl. High hourly digest feedback loop and backup/observability/presence/socket-revocation items. |
+| 2026-12-15 | OI-13 added: P8-05 production logging/sensitive-data review findings PLF-01..07 (TD-17); BRF-11 remains Low/Open. |
+| 2026-12-15 | OI-14 added: P8-06 accessibility audit findings A11Y6-01..16 (TD-18): critical /contact labels, GSK dark tab contrast, pricing light contrast, pinch-zoom JS/CSS block, manual keyboard/form/dialog/i18n/reduced-motion findings. |
+| 2026-12-15 | OI-15 added: P8-07 responsive behavior review findings RSP-01..05 (TD-19): 768–769 px English header CTA clip, 320 px org/seller stepper overflow, 320 px landing hero stat clip, 14 px form controls iOS focus-zoom risk, /sell-with-us Arabic RTL step connectors off-grid. |
+| 2026-12-15 | OI-16 added: P8-08 error/loading/empty states review findings ELM-01..08 (TD-20): malformed tournament ID infinite spinner, CMS failures shown as 404 without Retry, ignored query errors → false empty/zero states, raw error detail exposure, missing accessible loading/error status semantics, GSK Qualification unresolved placeholders, GSK Groups public organizer copy/non-GSK standings omission, LegalConsent no retry. |
+| 2026-12-15 | P8-09 consolidated traceability/severity/priority view added: 79 canonical active items (Critical 1/High 7/Medium 40/Low 30/Informational 1); duplicate mappings (BRF-11=PLF-06 logging facet, legacy TD/OI aliases, related-but-distinct A11Y/RSP/ELM/QPF/BRF); no severity changed, no finding removed/closed/downgraded. |
+| 2026-12-15 | P8-10 update: TD-13 resolved by owner-authorized P8-02 release (commit 6bae34e8, Coolify deployment 1547) with deployed images/healthy containers verified; active canonical items now 78 (Critical 1/High 6/Medium 40/Low 30/Informational 1; P8-09 snapshot 79 preserved); P8-02 main optimization Production-verified (initial JS -44.16%, combined -41.11%, entry -42.19%, i18n -66.31%, HTTP initial -34.30%, JS transfer -29.17%); TD-14 residuals/P8-02-T1/T2 and all other findings remain open; no other closure/severity change. |
+| 2026-12-15 | A11Y6-03 remediation closure: commit `bebd4c4c` deployed Coolify `1548`; post-deploy `/contact` 8/8 axe/accessibility-tree PASS; A11Y6-03 resolved/closed; active canonical items now 77 (Critical 0/High 6/Medium 40/Low 30/Informational 1; P8-09 snapshot 79 preserved); remaining A11Y6/BRF/PLF/QPF/RSP/ELM/legacy items remain open; no other closure/severity change. |
