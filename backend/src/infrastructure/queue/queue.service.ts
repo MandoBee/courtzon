@@ -124,6 +124,8 @@ export interface ProcessNotificationDigestJob {
   eventName: string;
   windowId: number;
   count: number;
+  /** Deterministic per-recipient/frequency/window key used to suppress retry duplicates. */
+  idempotencyKey?: string;
 }
 
 export interface SendScheduledNotificationJob {

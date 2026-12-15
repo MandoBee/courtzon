@@ -24,6 +24,7 @@ const repo = vi.hoisted(() => ({
 const notificationRepo = vi.hoisted(() => ({
   create: vi.fn(),
   recipientExists: vi.fn(),
+  hasExisting: vi.fn(),
 }));
 const deliver = vi.hoisted(() => vi.fn(async () => ({ success: true, provider: 'in_app' })));
 const auditEvent = vi.hoisted(() => vi.fn(async () => undefined));
@@ -109,6 +110,7 @@ function digestJob(overrides: Partial<ProcessNotificationDigestJob> = {}): Proce
 beforeEach(() => {
   vi.clearAllMocks();
   notificationRepo.recipientExists.mockResolvedValue(true);
+  notificationRepo.hasExisting.mockResolvedValue(false);
   notificationRepo.create.mockResolvedValue(501);
   repo.createDelivery.mockResolvedValue(77);
   auditEvent.mockResolvedValue(undefined);
@@ -187,11 +189,75 @@ describe('CZ-001 — digest worker recipient integrity', () => {
     await expect(handleProcessNotificationDigest(digestJob()))
       .resolves.toBeUndefined();
 
+    expect(notificationRepo.hasExisting).not.toHaveBeenCalled();
     expect(notificationRepo.create).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 77, eventName: 'system:digest' }),
     );
     expect(repo.createDelivery).toHaveBeenCalledWith(601, 77, 'in_app');
     expect(repo.recordAnalytics).toHaveBeenCalledWith(601, 77, 'digested', 'in_app');
+  });
+
+  it('suppresses a duplicate digest retry when the idempotency key already exists', async () => {
+    const idempotencyKey = 'digest-hourly-2026-12-15T10-77';
+    notificationRepo.hasExisting.mockResolvedValueOnce(true);
+
+    await expect(handleProcessNotificationDigest(digestJob({ idempotencyKey })))
+      .resolves.toBeUndefined();
+
+    expect(notificationRepo.hasExisting).toHaveBeenCalledWith(
+      77,
+      'system:digest',
+      'digest_run',
+      idempotencyKey,
+    );
+    expect(notificationRepo.create).not.toHaveBeenCalled();
+    expect(repo.createDelivery).not.toHaveBeenCalled();
+    expect(repo.recordAnalytics).not.toHaveBeenCalled();
+    expect(auditEvent).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(logFns.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 77,
+        eventName: 'system:digest',
+        idempotencyKey,
+        reason: 'duplicate_suppressed',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('stores the idempotency key on first digest creation and suppresses repeated execution', async () => {
+    const idempotencyKey = 'digest-hourly-2026-12-15T10-77';
+    const seen = new Set<string>();
+    notificationRepo.hasExisting.mockImplementation(async (_u: number, _e: string, _t: string, key: string) => seen.has(key));
+    notificationRepo.create.mockImplementation(async (data: any) => {
+      if (data.relatedEntityId) seen.add(data.relatedEntityId);
+      return 602;
+    });
+
+    await expect(handleProcessNotificationDigest(digestJob({ idempotencyKey })))
+      .resolves.toBeUndefined();
+    await expect(handleProcessNotificationDigest(digestJob({ idempotencyKey })))
+      .resolves.toBeUndefined();
+
+    expect(notificationRepo.hasExisting).toHaveBeenCalledWith(
+      77,
+      'system:digest',
+      'digest_run',
+      idempotencyKey,
+    );
+    expect(notificationRepo.create).toHaveBeenCalledTimes(1);
+    expect(notificationRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 77,
+        eventName: 'system:digest',
+        relatedEntityType: 'digest_run',
+        relatedEntityId: idempotencyKey,
+      }),
+    );
+    expect(repo.createDelivery).toHaveBeenCalledTimes(1);
+    expect(repo.createDelivery).toHaveBeenCalledWith(602, 77, 'in_app');
+    expect(repo.recordAnalytics).toHaveBeenCalledTimes(1);
   });
 
   it('keeps unrelated digest-worker failures retryable', async () => {

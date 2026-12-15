@@ -75,6 +75,7 @@ export class DigestRepository {
        FROM notifications n
        LEFT JOIN notification_categories nc ON nc.id = n.category_id
        WHERE n.created_at >= ? AND n.is_read = 0
+         AND (n.event_name IS NULL OR n.event_name <> 'system:digest')
        GROUP BY n.user_id
        HAVING notification_count > 0
        LIMIT 500`,

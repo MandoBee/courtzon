@@ -158,6 +158,22 @@ export async function handleProcessNotificationDigest(job: ProcessNotificationDi
     return;
   }
 
+  if (job.idempotencyKey) {
+    const existing = await notificationRepository.hasExisting(
+      job.userId,
+      'system:digest',
+      'digest_run',
+      job.idempotencyKey,
+    );
+    if (existing) {
+      log.info(
+        { userId: job.userId, eventName: 'system:digest', idempotencyKey: job.idempotencyKey, reason: 'duplicate_suppressed' },
+        'Duplicate digest suppressed - already created',
+      );
+      return;
+    }
+  }
+
   const ab = await selectVariant('system:digest', job.categorySlug, job.userId);
   const effectiveTemplateId = ab.templateId;
 
@@ -180,6 +196,8 @@ export async function handleProcessNotificationDigest(job: ProcessNotificationDi
     templateVersion: template.version,
     renderedTitle: resolved.title,
     renderedBody: resolved.body ?? undefined,
+    relatedEntityType: job.idempotencyKey ? 'digest_run' : undefined,
+    relatedEntityId: job.idempotencyKey,
   });
 
   if (notificationId === null) {

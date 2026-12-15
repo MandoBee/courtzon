@@ -29,10 +29,26 @@ describe('digest scheduler — canonical job payload', () => {
     await processDigest('daily');
 
     expect(queueAdd).toHaveBeenCalledTimes(1);
-    expect(queueAdd).toHaveBeenCalledWith(
-      'process_notification_digest',
-      { userId: 5, categorySlug: 'system', eventName: 'system:digest', windowId: 0, count: 4 },
-      expect.objectContaining({ attempts: 3 }),
+    const [type, payload, opts] = queueAdd.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(type).toBe('process_notification_digest');
+    expect(payload).toMatchObject({
+      userId: 5,
+      categorySlug: 'system',
+      eventName: 'system:digest',
+      windowId: 0,
+      count: 4,
+    });
+    expect(payload.idempotencyKey).toMatch(/^digest-daily-\d{4}-\d{2}-\d{2}-5$/);
+    expect(opts).toEqual(
+      expect.objectContaining({
+        attempts: 3,
+        jobId: payload.idempotencyKey,
+        backoff: { type: 'fixed', delay: 5000 },
+      }),
     );
   });
 

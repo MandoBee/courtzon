@@ -32,14 +32,17 @@ export async function processDueDigests(): Promise<void> {
   const windows = await digestRepository.listDueWindows();
 
   for (const w of windows) {
+    const windowId = Number((w as any).id);
+    const idempotencyKey = `digest-window-${windowId}`;
     try {
       await queueService.add('process_notification_digest', {
         userId: (w as any).user_id,
         categorySlug: (w as any).category_slug,
         eventName: (w as any).event_name,
-        windowId: (w as any).id,
+        windowId,
         count: (w as any).count,
-      }, { delay: 0, attempts: 3 });
+        idempotencyKey,
+      }, { delay: 0, attempts: 3, jobId: idempotencyKey });
 
       await digestRepository.markAggregated((w as any).id);
     } catch (err) {
