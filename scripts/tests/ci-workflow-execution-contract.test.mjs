@@ -79,10 +79,10 @@ function parseSteps(jobLines) {
       name,
       run,
       raw: step.raw.join('\n'),
-      uses: /^uses:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
-      workingDirectory: /^working-directory:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
-      condition: /^if:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
-      continueOnError: /^continue-on-error:\s*true\b/m.test(text),
+      uses: /^\s*uses:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
+      workingDirectory: /^\s*working-directory:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
+      condition: /^\s*if:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null,
+      continueOnError: /^\s*continue-on-error:\s*true\b/m.test(text),
     };
   });
 }
