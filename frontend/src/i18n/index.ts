@@ -102,7 +102,11 @@ function resolveTranslation(
   let value = bundle[key] || registryDefaults[key] || defaultValue || key;
   if (params) {
     Object.entries(params).forEach(([k, v]) => {
-      value = value.replace(`{${k}}`, String(v));
+      const replacement = String(v);
+      // ELM-06: support both single-brace ({key}) and legacy double-brace
+      // ({{key}}) placeholders, replacing every occurrence. Double braces are
+      // processed first so their inner single-brace token is not left behind.
+      value = value.split(`{{${k}}}`).join(replacement).split(`{${k}}`).join(replacement);
     });
   }
   return value;

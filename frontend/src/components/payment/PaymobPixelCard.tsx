@@ -58,24 +58,19 @@ export default function PaymobPixelCard({
           disablePay: true,
           cardValidationChanged: (isValid: boolean) => setIsFormValid(isValid),
           beforePaymentComplete: async () => {
-            console.log('[FLOW] ▶ PaymobPixelCard: beforePaymentComplete called');
             const fn = beforePaymentCompleteRef.current;
             if (fn) {
-              console.log('[FLOW] ▶ PaymobPixelCard: calling BookingModal beforePaymentComplete...');
-              const result = await fn();
-              console.log('[FLOW] ▶ PaymobPixelCard: beforePaymentComplete returned', result);
-              return result;
+              return fn();
             }
             return true;
           },
           afterPaymentComplete: async () => {
-            console.log('[FLOW] ▶ PaymobPixelCard: afterPaymentComplete called');
             onCompleteRef.current();
           },
           onPaymentCancel: async () => onCancelRef.current?.(),
         });
-      } catch (e) {
-        console.error('[PaymobPixel] init error:', e);
+      } catch {
+        // Paymob Pixel initialization failure is surfaced via the UI flow state.
       }
     };
 
@@ -86,7 +81,7 @@ export default function PaymobPixelCard({
       script.src = 'https://cdn.jsdelivr.net/npm/paymob-pixel@latest/main.js';
       script.type = 'module';
       script.onload = startPixel;
-      script.onerror = () => console.error('[PaymobPixel] script load failed');
+      script.onerror = () => undefined;
       document.body.appendChild(script);
     }
 

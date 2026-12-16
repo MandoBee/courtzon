@@ -611,7 +611,9 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
     await userRepository.createResetToken(user.id, token, expiresAt);
 
-    const resetLink = `${process.env.APP_URL || 'http://localhost:5173'}/reset-password?token=${token}`;
+    // PLF-01: carry the reset token in the URL fragment (never sent to the
+    // server or written to access logs). The frontend reads the hash value.
+    const resetLink = `${process.env.APP_URL || 'http://localhost:5173'}/reset-password#token=${encodeURIComponent(token)}`;
 
     eventBusV2.emit('auth:password-reset', {
       userId: user.id,

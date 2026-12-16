@@ -317,18 +317,15 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
 
   const prepareMutation = useMutation({
     mutationFn: (data: any) => {
-      console.log('[Confirm&Pay] prepareMutation.mutationFn → POST /bookings/prepare', data);
       return api.post('/bookings/prepare', data);
     },
     onSuccess: (res) => {
-      console.log('[Confirm&Pay] prepareMutation onSuccess', { status: res.status, prepareId: res.data?.prepareId, clientSecret: res.data?.clientSecret, paymentId: res.data?.paymentId });
       const d = res.data;
       prepareIdRef.current = d.prepareId;
       setPaymentId(d.paymentId || null);
       setPixelClientSecret(d.clientSecret);
     },
     onError: (err: any) => {
-      console.error('[Confirm&Pay] prepareMutation onError', { status: err?.response?.status, data: err?.response?.data, message: err?.message });
       const message = err?.response?.data?.message || err?.message;
       // Only DEFINITIVE outcomes end the logical operation. "Still being
       // processed" (PAYMENT_LOCKED), timeouts and network errors keep the key so
@@ -344,11 +341,9 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
 
   const bookingMutation = useMutation({
     mutationFn: (data: any) => {
-      console.log('[Confirm&Pay] bookingMutation.mutationFn → POST /bookings', data);
       return api.post('/bookings', data);
     },
     onSuccess: (res) => {
-      console.log('[Confirm&Pay] bookingMutation onSuccess', { status: res.status, data: res.data });
       const d = res.data;
       queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
       if (selectedResourceId && apiDate) {
@@ -363,7 +358,6 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
       }
     },
     onError: (err: any) => {
-      console.error('[Confirm&Pay] bookingMutation onError', { status: err?.response?.status, data: err?.response?.data, message: err?.message });
       showToast('Booking failed: ' + (err?.response?.data?.message || err?.message), 'error');
     },
   });
@@ -488,9 +482,7 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
   const selectedHours = selectedSlots.length * ((selectedResource?.slot_duration || selectedResource?.default_slot_duration || 60) / 60);
 
   const handleSubmit = () => {
-    console.log('[Confirm&Pay] handleSubmit clicked', { selectedBranch: !!selectedBranch, selectedResourceId, slotsCount: selectedSlots.length, paymentMethod, bookingType });
     if (!selectedBranch || !selectedResourceId || !selectedSlots.length) {
-      console.warn('[Confirm&Pay] early return — missing selection', { selectedBranch: !!selectedBranch, selectedResourceId, selectedSlots });
       return;
     }
 
@@ -555,10 +547,8 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
       );
       bookingKeyRef.current = operation;
       payload.idempotencyKey = operation.key;
-      console.log('[Confirm&Pay] calling prepareMutation.mutate', { payload });
       prepareMutation.mutate(payload);
     } else {
-      console.log('[Confirm&Pay] calling bookingMutation.mutate', { payload });
       bookingMutation.mutate(payload);
     }
   };
@@ -1170,8 +1160,6 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
               }
             }}
             onComplete={async () => {
-              const _ocStart = Date.now();
-              console.log(`[TRACE][React][+0ms][${new Date(_ocStart).toISOString()}] [BookingModal] onComplete ENTRY — payment done, now confirming`);
               setPixelClientSecret(null);
               showToast('Payment submitted — confirming...', 'info');
               const pmId = paymentId;
@@ -1182,11 +1170,8 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
 
               // Try to confirm payment with Paymob
               if (pmId) {
-                console.log(`[TRACE][React][+${Date.now() - _ocStart}ms][${new Date().toISOString()}] [BookingModal] calling confirmPayment(${pmId})`);
                 const result = await confirmPayment(pmId);
-                console.log(`[TRACE][React][+${Date.now() - _ocStart}ms][${new Date().toISOString()}] [BookingModal] confirmPayment returned confirmed=${result.confirmed} state=${result.state}`);
                 if (result.confirmed) {
-                  console.log(`[TRACE][React][+${Date.now() - _ocStart}ms][${new Date().toISOString()}] [BookingModal] → CONFIRMED — closing modal + navigating`);
                   onClose();
                   showToast('Booking confirmed!');
                   queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
@@ -1200,7 +1185,6 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
 
               // If we have a bookingId, the payment listener will confirm the booking via webhook
               if (bkId) {
-                console.log(`[TRACE][React][+${Date.now() - _ocStart}ms][${new Date().toISOString()}] [BookingModal] → FALLBACK bookingId=${bkId} — navigating to confirmation page (webhook will confirm)`);
                 onClose();
                 showToast('Payment submitted — waiting for confirmation', 'info');
                 queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
@@ -1209,7 +1193,6 @@ export default function BookingModal({ open, onClose }: BookingModalProps) {
               }
 
               // Fall back to polling (webhook will complete)
-              console.log(`[TRACE][React][+${Date.now() - _ocStart}ms][${new Date().toISOString()}] [BookingModal] → FALLBACK pollingPaid=true`);
               setPollingPaid(true);
             }}
             onCancel={() => {

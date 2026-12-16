@@ -53,3 +53,35 @@ describe('CZ-LIVE-09 — DB-backed translations decode literal Unicode escapes',
     expect(t(APPEARANCE_KEY)).toBe('Open appearance settings →');
   });
 });
+
+describe('ELM-06 — interpolation supports legacy double-brace and single-brace placeholders', () => {
+  it('interpolates double-brace placeholders from the generated registry defaults', async () => {
+    apiMock.get.mockResolvedValueOnce({ data: { data: {} } });
+    await useI18nStore.getState().loadTranslations('en');
+
+    expect(t('financial_position.open_entitlements', { count: 7 })).toBe('7 open entitlements');
+    const rule = t('tournaments.hub.gsk.qualRuleText', {
+      top: 2,
+      third: ' + 1 best third(s)',
+      ordering: 'rank',
+    });
+    expect(rule).toBe('Top 2 per group + 1 best third(s) · ordering: rank');
+    expect(rule).not.toContain('{');
+    expect(rule).not.toContain('}');
+  });
+
+  it('interpolates DB-backed double-brace strings and repeated single-brace placeholders', async () => {
+    apiMock.get.mockResolvedValueOnce({
+      data: {
+        data: {
+          'gsk.custom.rule': 'Top {{top}} of {{group}} then {{top}}',
+          'gsk.custom.repeat': '{count}/{count}',
+        },
+      },
+    });
+    await useI18nStore.getState().loadTranslations('en');
+
+    expect(t('gsk.custom.rule', { top: 3, group: 8 })).toBe('Top 3 of 8 then 3');
+    expect(t('gsk.custom.repeat', { count: 5 })).toBe('5/5');
+  });
+});

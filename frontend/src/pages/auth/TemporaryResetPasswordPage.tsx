@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -7,6 +7,7 @@ import { useToast } from '../../components/ui/Toast';
 import api from '../../services/api';
 import { Button, PasswordInput, Card } from '../../components/ui';
 import SiteBrand from '../../components/branding/SiteBrand';
+import { readResetEmail } from './resetFlowParams';
 
 const ResetSchema = z.object({
   newPassword: z.string().min(6, 'Password must be at least 6 characters'),
@@ -23,10 +24,11 @@ type ResetForm = z.infer<typeof ResetSchema>;
  * TODO: Replace with email verification flow when email service is enabled.
  */
 export default function TemporaryResetPasswordPage() {
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const email = searchParams.get('email') || '';
+  const email = readResetEmail(location.hash, searchParams.toString());
   const [done, setDone] = useState(false);
 
   const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<ResetForm>({

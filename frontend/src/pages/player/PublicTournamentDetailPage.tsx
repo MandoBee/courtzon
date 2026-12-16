@@ -44,7 +44,23 @@ export default function PublicTournamentDetailPage() {
     retry: retryUnlessNotFound,
   });
 
-  if (isLoading || !Number.isFinite(tid)) {
+  // ELM-01: a malformed/non-numeric ID must never render an infinite spinner.
+  // It skips the query and shows an explicit, recoverable unavailable state.
+  if (!Number.isFinite(tid)) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-10">
+        <Card>
+          <p role="alert" className="text-sm text-[var(--color-text-muted)]">
+            This tournament is unavailable or not public.
+          </p>
+          <Link to="/tournaments/public" className="inline-block mt-3 text-sm text-[var(--color-primary-text)] hover:underline">
+            ← Back to public tournaments
+          </Link>
+        </Card>
+      </div>
+    );
+  }
+  if (isLoading) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-10 flex justify-center"><Spinner /></div>
     );

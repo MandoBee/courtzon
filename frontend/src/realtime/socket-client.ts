@@ -33,10 +33,6 @@ function resolveSocketUrl(): string {
 
 const SOCKET_URL = resolveSocketUrl();
 
-const log = (msg: string, ...args: unknown[]) => {
-  console.log(`[Socket ${new Date().toISOString().slice(11, 23)}] ${msg}`, ...args);
-};
-
 // ── singleton state ──────────────────────────────────────────────────
 
 let socket: Socket | null = null;
@@ -45,10 +41,7 @@ const stateListeners = new Set<(s: SocketState) => void>();
 
 function setState(next: SocketState) {
   if (currentState === next) return;
-  const prev = currentState;
   currentState = next;
-  console.log(`[TRACE][SocketClient][${new Date().toISOString()}] STATE ${prev} → ${next}`);
-  log('%s → %s', prev, next);
   stateListeners.forEach((fn) => fn(next));
 }
 
@@ -102,14 +95,10 @@ export function createSocket(): Socket {
   setState('connecting');
 
   socket.on('connect', () => {
-    const transport = (socket?.io.engine as any)?.transport?.name || 'unknown';
-    console.log(`[TRACE][SocketClient][${new Date().toISOString()}] CONNECTED id=${socket?.id} transport=${transport}`);
-    log('Connected id=%s transport=%s', socket?.id, transport);
     setState('connected');
   });
 
   socket.on('disconnect', (reason) => {
-    log('Disconnected reason=%s', reason);
     if (reason === 'io server disconnect') {
       setState('disconnected');
       return;
@@ -119,7 +108,6 @@ export function createSocket(): Socket {
 
   socket.on('connect_error', (err) => {
     const msg = err.message || '';
-    log('connect_error message=%s', msg);
 
     const isAuthError =
       msg.includes('Authentication') ||
@@ -136,20 +124,17 @@ export function createSocket(): Socket {
     }
   });
 
-  socket.io.on('reconnect_attempt', (attempt) => {
-    log('Reconnect attempt #%d', attempt);
+  socket.io.on('reconnect_attempt', () => {
     if (currentState !== 'auth_failed') {
       setState('reconnecting');
     }
   });
 
-  socket.io.on('reconnect', (attempt) => {
-    log('Reconnected after %d attempts', attempt);
+  socket.io.on('reconnect', () => {
     setState('connected');
   });
 
   socket.io.on('reconnect_failed', () => {
-    log('Reconnect failed — all attempts exhausted');
     setState('disconnected');
   });
 

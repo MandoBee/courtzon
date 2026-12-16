@@ -554,6 +554,18 @@ describe('P7-03 W14 — login/token, verification and deny-safe roles', () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
+  it('PLF-01 forgotPassword emits a reset link whose token is in the URL fragment, not a query string', async () => {
+    mocks.findByEmail.mockResolvedValueOnce({ id: 4242, email: 't@t.local' });
+    await authService.forgotPassword('t@t.local');
+
+    expect(mocks.createResetToken).toHaveBeenCalledTimes(1);
+    const resetCall = mocks.emit.mock.calls.find(([event]) => event === 'auth:password-reset');
+    expect(resetCall).toBeTruthy();
+    const payload = resetCall?.[1] as { resetLink?: string };
+    expect(payload.resetLink).toMatch(/\/reset-password#token=[0-9a-f]{64}$/);
+    expect(payload.resetLink).not.toContain('?token=');
+  });
+
   it('resetPassword rejects expired tokens and never rewrites the password', async () => {
     mocks.findResetToken.mockResolvedValue({
       user_id: 4242, expires_at: new Date(Date.now() - 1000).toISOString(), used_at: null,

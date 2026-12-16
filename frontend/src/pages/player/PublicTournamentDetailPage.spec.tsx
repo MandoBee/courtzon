@@ -36,10 +36,11 @@ function renderPage(
     // Mirrors the query's own policy: one zero-delay transient retry.
     defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
   }),
+  entry = '/tournaments/public/1',
 ) {
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/tournaments/public/1']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/tournaments/public/:id" element={<PublicTournamentDetailPage />} />
           <Route path="/tournaments/public" element={<div>PUBLIC_LIST</div>} />
@@ -136,4 +137,17 @@ describe('PublicTournamentDetailPage — F-02 error handling (UX-15B)', () => {
     // Back link + sign-in CTA preserved.
     expect(screen.getByText('← Back to public tournaments')).toBeTruthy();
   });
+
+  it.each(['/tournaments/public/not-a-number', '/tournaments/public/NaN'])(
+    'ELM-01: malformed tournament ID %s renders alert + back link, never an infinite spinner',
+    (entry) => {
+      renderPage(undefined, entry);
+
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain('This tournament is unavailable or not public.');
+      expect(screen.getByRole('link', { name: /Back to public tournaments/ })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      expect(__state.getMock).not.toHaveBeenCalled();
+    },
+  );
 });

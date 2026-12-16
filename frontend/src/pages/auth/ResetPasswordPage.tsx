@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import { useLocation, useSearchParams, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -7,6 +7,7 @@ import { t } from '../../i18n';
 import api from '../../services/api';
 import { Button, PasswordInput, Card } from '../../components/ui';
 import SiteBrand from '../../components/branding/SiteBrand';
+import { readResetToken } from './resetFlowParams';
 
 const ResetSchema = z.object({
   newPassword: z.string().min(6, t('auth.reset.min_length')),
@@ -19,8 +20,9 @@ const ResetSchema = z.object({
 type ResetForm = z.infer<typeof ResetSchema>;
 
 export default function ResetPasswordPage() {
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const token = searchParams.get('token') || '';
+  const token = readResetToken(location.hash, searchParams.toString());
   const [done, setDone] = useState(false);
 
   const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<ResetForm>({

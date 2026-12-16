@@ -174,8 +174,7 @@ async function loadScopes(): Promise<OrgScope[]> {
       seen.add(org.id);
       return true;
     });
-  } catch (err) {
-    console.error('[loadScopes] failed:', err);
+  } catch {
     return [];
   }
 }

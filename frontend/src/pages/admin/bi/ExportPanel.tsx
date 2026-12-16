@@ -39,8 +39,8 @@ export function ExportPanel() {
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-    } catch (e: any) {
-      console.error('Export failed', e);
+    } catch {
+      // Export failure keeps the current view; errors are surfaced by the API layer.
     } finally {
       setLoading(false);
     }

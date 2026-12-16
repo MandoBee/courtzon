@@ -75,7 +75,7 @@ export default function AmenitiesPage() {
   const toggleActiveMutation = useMutation({
     mutationFn: ({ id, isActive }: { id: number; isActive: boolean }) => api.put(`/amenities/${id}`, { isActive }),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['admin', 'amenities'] }); showToast('Status updated!'); },
-    onError: (err: any) => { console.error('Toggle active failed', err); showToast('Failed: ' + getErrorMessage(err), 'error'); },
+    onError: (err: any) => { showToast('Failed: ' + getErrorMessage(err), 'error'); },
   });
 
   const resetForm = () => { setShowForm(false); setEditing(null); setNameEn(''); setNameAr(''); setIcon(''); setCategory('facilities'); setSortOrder('0'); };

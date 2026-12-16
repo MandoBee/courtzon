@@ -8,6 +8,7 @@ import api from '../../services/api';
 import { featureFlags } from '../../config/feature-flags';
 import { Button, Input, Card } from '../../components/ui';
 import SiteBrand from '../../components/branding/SiteBrand';
+import { resetPasswordPath, temporaryResetPath } from './resetFlowParams';
 
 const ForgotSchema = z.object({
   email: z.string().email(t('validation.invalid_email')),
@@ -29,7 +30,7 @@ export default function ForgotPasswordPage() {
       if (featureFlags.auth.temporaryPasswordReset) {
         const res = await api.post('/auth/temporary-reset/verify', { email: data.email });
         if (res.data?.email) {
-          navigate(`/temporary-reset-password?email=${encodeURIComponent(res.data.email)}`);
+          navigate(temporaryResetPath(String(res.data.email)));
           return;
         }
       }
@@ -37,7 +38,7 @@ export default function ForgotPasswordPage() {
       const token = res.data?.token;
       setStep('done');
       if (token) {
-        setTimeout(() => navigate(`/reset-password?token=${token}`), 1500);
+        setTimeout(() => navigate(resetPasswordPath(String(token))), 1500);
       }
     } catch (err: any) {
       setError('root', { message: err.response?.data?.message || 'Something went wrong' });
