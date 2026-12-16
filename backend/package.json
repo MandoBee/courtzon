@@ -62,5 +62,8 @@
     "typescript": "^6.0.3",
     "vitest": "^4.1.6",
     "yaml": "^2.9.0"
+  },
+  "overrides": {
+    "semver": "7.8.6"
   }
 }

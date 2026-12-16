@@ -17,8 +17,8 @@ const mockShowToast = vi.fn();
 
 vi.mock('../../services/api', () => ({
   default: {
-    get: (...args: any[]) => mockGet(...args),
-    post: (...args: any[]) => mockPost(...args),
+    get: (...args: unknown[]) => mockGet(...args),
+    post: (...args: unknown[]) => mockPost(...args),
   },
 }));
 
@@ -32,7 +32,8 @@ vi.mock('../../i18n', () => ({
 
 vi.mock('../../store/auth.store', () => ({
   useAuthStore: Object.assign(
-    (selector: any) => selector({ user: { id: 1, permissions: ['*'] } }),
+    (selector: (state: { user: { id: number; permissions: string[] } }) => unknown) =>
+      selector({ user: { id: 1, permissions: ['*'] } }),
     { getState: () => ({ user: { id: 1, permissions: ['*'], defaultCurrency: 'EGP' } }) },
   ),
 }));
@@ -45,11 +46,11 @@ vi.mock('../../hooks/usePaymentConfirm', () => ({
 }));
 
 vi.mock('../../components/payment/PaymobPixelCard', () => ({
-  default: ({ onCancel }: any) => <button onClick={onCancel}>CANCEL_PIXEL</button>,
+  default: ({ onCancel }: { onCancel: () => void }) => <button onClick={onCancel}>CANCEL_PIXEL</button>,
 }));
 
 vi.mock('../../components/payment/PaymentStatusPoller', () => ({
-  default: ({ endpoint }: any) => <div>POLLING:{endpoint}</div>,
+  default: ({ endpoint }: { endpoint: string }) => <div>POLLING:{endpoint}</div>,
 }));
 
 import WalletPage from './WalletPage';
@@ -70,7 +71,7 @@ function depositCalls() {
 }
 
 function depositKeys() {
-  return depositCalls().map((call) => (call[1] as any)?.idempotencyKey);
+  return depositCalls().map((call) => (call[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey);
 }
 
 async function fillAndSubmit(amount = '250') {

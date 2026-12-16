@@ -70,8 +70,8 @@ export default function AccountingPeriodsPage() {
 
   const generateMutation = useMutation({
     mutationFn: () => api.post('/admin/accounting/periods/generate', { fiscalYear }),
-    onSuccess: (r: any) => {
-      const d = r.data?.data ?? {};
+    onSuccess: (r: { data?: { data?: { created: number; existing: number } } }) => {
+      const d = r.data?.data ?? { created: 0, existing: 0 };
       queryClient.invalidateQueries({ queryKey: ['accounting', 'periods'] });
       setShowGenerate(false);
       if (d.created > 0) {

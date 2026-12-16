@@ -73,8 +73,8 @@ export default function OrgAccountingPeriodsPage() {
 
   const generateMutation = useMutation({
     mutationFn: () => api.post(`/org/${orgId}/accounting/periods/generate`, { fiscalYear }),
-    onSuccess: (r: any) => {
-      const d = r.data?.data ?? {};
+    onSuccess: (r: { data?: { data?: { created: number; existing: number } } }) => {
+      const d = r.data?.data ?? { created: 0, existing: 0 };
       invalidateOrgAccounting();
       setShowGenerate(false);
       if (d.created > 0) {

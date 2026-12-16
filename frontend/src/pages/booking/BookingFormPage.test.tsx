@@ -335,7 +335,7 @@ describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => 
       fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
       await waitFor(() => expect(prepareCalls().length).toBe(2));
 
-      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      const keys = prepareCalls().map((call) => (call[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey);
       expect(keys[0]).toBeTruthy();
       expect(keys[1]).toBe(keys[0]);
     } finally {
@@ -377,7 +377,7 @@ describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => 
       fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
       await waitFor(() => expect(prepareCalls().length).toBe(2));
 
-      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      const keys = prepareCalls().map((call) => (call[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey);
       expect(keys[1]).toBe(keys[0]);
     } finally {
       vi.mocked(api.post).mockImplementation(basePost);
@@ -416,7 +416,7 @@ describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => 
       fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
       await waitFor(() => expect(prepareCalls().length).toBe(2));
 
-      const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+      const keys = prepareCalls().map((call) => (call[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey);
       expect(keys[1]).not.toBe(keys[0]);
     } finally {
       vi.mocked(api.post).mockImplementation(basePost);
@@ -436,7 +436,7 @@ describe('BookingFormPage â€” CZ033-UAT-001 card payment lifecycle', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Pay' }));
     await waitFor(() => expect(prepareCalls().length).toBe(2));
 
-    const keys = prepareCalls().map((call) => (call[1] as any)?.idempotencyKey);
+    const keys = prepareCalls().map((call) => (call[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBeTruthy();
     expect(keys[1]).not.toBe(keys[0]);

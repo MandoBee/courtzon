@@ -26,9 +26,13 @@ ENV VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED=$VITE_FEATURE_AUTH_TEMPOR
 
 RUN npm run build
 
-FROM nginx:1.27-alpine AS runner
+FROM nginx:1.29-alpine AS runner
 
-RUN apk add --no-cache curl && addgroup -S appgroup && adduser -S appuser -G appgroup
+# Security remediation P10-F01: use a supported nginx/alpine base and apply
+# the latest compatible Alpine security updates to remove HIGH/CRITICAL CVEs.
+RUN apk upgrade --no-cache \
+  && apk add --no-cache curl \
+  && addgroup -S appgroup && adduser -S appuser -G appgroup
 
 COPY --from=builder /app/dist/ /usr/share/nginx/html/
     COPY frontend/nginx.conf /etc/nginx/nginx.conf

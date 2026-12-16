@@ -221,7 +221,7 @@ export default function BookingFormPage() {
       // Only DEFINITIVE outcomes end the logical operation. "Still being
       // processed" (PAYMENT_LOCKED), timeouts and network errors keep the key so
       // a retry can never create a second provider intention.
-      const code = (err as any)?.response?.data?.code as string | undefined;
+      const code = (err as { response?: { data?: { code?: string } } } | null | undefined)?.response?.data?.code;
       const definitive = code === 'PAYMENT_ALREADY_PROCESSED'
         || code === 'PAYMENT_FAILED'
         || /different (booking|payment) payload|new idempotency key|already completed|attempt is final/i.test(message);
