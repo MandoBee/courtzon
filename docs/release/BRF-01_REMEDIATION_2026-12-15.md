@@ -10,7 +10,9 @@
 | Head before remediation | `ece83c53ca727518c6a066e5699059461b91a30e`; no staged changes; unrelated modified/untracked files preserved |
 | Remediation commit | **`1976d80fd18058dd9e2983a1b2bc52135ff6e421`** (parent `ece83c53...`); pushed `ece83c53..1976d80f`; `git ls-remote origin refs/heads/fix/courtzon-live-phase1` verified |
 | Production deployment | **Coolify `1550`** (UUID `2addppg7fqvxzb6ovon1pmnt`), commit `1976d80fd18058dd9e2983a1b2bc52135ff6e421`, `finished` `2026-12-15T21:30:18Z` (webhook) |
-| Post-deployment result | Deployed/healthy; backend compiled bundle contains exclusion + idempotency markers; health/public checks PASS; live multi-hour Growth-flat observation and backlog plan NOT RUN/PENDING |
+| Post-deployment result | Deployed/healthy; backend compiled bundle contains exclusion + idempotency markers; health/public checks PASS; live multi-hour Growth-flat observation and backlog plan NOT RUN/PENDING (historical 2026-12-15 status) |
+
+> **2026-12-16 addenda:** §9 records owner approval of **Alternative A — Retain All** (backlog-plan criterion MET); §10 records live-monitoring evidence reconciliation **Decision A — MET (existing evidence sufficient)**; §11 records owner-authorized formal closure: **BRF-01 RESOLVED/CLOSED — 2026-12-16** (all three TD-16 criteria MET; historical backlog and all associated records retained unchanged; no data modifications).
 
 ---
 
@@ -102,3 +104,52 @@ On-host evidence: `/tmp/cz-brf-01/isolation.json`, `red-final.out`, `green-test.
 - **Repository:** only eight reviewed backend/test files committed in `1976d80f`; unrelated working-tree changes and untracked files preserved; docs updated locally in a separate follow-up commit; no phase denominator/task order/acceptance criteria changed.
 
 **Final production verification:** `2026-12-15T21:31:02Z` health checks 200, containers healthy, Coolify `1550` finished on commit `1976d80f`; final follow-up docs commit/deployment noted in progress report.
+
+---
+
+## 9. Owner Approval Addendum — 2026-12-16 (Documentation Only)
+
+- **Owner decision recorded:** `Owner decision: APPROVED.` — **Alternative A — Retain All: APPROVED** (exact full wording recorded in `BRF-01_HISTORICAL_BACKLOG_REMEDIATION_PLAN.md` §19).
+- **Approved scope:** the historical digest backlog and all associated records must remain unchanged — retain all historical `system:digest` notifications, all associated delivery records, all notification audit-trail records, all notification analytics records, all related published-events/outbox records, orphaned records and unknown-provenance records; do not delete, archive, soft-delete, expire or otherwise modify historical records; do not activate cleanup policies; do not execute cleanup jobs or SQL data modifications.
+- **TD-16 closure-criteria impact:** the **backlog cleanup plan approved** criterion is **satisfied** by this explicit owner approval of Alternative A — Retain All. Historical code/test evidence remains unchanged (green focused tests 27/27 + backend typecheck exit 0); per official status authority `COURTZON_RELEASE_PROGRESS.md`, the live `>=2` hourly Production-cycle observation remains pending. Therefore **BRF-01 remains PARTIALLY VERIFIED / OPEN — High (not closed)**; active count remains **77**; Phase 8 acceptance remains **NOT MET**; overall **80/100 (80%)**; Phase 9 gated.
+- **Operational boundary:** documentation-only; no database connection/queries/writes, no Redis/BullMQ access/mutations, no Paymob/payment operations, no Docker rebuild/restart/deploy, no local builds/tests/CI/runtime checks, no commits/pushes. Historical counts/timestamps/evidence in sections 1–8 remain preserved unchanged.
+
+---
+
+## 10. Live-Monitoring Evidence Reconciliation Addendum — 2026-12-16 (Documentation/Evidence Review Only)
+
+**Decision:** **A — `MET — EXISTING EVIDENCE SUFFICIENT`** for the exact TD-16 criterion:
+> "Over >=2 hourly runs no new system:digest rows for users whose only unread rows are digests; unread/delivery counts flat."
+
+**Historical evidence reviewed (existing files only; no new monitoring):**
+- Local reviewed copies (origin per `monitor.py`: `/tmp/cz-brf-01-monitor/`):
+  - `C:/Users/mniaz/AppData/Local/Temp/opencode/brf-01/baseline.json` (2,255 B; SHA-256 `D7B499E8F623AB4C2F150B044360A4338E1A7ABAAA60EEEF846DC9820E0519D4`; observed `2026-12-15T21:56:53Z`; `container_started_at=2026-12-15T21:37:37.817037024Z`).
+  - `.../cycle1.json` (4,531 B; SHA-256 `5B6A1EA1776DE0F93818F5102E70CA77CB2A3CCDA790F52308251D00C02CA49C`; observed `2026-12-15T22:03:25Z`; window `21:56:53Z`→`22:03:25Z`; execution `22:00:00Z`).
+  - `.../cycle2.json` (4,542 B; SHA-256 `07E214E5E1EA36DEA8F6EAECE0A8C8111D8A6D15C886F2D72A988E8D9B369DF6`; observed `2026-12-15T23:00:26Z`; window `22:03:25Z`→`23:00:25Z`; execution `23:00:00Z`).
+  - `.../summary.json` (2,542 B; SHA-256 `2D3B25C1B0639F9F1BECF9D24E28304AF796AC9DFC7C05340DB4E51233545CBB`; derived cross-check only); `.../monitor.py` (16,117 B; SHA-256 `DCFDD694EFDE89B73A55B11F7DCB9B8D64F74E66991A750475465A12CC0E3172`; definitions only, not executed).
+- Repo records: `BRF-01_REMEDIATION_2026-12-15.md` §4–§6 (tests, fix commit `1976d80f`, Coolify deployment `1550` finished `2026-12-15T21:30:18Z`, dist markers/health), `COURTZON_RELEASE_PROGRESS.md` §90–§92, `TECHNICAL_DEBT.md` TD-16 BRF-01, `OUTSTANDING_ISSUES.md` OI-12.
+
+**Criterion findings (direct raw rows):**
+- **>=2 natural hourly runs:** `cycle1.json`/`cycle2.json` show `Processing: hourly_digest` + `Completed: hourly_digest` at `2026-12-15T22:00:00Z` and `2026-12-15T23:00:00Z`, `job_repeat=true`; each window `repeat_job_hourly_processing/completed=1`; `summary.json` total 2 (daily/weekly 0).
+- **After fix deployment:** fix deployed in Coolify `1550` at `2026-12-15T21:30:18Z`; deployed commit `49bb0354` (child of fix `1976d80f`) and `container_started_at=21:37:37.817Z`; cycles at 22:00/23:00 > deployment. Limitation: raw JSON has no explicit image digest/tag; attribution is by timestamp/container-start cross-reference to the official deployment record.
+- **No new digest rows / digest-only unread:** both raw snapshots `digest_created_window=["0","0","NULL","NULL"]`, `new_digest_recipients_only_digest_unread=["0"]`, `new_digest_recipients_with_non_digest_unread=["0"]`, `digest_only_unread_users_alltime=["0"]`; both log summaries `digest.processed hourly users=0`.
+- **Unread counts flat:** baseline=cycle1=cycle2: `notification_totals=[88514,88501]`; `digest_totals=[87646,87643,2026-11-01 08:00:00,2026-12-15 21:00:05]`; digest_unread_users 108; users_with_digest_and_other_unread 108.
+- **Delivery counts flat:** baseline=cycle1=cycle2: `delivery_totals=[88472,87652,820,0,0]`; `digest_delivery_totals=[87646,87646,0,0,0]`; `delivery_created_window=["0","0"]`; digest_windows 0.
+- **Timestamps/windows:** baseline `21:56:53Z`; cycle1 window `21:56:53Z`→`22:03:25Z` (snapshot 22:03:25Z); cycle2 window `22:03:25Z`→`23:00:25Z` (snapshot 23:00:26Z); `db_now` captured per snapshot. `summary.json` is derived; conclusions rely on raw rows/log events in baseline/cycle1/cycle2 JSON.
+
+**Status/impact:** live-monitoring criterion now recorded **MET**; tests exclusion/dedup remain MET (historical green 27/27 + typecheck); backlog plan MET (owner-approved Alternative A Retain All). **BRF-01 remains PARTIALLY VERIFIED / OPEN — High (not closed by this reconciliation)**; active count 77 unchanged; Phase 8 acceptance NOT MET; overall 80/100 (80%); Phase 9 gated. **Safety:** zero DB/Redis/runtime/tests/builds/CI/Docker/payment/deployment operations; no code/schema changes; no commit/push.
+
+---
+
+## 11. Formal Closure Record — RESOLVED/CLOSED 2026-12-16 (Owner-Authorized Documentation-Only Closure)
+
+- **Owner authorization:** explicit owner authorization dated 2026-12-16 to proceed with formal, evidence-based closure of BRF-01 under TD-16 based on the three documented closure criteria. Documentation/governance only; no code/DB/Redis/Paymob/runtime/tests/builds/CI/Playwright/Docker/deployment operations; no commit/push.
+- **All three official TD-16 closure criteria MET:**
+  1. **Tests cover digest exclusion and deduplication:** §4 red 3 failed files / 8 failed tests / 9 passed → green 5 files / 27 tests + backend typecheck exit 0 (`brf-01-digest-feedback.spec.ts`, scheduler/worker tests); historical evidence, not re-run.
+  2. **Over >=2 hourly runs no new `system:digest` rows for digest-only users; unread/delivery counts flat:** §10 and `COURTZON_RELEASE_PROGRESS.md` §92 — naturally scheduled `hourly_digest` repeat runs at `2026-12-15T22:00:00Z` and `2026-12-15T23:00:00Z` post-fix; `digest_created_window=0`; `new_digest_recipients_only_digest_unread=0`; unread flat (88,501 total / 87,643 digest); delivery flat (88,472 total / 87,652 queued / 820 delivered / 87,646 digest queued); raw evidence hashes recorded in §10/§92; limitation preserved: raw JSON contains no explicit image digest/tag, attribution is via container_started_at `2026-12-15T21:37:37.817Z` + official deployment `1550` (`1976d80f`, finished `2026-12-15T21:30:18Z`) / current `1551` (`49bb0354`, child of `1976d80f`).
+  3. **Backlog cleanup plan approved:** §9 and `BRF-01_HISTORICAL_BACKLOG_REMEDIATION_PLAN.md` §19 — owner `Alternative A — Retain All: APPROVED`; historical `system:digest` backlog and all associated delivery/audit/analytics/published-events/outbox/orphan/unknown-origin records remain unchanged; no delete/archive/soft-delete/expire/modify; no cleanup policy activation; no cleanup jobs or SQL data modifications.
+- **Closure date:** `2026-12-16`.
+- **Closure rationale:** code-level defect fixed/tested/deployed (commit `1976d80f`, Coolify `1550`); live monitoring reconciled Decision A MET; historical backlog disposition owner-approved Alternative A — Retain All with no data changes. Closure is governance-only and does not alter the historical backlog.
+- **Status change:** `PARTIALLY VERIFIED / OPEN — High` → **`RESOLVED/CLOSED — 2026-12-16`**; severity High resolved; issue record retained; excluded from active count.
+- **Active counts:** before 77 (Critical 0 / High 6 incl. BRF-01 / Medium 40 / Low 30 / Informational 1) → after **76** (Critical 0 / High 5 / Medium 40 / Low 30 / Informational 1); BRF family 10 active (was 11); historical snapshots 79/78/77 preserved.
+- **Phase 8 / progress:** tasks remain **10/10 DONE**, state `IN_PROGRESS`, acceptance **NOT MET**, overall **80/100 (80%)**, Phase 9 gated — unchanged. Formal closure record also in `COURTZON_RELEASE_PROGRESS.md` §93; the historical status/measurement text in §§1–8/§9/§10 above is preserved.
