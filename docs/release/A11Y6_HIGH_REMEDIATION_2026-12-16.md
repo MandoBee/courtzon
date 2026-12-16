@@ -5,12 +5,13 @@
 | Issues | **A11Y6-01** (High, GSK selected-tab/group-filter contrast), **A11Y6-02** (High, pinch-zoom blocked), **A11Y6-16** (High, `/sell-with-us` featured pricing contrast) |
 | Plan authority | `docs/release/COURTZON_RELEASE_READINESS_PLAN.md` (Phase 8 accessibility findings remediation authorized by owner) |
 | Status authority | `docs/release/COURTZON_RELEASE_PROGRESS.md` |
-| Final statuses | **A11Y6-01: RESOLVED/CLOSED 2026-12-16**; **A11Y6-16: RESOLVED/CLOSED 2026-12-16**; **A11Y6-02: PARTIALLY VERIFIED / OPEN - High** (source fix deployed and automated checks PASS; physical iOS/Android UAT NOT RUN, so official closure criterion not met) |
+| Final statuses | **A11Y6-01: RESOLVED/CLOSED 2026-12-16**; **A11Y6-16: RESOLVED/CLOSED 2026-12-16**; **A11Y6-02: RESOLVED/CLOSED 2026-12-16** (source fix deployed and automated checks PASS; physical mobile pinch-zoom UAT owner-confirmed successful; see section 10 closure addendum; earlier automated-only partial verification preserved in sections 7.4/8) |
 | Repository | `C:\Users\mniaz\Desktop\CourtZon-V2`; branch `fix/courtzon-live-phase1`; remote `origin` `https://github.com/MandoBee/courtzon.git` |
 | Head before remediation | `8e0c423cf4084f28c731964fe6c0bf631902924b`; working tree had only pre-existing unrelated modifications/untracked files; remote branch matched |
 | Remediation commit | **`eefb498a0b95afb49608c00c9526114ccea7dac6`** (parent `8e0c423cf4084f28c731964fe6c0bf631902924b`); pushed `8e0c423c..eefb498a`; `git ls-remote` verified matching commit |
 | Production deployment | **Coolify `1553`** (UUID `zast8xc05lcntdgqob4zvzxc`), commit `eefb498a0b95afb49608c00c9526114ccea7dac6`, `is_webhook=t`, `finished` `2026-12-16T16:06:45Z` |
-| Post-deployment result | **PASS for A11Y6-01 and A11Y6-16** (axe 0 violations in 8/8 combinations each; contrast measured); **automated PASS for A11Y6-02** (synthetic gestures not prevented, body touch-action `auto`, browser scale 2 applied, scrolling/tab interaction preserved); **physical mobile UAT NOT RUN** |
+| Post-deployment result | **PASS for A11Y6-01 and A11Y6-16** (axe 0 violations in 8/8 combinations each; contrast measured); **automated PASS for A11Y6-02** (synthetic gestures not prevented, body touch-action `auto`, browser scale 2 applied, scrolling/tab interaction preserved); physical mobile pinch-zoom UAT subsequently **owner-confirmed successful** (see section 10; at the time of automated verification physical device UAT had not been independently executed/captured) |
+| Closure addendum | **Section 10** - Owner-confirmed physical mobile UAT and formal closure of A11Y6-02 on 2026-12-16 (documentation-only; final deployment `1554` / commit `83a08ca9` carries same source/assets) |
 | Rollback | Not required/not executed; previous images retained |
 
 ---
@@ -123,7 +124,7 @@ Tested `/`, `/sell-with-us`, `/tournaments/public/10` (all HTTP 200):
 - Computed `touch-action`: `html=auto`, `body=auto`, `#root=auto`; `main=auto` where present (body was `pan-x pan-y` before).
 - Browser scaling: CDP `Emulation.setPageScaleFactor(2)` applied successfully (`visualViewport.scale`/page scale 2), demonstrating browser zoom remains available; text-size-adjust remains 100%.
 - Normal scrolling/touch interactions: `#root` is the scroll container; scroll moved `0 -> 300` on `/` (scrollHeight 7045/client 844, scrollWidth 390 = clientWidth), `0 -> 300` on `/sell-with-us` (6181/844, 390/390), `0 -> 160` on `/tournaments/public/10` (1004/844, 390/390); no horizontal overflow. Clicking `Matches` tab changed `aria-selected` false→true and rendered `Matches` heading.
-- **Official closure criterion "physical mobile UAT confirms zoom" is NOT MET**: no physical iOS/Android device/simulator was available/executed. Automated evidence supports source/behavior correction, but A11Y6-02 is retained as **PARTIALLY VERIFIED / OPEN — High** (active, pending physical mobile UAT). No claim of visual/device acceptance pass is made.
+- **Official closure criterion "physical mobile UAT confirms zoom" was NOT MET by the automated-only verification at this point**: no physical iOS/Android device/simulator was executed/captured by the automated verification. Automated evidence supported source/behavior correction, so A11Y6-02 was recorded as **PARTIALLY VERIFIED / OPEN - High** at that time. **Subsequently superseded by section 10:** the owner explicitly confirmed successful pinch-to-zoom testing on a real physical mobile phone (owner-confirmed UAT evidence; no device details/artifacts invented). A11Y6-02 is now **RESOLVED/CLOSED - 2026-12-16**.
 
 ### 7.5 Regression checks
 
@@ -135,9 +136,9 @@ Tested `/`, `/sell-with-us`, `/tournaments/public/10` (all HTTP 200):
 
 - **A11Y6-01:** `OPEN/High` → **`RESOLVED/CLOSED 2026-12-16`** (evidence: commit `eefb498a`, Coolify `1553`; red/green + typecheck; post-deploy 8/8 axe 0; measured contrast 5.02/5.48 and unselected 4.76/11.72; approved AA token; group filter shared token/unit test).
 - **A11Y6-16:** `OPEN/High` → **`RESOLVED/CLOSED 2026-12-16`** (evidence: commit `eefb498a`, Coolify `1553`; red/green + typecheck; post-deploy 8/8 axe 0; light 5.48:1 ≥4.5, dark unchanged 9.48:1; desktop/mobile en/ar both themes).
-- **A11Y6-02:** `OPEN/High` → **`PARTIALLY VERIFIED / OPEN — High`** (source fix + tests + deployment + automated synthetic/touch/scroll checks pass; physical iOS/Android UAT NOT RUN; not closed; remains active).
-- **Active canonical items:** before **76** (Critical 0, High 5 [A11Y6-01, A11Y6-02, A11Y6-16, OI-05, OI-09], Medium 40, Low 30, Informational 1). After closing A11Y6-01 and A11Y6-16 (both High): **74 active** (**Critical 0**, **High 3** [A11Y6-02, OI-05, OI-09], **Medium 40**, **Low 30**, **Informational 1**). A11Y6 family active **13** (was 15; A11Y6-03/01/16 resolved/excluded, A11Y6-02 open). BRF family remains **10 active**; BRF-01 remains **RESOLVED/CLOSED 2026-12-16**. Historical snapshots 79/78/77/76 preserved.
-- **Phase 8 / progress unchanged:** all 10 Phase 8 tasks remain **DONE (10/10, 100% task completion)**; phase state **`IN_PROGRESS`**; **acceptance NOT MET** (High A11Y6-02/OI-05/OI-09 + 40 Medium/30 Low active items remain); overall **80/100 (80%)** unchanged; Phase 9 remains **GATED / TODO**. No denominator, task order, acceptance criterion, or progress changed.
+- **A11Y6-02:** `OPEN/High` → **`PARTIALLY VERIFIED / OPEN — High`** (source fix + tests + deployment + automated synthetic/touch/scroll checks pass; physical device UAT not yet confirmed at this automated-only step; historical partial state superseded by section 10) **Final: `RESOLVED/CLOSED - 2026-12-16`** (owner-confirmed successful physical mobile pinch-zoom UAT, section 10).
+- **Active canonical items:** before **76** (Critical 0, High 5 [A11Y6-01, A11Y6-02, A11Y6-16, OI-05, OI-09], Medium 40, Low 30, Informational 1). After closing A11Y6-01 and A11Y6-16 (both High): **74 active** (**Critical 0**, **High 3** [A11Y6-02, OI-05, OI-09], **Medium 40**, **Low 30**, **Informational 1**). A11Y6 family active **13** at that step (was 15; A11Y6-03/01/16 resolved/excluded, A11Y6-02 open at that step; after section 10 closure: **73 active / High 2 [OI-05, OI-09] / A11Y6 family 12 active**). BRF family remains **10 active**; BRF-01 remains **RESOLVED/CLOSED 2026-12-16**. Historical snapshots 79/78/77/76/74 preserved.
+- **Phase 8 / progress unchanged:** all 10 Phase 8 tasks remain **DONE (10/10, 100% task completion)**; phase state **`IN_PROGRESS`**; **acceptance NOT MET** (at this step High A11Y6-02/OI-05/OI-09; after section 10 closure remaining High OI-05/OI-09 + 40 Medium/30 Low active items); overall **80/100 (80%)** unchanged; Phase 9 remains **GATED / TODO**. No denominator, task order, acceptance criterion, or progress changed.
 
 ## 9. Documentation and safety confirmation
 
@@ -148,3 +149,33 @@ Tested `/`, `/sell-with-us`, `/tournaments/public/10` (all HTTP 200):
 - **Secrets:** no secret values accessed/printed/changed; isolation env inspected by key names only (0 sensitive keys).
 - **Docker/infrastructure:** official Coolify webhook deployment `1553` only; previous images retained; no volume/backup deletion; no `--network host`; own audit containers removed.
 - **Repository:** only six reviewed files committed in `eefb498a`; unrelated working-tree changes and untracked files preserved; docs update recorded separately; no force-push/rebase/merge/reset/stash/clean.
+
+---
+
+## 10. Addendum - Owner-confirmed physical mobile UAT and formal closure of A11Y6-02 (2026-12-16, DOCUMENTATION-ONLY)
+
+### 10.1 Owner confirmation recorded
+
+- The owner explicitly confirmed that **pinch-to-zoom was successfully tested on a real physical mobile phone**.
+- This is recorded as **owner-confirmed physical-device UAT evidence (2026-12-16)** and is distinct from the independently captured technical evidence in sections 3-7.
+- **Not provided / not invented:** phone model, operating system/version, browser name/version, test date/time, screenshots, recordings, device logs, or additional test scenarios were not supplied; none are claimed or fabricated. No device-visual test is claimed beyond the owner-confirmed successful pinch-to-zoom test.
+
+### 10.2 Official closure criteria - final evidence assessment
+
+| Official criterion | Status | Evidence |
+|---|---|---|
+| No JS `preventDefault` for pinch/content gestures | **MET** | `frontend/src/main.tsx` `preventPinchZoom` + `gesturestart/gesturechange/gestureend` listeners removed in commit `eefb498a`; `main.zoom.a11y.test.ts` 3 tests pass (red on original -> green fixed); deployed frontend bundles (1553/1554) contain **0** gesture blocker markers. |
+| CSS allows pinch zoom | **MET** | `body { touch-action: pan-x pan-y; }` removed from `frontend/src/index.css`; post-deploy computed `html/body/#root` `touch-action=auto`; viewport meta `width=device-width, initial-scale=1.0, viewport-fit=cover` permits user scaling (no `user-scalable=no` / `maximum-scale=1`). |
+| Synthetic gesture not prevented | **MET** | Post-deploy on `/`, `/sell-with-us`, `/tournaments/public/10` (mobile 390x844): synthetic `gesturestart`/`gesturechange`/`gestureend` `defaultPrevented=false`, `dispatchReturn=true` (pre-fix `true/false`); browser page scale 2 applied; `#root` scroll 0->300/300/160 and `Matches` tab click verified. Tests/typecheck/build/red-green evidence in sections 4-5/7 and progress section 94. |
+| Physical mobile UAT confirms zoom | **MET - owner-confirmed** | Owner explicitly confirmed successful pinch-to-zoom testing on a real physical mobile phone (2026-12-16); recorded as owner-confirmed UAT; no device/browser/timestamp/artifact details supplied or invented. |
+
+**Supporting deployment evidence:** fix committed `eefb498a0b95afb49608c00c9526114ccea7dac6` and deployed via Coolify `1553` (`finished` `2026-12-16T16:06:45Z`); final documentation deployment `1554` (`finished` `2026-12-16T16:32:25Z`, commit `83a08ca9`) serves the same verified frontend assets `assets/index-us-N5TCm.js` / `assets/index-B92tOnJm.css`, CSS featured-token marker count 3, JS gesture blocker markers 0, `bg-[var(--color-primary-dark)]` count 4; four containers healthy.
+
+### 10.3 Formal closure decision and counts
+
+- **All official closure criteria MET** (including owner-confirmed physical mobile UAT). **A11Y6-02 status change:** `PARTIALLY VERIFIED / OPEN - High` -> **`RESOLVED/CLOSED - 2026-12-16`**; closure date **2026-12-16**; evidence references code commit `eefb498a`, tests/typecheck/build, deployments `1553`/`1554`, and this owner-confirmed UAT addendum; historical automated-only lifecycle preserved in sections 1-9.
+- **Active canonical items:** before **74** (Critical 0, High 3 [A11Y6-02, OI-05, OI-09], Medium 40, Low 30, Informational 1) -> after closing A11Y6-02 (High): **73 active** (**Critical 0**, **High 2** [OI-05, OI-09], **Medium 40**, **Low 30**, **Informational 1**). A11Y6 family **12 active** (was 13; A11Y6-03/01/16/02 resolved/excluded); BRF family **10 active** unchanged. Historical snapshots 79/78/77/76/74 preserved.
+- **Unchanged closures:** A11Y6-01 remains RESOLVED/CLOSED 2026-12-16; A11Y6-16 remains RESOLVED/CLOSED 2026-12-16; BRF-01 remains RESOLVED/CLOSED 2026-12-16.
+- **Phase 8 / progress:** all 10 Phase 8 tasks remain **DONE (10/10, 100% task completion)**; state **`IN_PROGRESS`**; acceptance **NOT MET** (High OI-05/OI-09 + 40 Medium/30 Low active items remain); overall **80/100 (80%)** unchanged; Phase 9 remains **GATED/TODO**; denominators/task order/acceptance criteria unchanged.
+- **Remaining unverified/outstanding:** screen-reader UAT (NVDA/JAWS/VoiceOver/TalkBack) NOT RUN; no new physical-device evidence claimed for other findings; closing A11Y6-02 does not satisfy Phase 8 acceptance.
+- **Safety / Git (this addendum):** documentation-only reconciliation/closure; no source/code/test changes, no tests/builds/CI/Playwright/runtime checks, no DB/Redis/queue/Paymob/payment/secret operations, no Docker rebuild/restart/image/deploy, no production monitoring; historical evidence preserved; unrelated working-tree changes preserved; no commit/push.
