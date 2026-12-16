@@ -22,6 +22,7 @@ deployment, migration, seed, push, and production change still requires explicit
    `build-time.txt`, `git-commit.txt`, and `expected-migration.txt` must be present in the image and verified.
 4. `gitCommit = unknown` is a release **warning**, not a blocker, but it must be recorded in the release record.
 5. No retagging, deleting, or pruning of any image is permitted during a build/deploy/rollback operation.
+6. **Production immutable rollback retention (OI-05, implemented 2026-12-16):** Coolify build tags `<project>_<service>:<full commit SHA>` are fixed identifiers; `scripts/rollback-release.py` (installed as `/usr/local/sbin/courtzon-rollback`) also creates deterministic retained tags `<project>_<service>:predeploy-<UTC finished_at>-<sha12>` for the current + two previous successful deployments, verifies each tag by image ID and RepoDigest, and records the deployment-to-image manifest at `/var/lib/courtzon/rollback/manifest.json`. Automatic cron sync keeps the manifest/tags current. Restoration never builds or uses `latest`.
 
 ---
 
@@ -42,8 +43,7 @@ docker tag <current-image-id> courtzon-backend:predeploy-<YYYYMMDD-HHMM>-<shorth
 docker image inspect courtzon-backend:predeploy-<YYYYMMDD-HHMM>-<shorthash> --format '{{.Id}}'
 ```
 
-Only after step 3 may the tag move. `[RECOMMENDATION]` Retain the last two pre-deploy snapshots and a verified
-`rollback-*` image whose runtime policy matches production.
+**Implemented OI-05 (2026-12-16):** retain the **current + 2 previous successful deployments** (derived from Coolify `application_settings.docker_images_to_keep=2` and the last-two-pre-deploy-snapshots rule above). `courtzon-rollback sync` creates deterministic `predeploy-<UTC>-<sha12>` tags for frontend/backend, verifies image IDs/digests/commit/security files, and atomically writes `/var/lib/courtzon/rollback/manifest.json`; `/etc/cron.d/courtzon-rollback-sync` runs it every minute. `/etc/cron.d/docker-image-prune` is dangling-only (`docker image prune -f --filter "until=24h"`), never `-a/--all`, so tagged rollback images are protected; the helper fails closed if an unsafe prune rule is detected. `courtzon-rollback verify` re-verifies retained tags/images, backend baked commit, required TLS/migration/security files, expected migration and frontend index hash; no existing image is deleted or pruned by this mechanism. Old `rollback-p876` remains excluded (lacks required security/migration fixes).
 
 ---
 
@@ -69,8 +69,9 @@ docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
   up -d --no-deps --force-recreate --no-build backend
 ```
 
-4. A rollback must never run migrations or seeds, and must not touch frontend, MySQL, Redis, Grafana, or Prometheus.
+4. A rollback must never run migrations or seeds, and must not touch MySQL, Redis, Grafana, or Prometheus. Under OI-05 production restoration, only the verified `frontend`/`backend` pair for one deployment is recreated together; the local single-service override above is for local development only.
 5. Rollback is proposed, never automatic: on a failed deployment, stop, preserve logs, report, and request approval.
+6. **Production Coolify restoration (OI-05):** use [`docs/operations/ROLLBACK_RUNBOOK.md`](../operations/ROLLBACK_RUNBOOK.md): `/usr/local/sbin/courtzon-rollback verify` then `restore --role previous --apply`. It restores only `frontend`/`backend` from verified retained tags with `pull_policy: never`, `--no-build` and `COURTZON_SKIP_STARTUP_DB_SYNC=1`, verifies running image IDs/commit/health, and writes evidence JSON. The local Compose override snippet above is for local development only; production must never rebuild the previous release or retag `latest`.
 
 ---
 

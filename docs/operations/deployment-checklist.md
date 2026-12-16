@@ -45,11 +45,15 @@
 - [ ] **Payment health**: No stale payments (>15 min), no unexpected failed intents
 - [ ] **Sync cron**: `docker compose logs backend | grep "sync_pending_payments"` → shows completion
 
-## Rollback Validation
+## Rollback Validation (OI-05)
 
-- [ ] **Docker image tagged**: `docker images courtzon-backend --format '{{.Tag}}' | grep <commit>`
-- [ ] **Rollback command ready**: `docker compose up -d backend` (uses cached previous image)
-- [ ] **DB rollback NOT needed**: Migrations are additive-only (verified in pre-deploy)
+- [ ] **Immutable rollback manifest verified**: `sudo /usr/local/sbin/courtzon-rollback verify` → `PASS` (current + 2 previous successful deployments; retained tags/image IDs/RepoDigests match; host prune guard safe)
+- [ ] **Selected previous pair verified**: `sudo /usr/local/sbin/courtzon-rollback select --role previous` shows one deployment id/commit plus exact retained frontend/backend refs, image IDs and RepoDigests
+- [ ] **Previous image compatibility verified**: backend baked commit, `expected-migration`, TLS/migration/security scripts passed; see [`ROLLBACK_RUNBOOK.md`](../operations/ROLLBACK_RUNBOOK.md)
+- [ ] **Rollback command ready (no rebuild)**: `sudo /usr/local/sbin/courtzon-rollback restore --role previous` dry-run validates exact retained images and merged Compose config; `--apply` uses `--no-build`/`pull_policy: never` and only recreates frontend/backend
+- [ ] **DB rollback NOT needed**: migrations are additive-only; restoration sets `COURTZON_SKIP_STARTUP_DB_SYNC=1` and does not touch MySQL/Redis/volumes
+- [ ] **Host prune guard safe**: `/etc/cron.d/docker-image-prune` is dangling-only (`docker image prune -f`, never `-a/--all`); `/etc/cron.d/courtzon-rollback-sync` is active
+- [ ] **Drill/evidence**: isolated drill PASS evidence recorded; periodic monthly drill scheduled per runbook
 
 ## Sign-Off
 

@@ -129,13 +129,11 @@ docker exec -i courtzon-mysql mysql -u root -p${MYSQL_ROOT_PASSWORD} courtzon_v3
 
 ## Rollback
 
-### Code Rollback
+> **Production (Coolify) authoritative procedure:** follow [`docs/operations/ROLLBACK_RUNBOOK.md`](./docs/operations/ROLLBACK_RUNBOOK.md) and restore only verified retained immutable frontend/backend images with `/usr/local/sbin/courtzon-rollback` (`verify`, then `restore --role previous --apply`). Never use `latest` or rebuild the previous release as the rollback mechanism; do not roll back the database (additive-only migrations; restoration sets `COURTZON_SKIP_STARTUP_DB_SYNC=1`).
 
-```bash
-git checkout <previous-commit>
-docker compose build backend frontend
-docker compose up -d
-```
+### Code Rollback (local development only)
+
+For local development, select an immutable local image through a Compose override as described in `docs/release/DEPLOYMENT_GOVERNANCE.md` and `docs/operations/ROLLBACK_RUNBOOK.md`; `git checkout` + rebuild is not the production rollback procedure.
 
 ### Database Rollback
 

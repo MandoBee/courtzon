@@ -820,7 +820,10 @@ mount and no backend secret variables.
 
 **Rollback:** the secret files and Redis/MySQL volumes persist across container
 recreation. Roll back application code only; never restore the exposed
-credential values.
+credential values. Follow the verified immutable image restoration procedure in
+[`ROLLBACK_RUNBOOK.md`](../operations/ROLLBACK_RUNBOOK.md) (OI-05): no rebuild,
+no `latest` retag, no database rollback; restoration sets
+`COURTZON_SKIP_STARTUP_DB_SYNC=1`.
 
 ### 4.5 Health Check
 In Coolify, set health check endpoint:

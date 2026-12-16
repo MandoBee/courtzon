@@ -293,18 +293,11 @@ node dist/workers/settlement.js
 
 ## Rollback Procedure
 
+> **Production (Coolify) authoritative procedure:** [`docs/operations/ROLLBACK_RUNBOOK.md`](../operations/ROLLBACK_RUNBOOK.md) (OI-05). Restore **only** verified immutable retained frontend/backend image tags (`predeploy-<UTC>-<sha12>` plus image ID/RepoDigests), with no rebuild, no `latest` retag and no database rollback. Host helper: `/usr/local/sbin/courtzon-rollback verify` / `restore --role previous --apply`.
+
 ### Code Rollback
 
-```bash
-# 1. Revert to the previous Docker image
-docker compose stop backend frontend
-docker compose rm backend frontend
-
-# 2. Tag and run the previous image
-docker tag courtzon-backend:previous courtzon-backend:latest
-docker tag courtzon-frontend:previous courtzon-frontend:latest
-docker compose up -d backend frontend
-```
+Production uses immutable commit-SHA build tags plus retained pre-deployment tags managed by `courtzon-rollback`; do **not** retag `latest` or rebuild the previous release for rollback. For local development only, select an immutable local image with a Compose override as described in `docs/release/DEPLOYMENT_GOVERNANCE.md` and `docs/operations/ROLLBACK_RUNBOOK.md`.
 
 ### Database Rollback
 
