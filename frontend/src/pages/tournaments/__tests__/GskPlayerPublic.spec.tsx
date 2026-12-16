@@ -263,6 +263,33 @@ describe('Step 4E — Public GSK UI (unauthenticated, read-only)', () => {
     expect(screen.queryByText('Generate Knockout')).toBeNull();
   });
 
+  it('uses the AA primary-dark token for selected tabs and group-filter pills (A11Y6-01)', async () => {
+    renderPublic();
+    await screen.findByText('GSK Cup');
+
+    const selectedTab = screen.getByRole('tab', { name: 'Overview' });
+    expect(selectedTab.className).toContain('bg-[var(--color-primary-dark)]');
+    expect(selectedTab.className).toContain('text-white');
+    expect(selectedTab.className).not.toContain('bg-[var(--color-primary)]');
+
+    const unselectedTab = screen.getByRole('tab', { name: 'Matches' });
+    expect(unselectedTab.className).toContain('bg-[var(--color-bg)]');
+    expect(unselectedTab.className).not.toContain('bg-[var(--color-primary-dark)]');
+
+    fireEvent.click(unselectedTab);
+    const filter = await screen.findByTestId('public-gsk-group-filter');
+    const all = within(filter).getByRole('button', { name: 'All' });
+    const groupA = within(filter).getByRole('button', { name: 'A' });
+    expect(all.className).toContain('bg-[var(--color-primary-dark)]');
+    expect(all.className).toContain('text-white');
+    expect(all.className).not.toContain('bg-[var(--color-primary)]');
+
+    fireEvent.click(groupA);
+    expect(groupA.className).toContain('bg-[var(--color-primary-dark)]');
+    expect(groupA.className).toContain('text-white');
+    expect(all.className).toContain('bg-[var(--color-bg)]');
+  });
+
   it('renders groups from the public groups[] with standings filtered by standings[].group_id', async () => {
     renderPublic();
     await screen.findByText('GSK Cup');

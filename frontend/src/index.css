@@ -18,6 +18,9 @@
   --color-surface: #FFFFFF;
   --color-text: #111827;
   --color-text-muted: #6B7280;
+  /* Featured pricing card secondary text (A11Y6-16): mix muted text toward
+     --color-text so it stays >=4.5:1 on the featured tinted card background. */
+  --color-text-muted-featured: color-mix(in srgb, var(--color-text) 15%, var(--color-text-muted));
   /* Muted text on always-dark surfaces (splash overlay): AA >=4.5:1 on #0A0A0F. */
   --color-on-dark-muted: #CBD5E1;
   --color-border: #E5E7EB;
@@ -164,6 +167,8 @@ html.dark {
   --color-surface: #1E293B;
   --color-text: #F1F5F9;
   --color-text-muted: #94A3B8;
+  /* Dark featured pricing card keeps the standard muted token (already AA). */
+  --color-text-muted-featured: var(--color-text-muted);
   --color-on-dark-muted: #CBD5E1;
   --color-border: #334155;
   --color-success-bg: #064E3B;
@@ -657,6 +662,8 @@ html[dir="rtl"] {
     transform: scale(var(--landing-pricing-highlight-scale, 1.03));
     border-color: var(--color-primary);
     background: color-mix(in srgb, var(--color-primary-bg) 20%, transparent);
+    /* A11Y6-16: use the scoped featured-card muted text token. */
+    --color-text-muted: var(--color-text-muted-featured);
     box-shadow: var(--landing-card-shadow-hover, var(--shadow-lg));
   }
   .cz-hero-inner {
@@ -1038,7 +1045,6 @@ html[dir="rtl"] {
     text-size-adjust: 100%;
   }
   body {
-    touch-action: pan-x pan-y;           /* allow scroll, prevent pinch-zoom */
     overscroll-behavior-y: none;         /* prevent rubber-band scroll bleed */
   }
   /* Prevent iOS text-selection callouts on nav/button chrome */

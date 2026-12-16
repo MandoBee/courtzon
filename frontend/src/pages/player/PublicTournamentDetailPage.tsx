@@ -196,7 +196,7 @@ export default function PublicTournamentDetailPage() {
                 role="tab"
                 aria-selected={tab === tb}
                 onClick={() => setTab(tb)}
-                className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-full ${tab === tb ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
+                className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-full ${tab === tb ? 'bg-[var(--color-primary-dark)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
               >
                 {tabLabel(tb)}
               </button>
@@ -214,7 +214,7 @@ export default function PublicTournamentDetailPage() {
                     type="button"
                     onClick={() => setGroupFilter(null)}
                     aria-pressed={groupFilter == null}
-                    className={`min-h-[32px] px-2.5 py-1 text-[11px] rounded-full ${groupFilter == null ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
+                    className={`min-h-[32px] px-2.5 py-1 text-[11px] rounded-full ${groupFilter == null ? 'bg-[var(--color-primary-dark)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
                   >
                     All
                   </button>
@@ -224,7 +224,7 @@ export default function PublicTournamentDetailPage() {
                       type="button"
                       onClick={() => setGroupFilter(Number(g.id))}
                       aria-pressed={groupFilter === Number(g.id)}
-                      className={`min-h-[32px] px-2.5 py-1 text-[11px] rounded-full ${groupFilter === Number(g.id) ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
+                      className={`min-h-[32px] px-2.5 py-1 text-[11px] rounded-full ${groupFilter === Number(g.id) ? 'bg-[var(--color-primary-dark)] text-white' : 'bg-[var(--color-bg)] text-[var(--color-text-muted)]'}`}
                     >
                       {g.name}
                     </button>
