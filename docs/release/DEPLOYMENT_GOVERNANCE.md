@@ -104,28 +104,17 @@ pass is not authorization to deploy to production.
 
 ---
 
-## 6. Test execution must not corrupt the development database
+## 6. Integration test execution uses a disposable isolated database (owner decision 2026-12-16, OI-09)
 
-`[CONFIRMED]` `backend/vitest.integration.config.ts` runs a global setup that connects to `127.0.0.1:3307/courtzon_v3`
-and writes an accounting period, and most integration specs target that persistent database.
+`[CONFIRMED historical]` `backend/vitest.integration.config.ts` used to run a global setup that connected to a hard-coded `127.0.0.1:3307/courtzon_v3` and wrote an accounting period, while most integration specs targeted that persistent database and Testcontainers helpers started ephemeral containers. The historical conflict with Amendment A1 required an owner decision (`OUTSTANDING_ISSUES.md` OI-09).
 
-**Conflict of record:** the release plan's **Amendment A1** currently mandates exactly that behaviour (existing
-`courtzon_v3` only, no extra databases). This governance document therefore states the recommendation and the
-constraint, not a unilateral change:
+**Owner decision / resolution (2026-12-16):** The owner explicitly selected option **(b)** for OI-09 and approved **Amendment A1-R1** in the release plan: integration runs use an explicitly authorized **disposable isolated MySQL + Redis environment provisioned fresh per run** (per-run isolated containers / Testcontainers) and discarded afterward; the persistent local development database and Live database are not integration test targets.
 
-1. Do **not** run integration/E2E suites against a database that holds data you intend to keep.
-2. Until Amendment A1 is formally amended by the owner, integration execution remains a **risk-accepted, explicitly
-   authorized** operation with the guarded cleanup path -- and must be reported as such (`ACCEPTED_RISK`, never
-   `PASS` on isolation grounds).
-3. Unit suites (`backend/vitest.config.ts`, `frontend/vitest.config.ts`) are safe: they exclude
-   `*.integration.spec.ts`, use mocks, and never open a database or Docker connection.
-4. `[RECOMMENDATION — isolation only, not a description of the current environment]` Amend the plan to prefer a
-   disposable database per integration run, or make Testcontainers the default for all integration specs.
-
-**Current environment (do not confuse with the recommendation above):** no separate disposable test database exists
-today. Phase 6 tests use the **persistent local development database** `courtzon_v3` @ `127.0.0.1:3307` (Docker
-volume), under explicit approval that names the target and the expected tables/impact. Live (`courtzon_v3` on the
-Coolify-managed MySQL service) is never a test target and must not be written to.
+- **Fail-closed mode:** `vitest.integration.setup.ts` and `vitest.integration.global-setup.ts` require `COURTZON_INTEGRATION_DISPOSABLE_DB=1` and refuse missing opt-in values, `NODE_ENV=production`, and `COURTZON_MIGRATION_ENV=production` before any connection. They use `DB_*` from the test environment (no hard-coded DB credentials, no `.env` read) and keep the exact loopback:3307/`courtzon_v3` address allowlist inside the disposable environment for existing pinned specs.
+- **Isolation:** integration tests execute inside isolated containers/networks on the approved Production host (or ephemeral CI service containers) — never `--network host`; TCP isolation from production MySQL/Redis/internal services is proved and tested; no production secrets are passed; schema/seed initialization applies only to the disposable database. See [`docs/operations/INTEGRATION_TEST_RUNBOOK.md`](../operations/INTEGRATION_TEST_RUNBOOK.md).
+- **No persistent data mutation:** no deferred cleanup of the persistent local `courtzon_v3` database is authorized for integration runs. E2E database access remains **disabled** by the separate CZ-033 E1-R owner policy (2026-12-02).
+- **Unit suites** (`backend/vitest.config.ts`, `frontend/vitest.config.ts`) remain safe: they exclude `*.integration.spec.ts`, use mocks, and never open a database or Docker connection.
+- **Closure:** OI-09 closure evidence and authorized isolated integration run results are recorded in `COURTZON_RELEASE_PROGRESS.md` §97 and `OI-09_REMEDIATION_2026-12-16.md`.
 
 ---
 

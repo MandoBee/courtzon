@@ -321,3 +321,12 @@ the appendix; they are not required for Stage A acceptance.
 
 The original B9 assessment was static; the executed remediation/test evidence is recorded above and
 in `COURTZON_RELEASE_PROGRESS.md`.
+
+## 9. Addendum — OI-09 owner decision (2026-12-16)
+
+The historical B9 / Amendment A1 analysis above is preserved for audit history. On **2026-12-16** the owner explicitly resolved OI-09 by choosing option **(b)**: integration tests use a **disposable isolated database per run**, recorded as **Amendment A1-R1** in `COURTZON_RELEASE_READINESS_PLAN.md`.
+
+- Integration setup/global setup now require `COURTZON_INTEGRATION_DISPOSABLE_DB=1`, refuse production runtime/migration environments, read DB/REDIS target values from the test environment (no hard-coded credentials, no `.env` read), and keep the loopback:3307/`courtzon_v3` address allowlist only inside the disposable environment.
+- Testcontainers specs remain disposable by construction; specs pinned to `127.0.0.1:3307/courtzon_v3` execute against a fresh disposable isolated MySQL/Redis environment on the Production host or CI service containers. No persistent development or Live database is a test target.
+- E2E database access remains disabled by the separate CZ-033 E1-R owner policy (2026-12-02).
+- Evidence and closure record: `OI-09_REMEDIATION_2026-12-16.md`, `COURTZON_RELEASE_PROGRESS.md` §97; runbook: `docs/operations/INTEGRATION_TEST_RUNBOOK.md`.

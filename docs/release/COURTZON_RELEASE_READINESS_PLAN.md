@@ -17,6 +17,8 @@
 
 ## Amendment A1 — Existing-database testing strategy (user-directed, 2026-10-26)
 
+> **Revision note (owner decision, 2026-12-16; OI-09):** For **integration tests**, this Amendment A1 is superseded by **Amendment A1-R1** below (disposable isolated database per run). The original text is preserved for audit history. E2E database access remains disabled by separate owner policy (CZ-033 E1-R, 2026-12-02).
+
 The user has explicitly decided, and reaffirmed, that CourtZon testing uses the existing local
 `courtzon_v3` database only. This is a **user-directed plan amendment** (not an emergency deviation)
 that replaces the previously proposed dedicated `courtzon_v3_e2e` isolation strategy.
@@ -33,6 +35,16 @@ that replaces the previously proposed dedicated `courtzon_v3_e2e` isolation stra
   documented final-cleanup procedure.
 - Phase order and the 100-item checklist denominator are unchanged; only the conflicting environment
   items (P1-06…P1-10, P6-03, P7-01) are redefined.
+
+## Amendment A1-R1 — Disposable isolated integration-test database (owner decision, 2026-12-16, OI-09)
+
+**Owner decision:** On 2026-12-16 the owner explicitly selected option **(b)** of OI-09: authorize a disposable isolated database for integration runs, superseding the existing persistent local `courtzon_v3` strategy for integration tests. This is a documented owner-directed amendment to Amendment A1; the historical text above is preserved.
+
+- **Integration tests only (`npm run test:int` / `vitest.integration.config.ts`):** each run must target an explicitly authorized **disposable isolated MySQL + Redis** environment provisioned fresh for that run (for example per-run isolated containers / Testcontainers) and discarded afterward. No integration test may target the persistent local development database `courtzon_v3` @ `127.0.0.1:3307` on the Docker development volume or the Live database.
+- **Explicit fail-closed mode:** integration setup/global setup require `COURTZON_INTEGRATION_DISPOSABLE_DB=1`; runs without it, or with `NODE_ENV=production` / `COURTZON_MIGRATION_ENV=production`, are refused before connecting. The existing exact-target address allowlist (`courtzon_v3` on loopback:3307) remains enforced inside the disposable environment for existing pinned specs.
+- **Isolation and secrets:** integration runs execute inside isolated containers/networks on the approved Production host (or ephemeral CI service containers); never `--network host`; prove TCP isolation from production MySQL/Redis/internal services; no production secrets/`.env` files are passed; outbound non-test traffic restricted. Schema/seed initialization applies only to the disposable database.
+- **No persistent data mutation:** the persistent local development database and Live database are not test targets; no deferred campaign cleanup on a persistent DB is authorized by this amendment. E2E database access remains **disabled** by the separate CZ-033 E1-R owner policy (2026-12-02); this amendment does not reopen it.
+- **Closure evidence (OI-09):** owner-documented decision/amendment; test configuration/guards aligned; authorized integration run executes cleanly under the disposable model. Phase order, the 100-item checklist denominator, acceptance criteria, and phase progress are unchanged by this amendment; existing Phase 1/6/7 historical records remain preserved.
 
 ---
 
@@ -235,6 +247,8 @@ progress file; at the 2026-11-03 documentation sync it reported:
 This refresh records no test result and changes no phase status or percentage.
 
 ## 10. Existing-database test-safety specification (binding for Phases 1, 6, 7)
+
+> **Integration amendment (2026-12-16, OI-09):** For integration runs, the existing-database strategy in this §10 is superseded by **Amendment A1-R1** (disposable isolated database per run). The original text below is preserved as historical policy; E2E database access remains disabled by separate owner policy.
 
 Approved strategy (Amendment A1): all testing uses the existing `courtzon_v3` database only.
 No new database, directory, container, or duplicate test environment may be created.
@@ -482,7 +496,7 @@ Until every condition is met, Phase 5 acceptance stays **NOT MET** and no docume
 
 | Finding | Severity | Phase |
 |---|---|---|
-| All tests write to `courtzon_v3` (user-approved, Amendment A1); safety depends on exact target pinning + deferred explicit cleanup | Accepted risk (user decision) | 1, 6, 7 |
+| Historical accepted risk (2026-10-26; superseded for integration tests by Amendment A1-R1, 2026-12-16; E2E DB access remains disabled) — all tests wrote to `courtzon_v3` (user-approved, Amendment A1); safety depends on exact target pinning + deferred explicit cleanup | Accepted risk (user decision) | 1, 6, 7 |
 | 35 high-severity vulnerable package entries (19 backend incl. Fastify/static/nodemailer/sharp/zod; 16 frontend incl. axios/tiptap/react-router) | High | 2 |
 | Secrets scan is `|| true`; ESLint never runs in CI; audit gate high-only; Trivy outdated | High | 7 |
 | Conditional hooks in 8 finance/settlement pages + `MessagesPage`; 25 loop-hook calls | High | 3 |
@@ -503,6 +517,7 @@ Until every condition is met, Phase 5 acceptance stays **NOT MET** and no docume
 - [x] Required Arabic response format captured.
 - [x] Database/test-isolation prohibition and safe cleanup design explicit.
 - [x] Amendment A1 recorded: existing `courtzon_v3` only, no new DB/directories, deferred explicit cleanup.
+- [x] Amendment A1-R1 recorded (owner decision, 2026-12-16, OI-09): integration tests use a disposable isolated database per run; explicit fail-closed mode; E2E DB remains disabled; denominators/acceptance unchanged.
 - [x] Deployment requires separate approval.
 - [x] Existing roadmaps acknowledged without duplication or deletion.
 - [x] Baseline snapshot recorded without secrets.

@@ -78,7 +78,7 @@ Plan phase references indicate where the item would fit if accepted.
 | ID | Problem / opportunity | Proposed outcome | Dependencies / risks | Suggested priority | Status | Evidence / source |
 |---|---|---|---|---|---|---|
 | RM-QA-01 | 12 backend unit failures from date dependence and working-tree drift | Fixed-clock fixtures; expectations derived from source of truth; green full suite | None | **High** -- a red suite hides real regressions | Open | [OI-03](./OUTSTANDING_ISSUES.md) |
-| RM-QA-02 | Integration suite writes to the persistent dev database and needs Testcontainers | Explicit owner decision: guarded campaign cleanup or disposable DB | Plan Amendment A1 must be amended if isolation is chosen | **High** -- blocks trustworthy integration evidence | Open | [OI-09](./OUTSTANDING_ISSUES.md) |
+| RM-QA-02 | Integration suite writes to the persistent dev database and needs Testcontainers | Explicit owner decision: guarded campaign cleanup or disposable DB | Plan Amendment A1 must be amended if isolation is chosen | **High** -- blocks trustworthy integration evidence | Resolved 2026-12-16 (OI-09; Amendment A1-R1 disposable isolated DB, fail-closed guard, isolated run) | [OI-09](./OUTSTANDING_ISSUES.md) |
 | RM-QA-03 | Proxy contract expectations hard-coded | Single declarative source for nginx + Vite + test | None | **Low** | Open | [TD-10](./TECHNICAL_DEBT.md) |
 | RM-QA-04 | Coverage thresholds at 3 % (plan Phase 7 finding) | Ratcheting thresholds on critical modules (booking, payments, accounting) | CI wiring | **Medium** -- unchanged plan item | Open | Plan section 13 |
 

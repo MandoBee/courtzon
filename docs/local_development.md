@@ -177,16 +177,23 @@ Runs all `*.spec.ts` files in `backend/src/` via Vitest. Matches against the pat
 
 ### Integration Tests (backend)
 
-Integration tests use `testcontainers` to spin up real MySQL and Redis instances:
+Integration tests run against a **disposable isolated MySQL + Redis environment provisioned fresh for each run** (owner decision 2026-12-16, OI-09 / **Amendment A1-R1**). They must never target the persistent local `courtzon_v3` development database or the Live database.
 
 ```bash
 cd backend
+# Provide an explicit disposable test environment first (see runbook):
+#   COURTZON_INTEGRATION_DISPOSABLE_DB=1
+#   DB_HOST=127.0.0.1 DB_PORT=3307 DB_NAME=courtzon_v3 DB_USER=root DB_PASSWORD=<disposable>
+#   REDIS_HOST=127.0.0.1 REDIS_PORT=6379 REDIS_DB=0
 npm run test:int
 ```
 
 - Timeout: 180s per test (containers take time to start)
 - Sequential execution (file parallelism disabled)
 - Setup file: `vitest.integration.setup.ts`
+- `npm run test:int` fails closed without `COURTZON_INTEGRATION_DISPOSABLE_DB=1` (and refuses production `NODE_ENV`/`COURTZON_MIGRATION_ENV`).
+- Testcontainers specs start their own disposable containers; specs pinned to `127.0.0.1:3307/courtzon_v3` must run inside the isolated disposable environment.
+- Runbook: [`docs/operations/INTEGRATION_TEST_RUNBOOK.md`](./operations/INTEGRATION_TEST_RUNBOOK.md).
 
 ### Frontend Tests
 
