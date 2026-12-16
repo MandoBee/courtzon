@@ -339,4 +339,9 @@ test('P7-01: CI integration job targets the approved database and port', () => {
   assert.match(body, /DB_PORT:\s*3307/, 'integration job must use the approved port 3307');
   assert.match(body, /DB_NAME:\s*courtzon_v3/, 'integration job must use the approved database courtzon_v3');
   assert.match(body, /DB_HOST:\s*127\.0\.0\.1/, 'integration job must use loopback host');
+  assert.match(
+    body,
+    /COURTZON_INTEGRATION_DISPOSABLE_DB:\s*["']?1["']?/,
+    'integration job must explicitly enable disposable isolated mode (OI-09)',
+  );
 });

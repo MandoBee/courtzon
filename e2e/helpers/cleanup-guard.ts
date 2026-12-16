@@ -1,24 +1,31 @@
 /**
- * Test-database safety gates for the E2E suite.
+ * Test-database safety gates for the integration and E2E suites.
  *
- * User-directed strategy (2026-10-26): testing uses the existing local
- * `courtzon_v3` database only. Its data is disposable test data but is cleared
- * only in a separate, explicitly authorized final cleanup AFTER the full
- * testing campaign. No additional database or test environment may be created.
+ * Owner decision 2026-12-16 (OI-09): integration tests run only against an
+ * explicitly authorized DISPOSABLE ISOLATED database (for example a fresh
+ * per-run container / Testcontainers instance). Amendment A1's persistent
+ * `courtzon_v3` strategy is superseded for integration runs. The loopback /
+ * port 3307 / `courtzon_v3` address contract is retained as an exact-target
+ * allowlist for specs that pin that address inside the disposable environment;
+ * it is not by itself permission to target a persistent database.
  *
- * Safety is therefore enforced by:
- *  1. An exact target check (database name + loopback host + local port) before
+ * E2E database access remains disabled by owner policy (CZ-033 E1-R,
+ * 2026-12-02) and is independent of the integration policy below.
+ *
+ * Safety is enforced by:
+ *  1. An exact address check (database name + loopback host + local port) before
  *     any test connection is opened, so writes cannot drift to another MySQL
  *     instance or database.
- *  2. A deliberate destructive-cleanup authorization (fixed confirmation token
- *     + non-empty campaign id + exact database match) checked before cleanup
- *     can connect or run SQL.
+ *  2. An explicit disposable-integration mode gate (see
+ *     `assertDisposableIntegrationTarget`) required before any integration run.
+ *  3. A deliberate destructive-cleanup authorization checked before cleanup can
+ *     connect or run SQL; global TRUNCATE cleanup is permanently disabled.
  *
- * This module intentionally has no runtime imports so both gates can be tested
+ * This module intentionally has no runtime imports so all gates can be tested
  * without a database driver, network, or environment configuration.
  */
 
-/** The only local test database permitted for E2E/integration writes. */
+/** The only database name allowed by the legacy address contract. */
 export const APPROVED_TEST_DATABASE = 'courtzon_v3';
 
 /** Loopback hosts only — prevents accidental remote/production targeting. */
@@ -70,6 +77,8 @@ export function isApprovedTestDatabase(databaseName: string | null | undefined):
 /**
  * Fail-closed target validation used before any test connection is opened.
  * Rejects wrong/missing database names, non-loopback hosts, and non-3307 ports.
+ * For integration runs this is an address allowlist inside a disposable
+ * environment and must be paired with `assertDisposableIntegrationTarget`.
  */
 export function assertApprovedTestTarget(target: TestDatabaseTarget): void {
   const database = normalize(target.database);
@@ -106,6 +115,53 @@ export function isApprovedTestTarget(target: TestDatabaseTarget): boolean {
   } catch {
     return false;
   }
+}
+
+// ── Integration disposable-mode gate (owner decision 2026-12-16, OI-09) ──
+//
+// Integration runs must explicitly opt in to a disposable isolated database.
+// The marker is not a substitute for isolation: it makes an accidental run
+// against a persistent development database fail closed, and the documented
+// runbook requires the target to live in a fresh isolated container/network.
+
+export const INTEGRATION_DISPOSABLE_MODE_ENV = 'COURTZON_INTEGRATION_DISPOSABLE_DB';
+
+export type TestEnvironment = Record<string, string | undefined>;
+
+function envValue(env: TestEnvironment, key: string): string {
+  return normalize(env[key]);
+}
+
+/** True only when the explicit disposable-integration opt-in is exactly "1". */
+export function isDisposableIntegrationMode(env: TestEnvironment): boolean {
+  return env[INTEGRATION_DISPOSABLE_MODE_ENV] === '1';
+}
+
+/**
+ * Fail-closed policy gate for every integration test run.
+ *
+ * Requires the explicit disposable-database opt-in, refuses production
+ * migration/runtime environments, and then applies the exact address allowlist
+ * (`courtzon_v3` on loopback port 3307) inside the disposable environment.
+ */
+export function assertDisposableIntegrationTarget(
+  target: TestDatabaseTarget,
+  env: TestEnvironment,
+): void {
+  if (!isDisposableIntegrationMode(env)) {
+    throw new Error(
+      'Integration test run refused: owner decision (OI-09, 2026-12-16) requires an explicitly ' +
+        `authorized disposable isolated database. Set ${INTEGRATION_DISPOSABLE_MODE_ENV}=1 and run ` +
+        'inside a fresh isolated test environment (see docs/operations/INTEGRATION_TEST_RUNBOOK.md).',
+    );
+  }
+  if (envValue(env, 'COURTZON_MIGRATION_ENV') === 'production' || envValue(env, 'NODE_ENV') === 'production') {
+    throw new Error(
+      'Integration test run refused: production runtime/migration environment detected ' +
+        '(COURTZON_MIGRATION_ENV or NODE_ENV is production).',
+    );
+  }
+  assertApprovedTestTarget(target);
 }
 
 // ── E2E policy (separate from the Integration policy above) ──────────────

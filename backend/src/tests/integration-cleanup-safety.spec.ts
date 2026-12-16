@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 
 /**
- * Safety guard for the integration global setup/teardown (B9 remediation).
+ * Safety guard for the integration global setup/teardown (B9 remediation;
+ * integrated with the 2026-12-16 OI-09 disposable-database owner decision).
  *
- * The approved strategy is to use the existing `courtzon_v3` database without
- * destructive table cleanup. This static test proves the global setup contains
- * no DELETE/TRUNCATE/DROP statements and still performs only the controlled
- * period creation it needs. No database connection is made.
+ * Integration runs now require an explicitly authorized disposable isolated
+ * database (`COURTZON_INTEGRATION_DISPOSABLE_DB=1`). The global setup must not
+ * contain destructive SQL or hard-coded credentials and must open only the
+ * disposable platform accounting period it needs. No database connection is made.
  */
 
 const SOURCE_URL = new URL('../../vitest.integration.global-setup.ts', import.meta.url);
@@ -27,5 +28,11 @@ describe('integration global setup safety', () => {
 
   it('closes the fixture connection without deleting data', () => {
     expect(source).toMatch(/conn\.end\(\)/);
+  });
+
+  it('uses the disposable integration guard and no hard-coded credentials', () => {
+    expect(source).toMatch(/assertDisposableIntegrationTarget/);
+    expect(source).not.toMatch(/courtzon2026/);
+    expect(source).not.toMatch(/LOCAL_TEST_DB/);
   });
 });
