@@ -46,14 +46,14 @@ jobs:
       - name: Run G4 Node tests as the default runner user
         run: |
           set -euo pipefail
-          export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin"
+          export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/bin"
           node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs scripts/tests/compose-secrets-structure.test.mjs scripts/tests/g4-workflow-trusted-node.test.mjs
           node --test scripts/tests/cli-shell-secret-handoff.test.mjs scripts/tests/cli-secret-guard.test.mjs
 
       - name: Run root-only descriptor tests
         run: |
           set -euo pipefail
-          trusted_bin="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin"
+          trusted_bin="$(dirname "$(command -v node)"):/usr/bin"
           sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$trusted_bin" node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs
 
   g4-backup-tests:

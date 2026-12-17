@@ -24,13 +24,13 @@ test('G4 workflow exports the active Node bin directory as a validated trusted b
   const nonRootExport = nonRootLines.find((line) => line.startsWith('export CZ_SECRET_TRUSTED_BIN='));
   assert.equal(
     nonRootExport,
-    'export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin"',
+    'export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/bin"',
     'non-root G4 step must export CZ_SECRET_TRUSTED_BIN from the active Node installation',
   );
   const rootTrustedBin = rootLines.find((line) => line.startsWith('trusted_bin='));
   assert.equal(
     rootTrustedBin,
-    'trusted_bin="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin"',
+    'trusted_bin="$(dirname "$(command -v node)"):/usr/bin"',
     'root-only G4 step must derive CZ_SECRET_TRUSTED_BIN from the active Node installation',
   );
   assert.ok(
