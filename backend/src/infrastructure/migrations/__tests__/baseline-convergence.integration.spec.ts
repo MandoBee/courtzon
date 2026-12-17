@@ -12,11 +12,11 @@
 //        marker, never a content-verified proof of SQL execution (post-fix
 //        entrypoint behaviour; historical `legacy_filename_sha256` rows remain
 //        valid legacy coverage markers and are never rewritten).
-//     C. Post-baseline execution — a synthetic, clearly-labelled probe proves
-//        that an `up`/`content_sha256` record is accepted only after its SQL
-//        actually succeeds. The repo has NO real post-baseline migration
-//        (baseline schemaHead == highest migration number == 211), and this
-//        limitation is asserted rather than papered over.
+//     C. Post-baseline execution — the approved LIMITED allowlist (099, 118,
+//        212) executes with real content hashes while the synthetic,
+//        clearly-labelled probe still proves the generic `up`/`content_sha256`
+//        record contract. The baseline schemaHead still equals the highest
+//        migration prefix (212); full L4 equivalence remains OUT OF SCOPE.
 //     D. Idempotency — a repeat of the entrypoint's restart decision applies
 //        nothing and adds no duplicate/misleading records.
 //     E. Failure behaviour — a failed SQL execution leaves no successful
@@ -57,6 +57,14 @@ const SHELL = findShell();
 const MIG_FILES: string[] = readdirSync(MIGRATIONS_DIR)
   .filter((f) => f.endsWith('.sql'))
   .sort();
+
+// Approved limited fresh-bootstrap data migration allowlist (DML-only).
+const FRESH_DATA_ALLOWLIST = [
+  '099_coa_hierarchy.sql',
+  '118_l4_default_catalog.sql',
+  '212_restore_general_expense_account.sql',
+];
+const FRESH_DATA_ALLOWLIST_SET = new Set(FRESH_DATA_ALLOWLIST);
 
 // ── Internal unique suffix; both names derived from the SAME suffix. ──────────
 const SUFFIX = `${Date.now()}_${process.pid}_${randomBytes(5).toString('hex')}`;
@@ -275,7 +283,19 @@ beforeAll(async () => {
   // `baseline_covered` markers for every guard-eligible migration.
   await recordHistory(BASELINE_DB, BASELINE_FILENAME, 'up', baselineContentHash, 'content_sha256', 0);
   for (const e of eligible) {
-    if (e.decision === 'RUN') await stampCovered(BASELINE_DB, e.filename);
+    if (e.decision !== 'RUN') continue;
+    if (FRESH_DATA_ALLOWLIST_SET.has(e.filename)) {
+      // Limited fresh-bootstrap allowlist executes via CLI-equivalent import and
+      // records a real content hash; it is never stamped baseline_covered.
+      const fileBytes = readFileSync(e.path);
+      const imp = mysqlImport(BASELINE_DB, fileBytes.toString('utf8'));
+      if (imp.status !== 0) {
+        throw new Error(`fresh allowlist migration failed in temp DB: ${e.filename} (${imp.stderr})`);
+      }
+      await recordHistory(BASELINE_DB, e.filename, 'up', sha256Bytes(fileBytes), 'content_sha256', 0);
+    } else {
+      await stampCovered(BASELINE_DB, e.filename);
+    }
   }
   baselineHistoryInitial = await queryHistory(BASELINE_DB);
 
@@ -352,32 +372,49 @@ describe('A — baseline provenance is content-based and unambiguous', () => {
     expect(baselineRows[0].hash).toBe(baselineContentHash);
     expect(baselineRows[0].hash).not.toBe(sha256Text(BASELINE_FILENAME));
 
-    // Only the baseline row is a content-verified record; no migration SQL was run.
+    // Baseline + the approved limited allowlist are content-verified execution
+    // records; no other migration SQL was run.
     const contentRows = baselineHistoryInitial.filter((r) => r.hash_kind === 'content_sha256');
-    expect(contentRows).toHaveLength(1);
+    expect(contentRows).toHaveLength(1 + FRESH_DATA_ALLOWLIST.length);
     expect(contentRows[0].filename).toBe(BASELINE_FILENAME);
+    const contentByFilename = new Map(contentRows.map((r) => [r.filename, r]));
+    expect(contentByFilename.get(BASELINE_FILENAME)?.hash).toBe(baselineContentHash);
+    for (const filename of FRESH_DATA_ALLOWLIST) {
+      const row = contentByFilename.get(filename);
+      expect(row, `executed allowlist row ${filename}`).toBeDefined();
+      expect(row!.direction).toBe('up');
+      expect(row!.hash).toBe(sha256Bytes(readFileSync(join(MIGRATIONS_DIR, filename))));
+      expect(row!.hash).not.toBe(sha256Text(filename));
+    }
   });
 });
 
 describe('B — baseline-coverage stamp semantics: filename marker is NOT execution proof', () => {
-  it('every guard-eligible migration is stamped as an explicit baseline coverage marker', () => {
+  it('every non-allowlisted guard-eligible migration is stamped as an explicit baseline coverage marker', () => {
     const stamps = baselineHistoryInitial.filter((r) => r.hash_kind === 'baseline_covered');
-    const runnable = eligible.filter((e) => e.decision === 'RUN');
-    expect(runnable.length).toBeGreaterThan(0);
-    expect(stamps).toHaveLength(runnable.length);
-    for (const e of runnable) {
+    const runnableNonAllowlist = eligible.filter(
+      (e) => e.decision === 'RUN' && !FRESH_DATA_ALLOWLIST_SET.has(e.filename),
+    );
+    expect(runnableNonAllowlist.length).toBeGreaterThan(0);
+    expect(stamps).toHaveLength(runnableNonAllowlist.length);
+    for (const e of runnableNonAllowlist) {
       const row = stamps.find((s) => s.filename === e.filename);
       expect(row, `stamp for ${e.filename}`).toBeDefined();
       expect(row!.direction).toBe('up');
       expect(row!.hash).toBe(sha256Text(e.filename));
       expect(row!.execution_ms).toBe(0);
     }
+    for (const filename of FRESH_DATA_ALLOWLIST) {
+      expect(stamps.some((s) => s.filename === filename)).toBe(false);
+    }
     expect(baselineHistoryInitial.some((r) => r.hash_kind === 'legacy_filename_sha256')).toBe(false);
   });
 
   it('each coverage hash equals SHA256(filename) and never SHA256(file content)', () => {
     const stamps = baselineHistoryInitial.filter((r) => r.hash_kind === 'baseline_covered');
-    for (const e of eligible.filter((x) => x.decision === 'RUN')) {
+    for (const e of eligible.filter(
+      (x) => x.decision === 'RUN' && !FRESH_DATA_ALLOWLIST_SET.has(x.filename),
+    )) {
       const row = stamps.find((s) => s.filename === e.filename)!;
       expect(row.hash).toBe(sha256Text(e.filename));
       expect(row.hash).not.toBe(sha256Bytes(readFileSync(e.path)));
@@ -395,14 +432,13 @@ describe('B — baseline-coverage stamp semantics: filename marker is NOT execut
 });
 
 describe('C — post-baseline execution', () => {
-  it('LIMITATION: no real post-baseline migration exists (baseline head == max migration)', () => {
+  it('schemaHead tracks the highest migration prefix including the limited 212 DML-only head', () => {
     const requirements = JSON.parse(readFileSync(REQUIREMENTS_PATH, 'utf8'));
     const head = Number(requirements.schemaHead);
     const maxPrefix = Math.max(...MIG_FILES.map((f) => Number(f.slice(0, 3))).filter(Number.isFinite));
-    // A synthetic probe is used below because the repository offers no migration
-    // whose SQL is applicable AFTER the converged baseline (head 211).
     expect(maxPrefix).toBe(head);
-    expect(head).toBe(211);
+    expect(head).toBe(212);
+    expect(FRESH_DATA_ALLOWLIST).toContain('212_restore_general_expense_account.sql');
   });
 
   it('SYNTHETIC PROBE: SQL executes before its up/content_sha256 record is accepted', async () => {

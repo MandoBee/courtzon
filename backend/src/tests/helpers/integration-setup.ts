@@ -72,22 +72,22 @@ export interface SchemaSetupStep {
 }
 
 /**
- * Build the exact command sequence that initializes a FRESH integration schema:
+ * Build the exact command sequence that initializes a FRESH integration schema
+ * with the approved LIMITED accounting repair path:
  *   1. drop + recreate the test database,
  *   2. import the authoritative baseline schema (`mysql --force`, residual
  *      duplicate-table warnings tolerated — mirrors the Docker entrypoint),
- *   3. apply the fresh-compatible canonical seed files in order via the
- *      repository's seed mechanism (`node backend/scripts/seed.js --seed-file`).
+ *   3. apply reference seeds 001-003 via the repository's seed mechanism
+ *      (`node backend/scripts/seed.js --seed-file`),
+ *   4. execute the limited DML-only migration allowlist via MySQL CLI stdin:
+ *      099_coa_hierarchy.sql -> 118_l4_default_catalog.sql ->
+ *      212_restore_general_expense_account.sql (DELIMITER semantics preserved),
+ *   5. apply accounting seeds 005 (canonical accounts + event mappings) and
+ *      006 (account templates) via the repository seed mechanism.
  *
- * Seed scope: 001 (reference data — the Docker entrypoint's fresh seed), 002
- * (academy programs) and 003 (player profile extras) apply cleanly to a fresh
- * baseline and are included. The accounting seeds 004-006 are intentionally
- * NOT applied: 004's single multi-row `chart_of_accounts` insert relies on a
- * self-referential FK to auto-increment ids generated within the same statement
- * (a MySQL limitation) and cannot be applied to a fresh empty table; the Docker
- * entrypoint likewise does not apply them on a fresh database (accounting
- * reference data is installed on populated environments via
- * `node backend/scripts/seed.js --seed-file <file>`).
+ * This mirrors the limited Docker fresh-bootstrap allowlist only. It does NOT
+ * execute 104/106 or claim full L4 Fresh Bootstrap equivalence; legacy
+ * `004_chart_of_accounts.sql` remains archived and is never applied.
  *
  * Exported pure for a focused harness regression test. This deliberately does
  * NOT invoke `migrate.js --fresh --seed`: migrate.sh does not support `--seed`,
@@ -102,9 +102,32 @@ export function buildSchemaSetupCommands(
   const mysqlBin = opts.mysqlBin ?? process.env.MYSQL_BIN ?? 'mysql';
   const baseline = resolve(root, 'database/baseline/001_courtzon_v3.sql');
   const seedScript = resolve(root, 'backend/scripts/seed.js');
+  const migrationsDir = resolve(root, 'database/migrations');
   const hostArgs = ['-h127.0.0.1', `-P${mysqlPort}`, '-uroot', '-ptest'];
 
-  const freshSeedFiles = ['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql'];
+  const freshReferenceSeedFiles = [
+    '001_baseline.sql',
+    '002_academy_programs.sql',
+    '003_player_demo.sql',
+  ];
+  const freshDataMigrationFiles = [
+    '099_coa_hierarchy.sql',
+    '118_l4_default_catalog.sql',
+    '212_restore_general_expense_account.sql',
+  ];
+  const freshAccountingSeedFiles = [
+    '005_accounting_defaults.sql',
+    '006_account_templates.sql',
+  ];
+  const seedStep = (file: string): SchemaSetupStep => ({
+    cmd: process.execPath,
+    args: [seedScript, '--seed-file', file],
+  });
+  const migrationStep = (file: string): SchemaSetupStep => ({
+    cmd: mysqlBin,
+    args: [...hostArgs, 'courtzon_test'],
+    input: readFileSync(resolve(migrationsDir, file), 'utf8'),
+  });
 
   return [
     {
@@ -117,10 +140,9 @@ export function buildSchemaSetupCommands(
       input: readFileSync(baseline, 'utf8'),
       expectFail: true,
     },
-    ...freshSeedFiles.map((file) => ({
-      cmd: process.execPath,
-      args: [seedScript, '--seed-file', file],
-    })),
+    ...freshReferenceSeedFiles.map(seedStep),
+    ...freshDataMigrationFiles.map(migrationStep),
+    ...freshAccountingSeedFiles.map(seedStep),
   ];
 }
 

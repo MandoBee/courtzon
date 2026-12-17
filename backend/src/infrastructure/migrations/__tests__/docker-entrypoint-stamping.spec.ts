@@ -22,6 +22,13 @@ const ENTRYPOINT = join(projectRoot, 'backend', 'docker-entrypoint.sh');
 const MIGRATE_SH = join(projectRoot, 'scripts', 'migrate.sh');
 const BEGIN = '# CZ-022:FRESH_STAMP_BEGIN';
 const END = '# CZ-022:FRESH_STAMP_END';
+const DATA_BEGIN = '# CZ-FRESH_DATA_MIGRATIONS_BEGIN';
+const DATA_END = '# CZ-FRESH_DATA_MIGRATIONS_END';
+const FRESH_DATA_ALLOWLIST = [
+  '099_coa_hierarchy.sql',
+  '118_l4_default_catalog.sql',
+  '212_restore_general_expense_account.sql',
+];
 
 const BASELINE_SQL = '-- fixture baseline (content fingerprint is computed from these bytes)\nCREATE TABLE fixture (id INT);\n';
 const SAFE_MIGRATION = '-- COURTZON_MIGRATION_ENV: PRODUCTION_SAFE\nSELECT 1;\n';
@@ -32,6 +39,7 @@ const shell = findShell();
 
 let source: string;
 let block: string;
+let dataBlock: string;
 let workRoot: string;
 let fixtureBaseline: string;
 let fixtureMigrations: string;
@@ -148,6 +156,13 @@ beforeAll(() => {
   }
   block = source.slice(beginIdx + BEGIN.length, endIdx);
 
+  const dataBeginIdx = source.indexOf(DATA_BEGIN);
+  const dataEndIdx = source.indexOf(DATA_END);
+  if (dataBeginIdx < 0 || dataEndIdx < dataBeginIdx) {
+    throw new Error('CZ-FRESH_DATA_MIGRATIONS sentinels missing from backend/docker-entrypoint.sh');
+  }
+  dataBlock = source.slice(dataBeginIdx + DATA_BEGIN.length, dataEndIdx);
+
   workRoot = mkdtempSync(join(tmpdir(), 'cz-cz022-ep-'));
   fixtureBaseline = join(workRoot, '001_courtzon_v3.sql');
   writeFileSync(fixtureBaseline, BASELINE_SQL, 'utf8');
@@ -175,11 +190,15 @@ describe('CZ-022 entrypoint stamping — source-level contract', () => {
     expect(source).not.toContain('legacy_filename_sha256');
   });
 
-  it('never pipes a migration SQL file into the client from the fresh branch', () => {
-    // The baseline is imported earlier; this block must only stamp history.
+  it('stamping block never pipes a migration SQL file into the client and explicitly excludes the allowlist', () => {
+    // The baseline is imported earlier; this stamping block must only stamp history.
     expect(block).not.toContain('< "$f"');
     expect(block).not.toContain('< /app/database/migrations');
     expect(block).not.toContain('mysql $MYSQL <');
+    for (const filename of FRESH_DATA_ALLOWLIST) {
+      expect(block).toContain(filename);
+    }
+    expect(dataBlock).toContain('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_MIG_FILE"');
   });
 
   it('the new hash_kind is supported by the existing schema and generic consumer branch', () => {
@@ -283,5 +302,151 @@ describe('CZ-022 entrypoint stamping — executed block (mocked client)', () => 
     const r = runBlock({ provenance: `${'0'.repeat(64)}|content_sha256` });
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('baseline provenance could not be verified');
+  });
+});
+
+interface DataRunOptions {
+  overrides?: Record<string, string | null>;
+  failMarker?: string;
+}
+
+function runDataBlock(options: DataRunOptions = {}): RunResult & { dir: string } {
+  const runDir = mkdtempSync(join(tmpdir(), 'cz-fresh-data-'));
+  const migrationsDir = join(runDir, 'migrations');
+  mkdirSync(migrationsDir);
+  const defaultFiles: Record<string, string> = {
+    '099_coa_hierarchy.sql': '-- fixture marker: 099\n-- COURTZON_MIGRATION_ENV: PRODUCTION_SAFE\nSELECT 1;\n',
+    '118_l4_default_catalog.sql': '-- fixture marker: 118\n-- COURTZON_MIGRATION_ENV: PRODUCTION_SAFE\nSELECT 1;\n',
+    '212_restore_general_expense_account.sql': '-- fixture marker: 212\n-- COURTZON_MIGRATION_ENV: PRODUCTION_SAFE\nSELECT 1;\n',
+  };
+  for (const [name, content] of Object.entries(defaultFiles)) {
+    if (options.overrides && Object.prototype.hasOwnProperty.call(options.overrides, name)) {
+      const override = options.overrides[name];
+      if (override === null) continue;
+      writeFileSync(join(migrationsDir, name), override, 'utf8');
+    } else {
+      writeFileSync(join(migrationsDir, name), content, 'utf8');
+    }
+  }
+  if (options.failMarker) {
+    const changed = readFileSync(join(migrationsDir, '118_l4_default_catalog.sql'), 'utf8')
+      + `-- ${options.failMarker}\n`;
+    writeFileSync(join(migrationsDir, '118_l4_default_catalog.sql'), changed, 'utf8');
+  }
+
+  const callLog = join(runDir, 'calls.log');
+  const localBlock = dataBlock.replace(/\/app\/database\/migrations/g, bashPath(migrationsDir));
+  const scriptPath = join(runDir, 'data-block.sh');
+  writeFileSync(
+    scriptPath,
+    [
+      'set -e',
+      `source "${bashPath(GUARD_SCRIPT)}"`,
+      'DB_NAME=cz022_stub',
+      `CZ_CALL_LOG="${bashPath(callLog)}"`,
+      String.raw`
+cz_mock_data_mysql() {
+  _cz_sql=''
+  _cz_prev=''
+  for _cz_arg in "$@"; do
+    if [ "$_cz_prev" = '-e' ]; then _cz_sql="$_cz_arg"; fi
+    _cz_prev="$_cz_arg"
+  done
+  if [ -n "$_cz_sql" ]; then
+    printf 'SQL:%s\n' "$_cz_sql" >> "$CZ_CALL_LOG"
+    return 0
+  fi
+  _cz_input=$(cat)
+  printf 'EXEC:%s:%s\n' "$*" "$_cz_input" >> "$CZ_CALL_LOG"
+  case "$_cz_input" in
+    *CZ_FAIL_EXECUTION*) return 7 ;;
+  esac
+  return 0
+}
+_MIGRATION_MYSQL() { cz_mock_data_mysql "$@"; }
+`,
+      localBlock,
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const env = { ...process.env, COURTZON_MIGRATION_ENV: 'local' };
+  const r = spawnSync(shell, [bashPath(scriptPath)], {
+    env,
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? '',
+    stderr: r.stderr ?? '',
+    calls: existsSync(callLog) ? readFileSync(callLog, 'utf8') : '',
+    dir: runDir,
+  };
+}
+
+describe('limited fresh data migration allowlist (mocked client)', () => {
+  it('executes 099 -> 118 -> 212 and records attempt/content hashes, never baseline_covered', () => {
+    const r = runDataBlock();
+    try {
+      expect(r.status, `${r.stderr}\n${r.stdout}`).toBe(0);
+      const lines = r.calls.split('\n');
+      const execLines = lines.filter((line) => line.startsWith('EXEC:'));
+      expect(execLines).toHaveLength(3);
+      expect(execLines[0]).toContain('-- fixture marker: 099');
+      expect(execLines[1]).toContain('-- fixture marker: 118');
+      expect(execLines[2]).toContain('-- fixture marker: 212');
+      const sqlLines = lines.filter((line) => line.startsWith('SQL:'));
+      const attempts = sqlLines.filter((line) => line.includes("'attempt_started'"));
+      const ups = sqlLines.filter((line) => line.includes("'content_sha256'") && line.includes("'up'"));
+      expect(attempts).toHaveLength(3);
+      expect(ups).toHaveLength(3);
+      expect(sqlLines.some((line) => line.includes('baseline_covered'))).toBe(false);
+      for (const filename of FRESH_DATA_ALLOWLIST) {
+        expect(ups.some((line) => line.includes(`'${filename}'`) && /'[0-9a-f]{64}'/.test(line))).toBe(true);
+      }
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when an allowlisted migration is missing', () => {
+    const r = runDataBlock({ overrides: { '118_l4_default_catalog.sql': null } });
+    try {
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('required fresh data migration missing');
+      expect(r.calls.split('\n').filter((line) => line.startsWith('EXEC:'))).toHaveLength(1);
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed before execution when classification is not PRODUCTION_SAFE', () => {
+    const r = runDataBlock({
+      overrides: {
+        '099_coa_hierarchy.sql': '-- COURTZON_MIGRATION_ENV: LOCAL_DOCKER_ONLY\nSELECT 2;\n',
+      },
+    });
+    try {
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('is not PRODUCTION_SAFE');
+      expect(r.calls.split('\n').some((line) => line.startsWith('EXEC:'))).toBe(false);
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('records failed content_sha256 on execution failure and does not execute later migrations', () => {
+    const r = runDataBlock({ failMarker: 'CZ_FAIL_EXECUTION' });
+    try {
+      expect(r.status).not.toBe(0);
+      const sqlLines = r.calls.split('\n').filter((line) => line.startsWith('SQL:'));
+      expect(sqlLines.some((line) => line.includes("'118_l4_default_catalog.sql'") && line.includes("'failed'") && line.includes("'content_sha256'"))).toBe(true);
+      expect(sqlLines.some((line) => line.includes("'118_l4_default_catalog.sql'") && line.includes("'up'"))).toBe(false);
+      expect(r.calls.split('\n').filter((line) => line.startsWith('EXEC:'))).toHaveLength(2);
+    } finally {
+      rmSync(r.dir, { recursive: true, force: true });
+    }
   });
 });

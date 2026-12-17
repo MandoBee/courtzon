@@ -31,17 +31,48 @@ describe('integration harness schema setup (regression: migrate.js --fresh --see
     expect(step.expectFail).toBe(true);
   });
 
-  it('seeds via the repository canonical seed mechanism (seed.js --seed-file) in order as the final steps', () => {
+  it('orders reference seeds, limited data migrations, and accounting seeds exactly', () => {
     const steps = buildSchemaSetupCommands(33060);
-    const seedSteps = steps.slice(2);
-    expect(seedSteps.length).toBe(3);
-    const files = seedSteps.map((s) => s.args[2]);
-    expect(files).toEqual(['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql']);
+    expect(steps.map((s) => s.cmd)).toEqual([
+      'mysql',
+      'mysql',
+      process.execPath,
+      process.execPath,
+      process.execPath,
+      'mysql',
+      'mysql',
+      'mysql',
+      process.execPath,
+      process.execPath,
+    ]);
+
+    const seedSteps = steps.filter((s) => s.args.includes('--seed-file'));
+    expect(seedSteps).toHaveLength(5);
+    expect(seedSteps.map((s) => s.args[2])).toEqual([
+      '001_baseline.sql',
+      '002_academy_programs.sql',
+      '003_player_demo.sql',
+      '005_accounting_defaults.sql',
+      '006_account_templates.sql',
+    ]);
     for (const s of seedSteps) {
       expect(s.cmd).toBe(process.execPath);
       expect(s.args[0]).toContain('seed.js');
       expect(s.args).toContain('--seed-file');
     }
+
+    const migrationSteps = steps.slice(5, 8);
+    expect(migrationSteps).toHaveLength(3);
+    for (const s of migrationSteps) {
+      expect(s.cmd).toBe('mysql');
+      expect(s.args).toContain('courtzon_test');
+      expect(s.args).not.toContain('--force');
+      expect(s.args).not.toContain('--seed');
+      expect(s.input).toBeTruthy();
+    }
+    expect(migrationSteps[0].input).toContain("'REVENUE-COURT'");
+    expect(migrationSteps[1].input).toContain("'5270'");
+    expect(migrationSteps[2].input).toContain('CREATE PROCEDURE migration_212');
   });
 
   it('opens a platform accounting period for the run date as a test-only extra step', () => {

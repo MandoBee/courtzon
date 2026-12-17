@@ -145,18 +145,19 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   _MIGRATION_MYSQL "$DB_NAME" < /app/database/baseline/001_courtzon_v3.sql
   echo "Baseline schema imported."
 
-  echo "Importing seed data..."
+  echo "Importing reference seed data..."
   # CZ-FRESH_SEED_BEGIN
-  # Empty databases receive the canonical seed set in the documented order.
+  # Empty databases receive reference seeds 001-003 before the approved limited
+  # accounting data-migration allowlist. Legacy 004_chart_of_accounts.sql is
+  # archived and is not part of this set; 005_accounting_defaults.sql is the
+  # canonical seed source for default accounting accounts and event mappings and
+  # runs after the allowlist below.
   # This block is inside the empty-DB branch only; populated databases never
-  # re-run seeds, and migration stamping below is unchanged.
+  # re-run seeds.
   for _CZ_SEED_REL in \
     001_baseline.sql \
     002_academy_programs.sql \
-    003_player_demo.sql \
-    004_chart_of_accounts.sql \
-    005_accounting_defaults.sql \
-    006_account_templates.sql
+    003_player_demo.sql
   do
     _CZ_SEED_FILE="/app/database/seeds/$_CZ_SEED_REL"
     if [ ! -f "$_CZ_SEED_FILE" ]; then
@@ -166,7 +167,7 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
     _MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"
   done
   # CZ-FRESH_SEED_END
-  echo "Seed data imported."
+  echo "Reference seed data imported."
   # CZ-022:FRESH_STAMP_BEGIN
   # Baseline provenance + explicit baseline-COVERAGE stamping.
   #
@@ -178,6 +179,9 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   #         NO migration SQL was executed. The hash is filename-derived and is
   #         never a content-verified, executed-SQL record. (Only
   #         `content_sha256` rows from scripts/migrate.sh mean executed SQL.)
+  #
+  # The limited fresh-bootstrap allowlist (099, 118, 212) is excluded from this
+  # coverage stamping and executed explicitly below with real content hashes.
   #
   # `direction='up'` is retained on coverage rows only so the canonical runner's
   # latest_history_direction() skips them; replaying the additive 001-211 chain
@@ -264,6 +268,10 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
         echo "ERROR: unsafe migration filename '$fname'; refusing to stamp" >&2
         exit 1
         ;;
+      099_coa_hierarchy.sql|118_l4_default_catalog.sql|212_restore_general_expense_account.sql)
+        # Executed explicitly below; never marked baseline_covered.
+        continue
+        ;;
     esac
     # Unchanged guard policy: skipped files are neither stamped nor executed.
     if courtzon_migration_should_run "$f"; then
@@ -282,6 +290,86 @@ if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then
   done
   echo "Baseline schema stamped into migration_history."
   # CZ-022:FRESH_STAMP_END
+
+  echo "Executing limited fresh-bootstrap data migrations..."
+  # CZ-FRESH_DATA_MIGRATIONS_BEGIN
+  # Approved limited scope only: 099 -> 118 -> 212. These files are DML-only;
+  # this does not claim full L4 Fresh Bootstrap equivalence.
+  for _CZ_MIG_REL in \
+    099_coa_hierarchy.sql \
+    118_l4_default_catalog.sql \
+    212_restore_general_expense_account.sql
+  do
+    _CZ_MIG_FILE="/app/database/migrations/$_CZ_MIG_REL"
+    if [ ! -f "$_CZ_MIG_FILE" ]; then
+      echo "ERROR: required fresh data migration missing: $_CZ_MIG_FILE" >&2
+      exit 1
+    fi
+    case "$_CZ_MIG_REL" in
+      *[!A-Za-z0-9_.-]*)
+        echo "ERROR: unsafe fresh data migration filename '$_CZ_MIG_REL'; refusing to execute" >&2
+        exit 1
+        ;;
+    esac
+    _CZ_MIG_CLASS=$(courtzon_migration_classify "$_CZ_MIG_FILE")
+    if [ "$_CZ_MIG_CLASS" != "PRODUCTION_SAFE" ]; then
+      echo "ERROR: fresh data migration '$_CZ_MIG_REL' classification '$_CZ_MIG_CLASS' is not PRODUCTION_SAFE; refusing to execute" >&2
+      exit 1
+    fi
+    _CZ_MIG_HASH=$(sha256sum "$_CZ_MIG_FILE" | awk '{print $1}')
+    case "$_CZ_MIG_HASH" in
+      *[!0-9a-fA-F]*) _CZ_MIG_HASH='' ;;
+    esac
+    if [ "${#_CZ_MIG_HASH}" -ne 64 ]; then
+      echo "ERROR: cannot verify content SHA-256 for fresh data migration '$_CZ_MIG_REL'" >&2
+      exit 1
+    fi
+    if ! _MIGRATION_MYSQL "$DB_NAME" -e "INSERT INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$_CZ_MIG_REL', 'failed', '$_CZ_MIG_HASH', 'attempt_started', 0)"; then
+      echo "ERROR: could not record pre-execution attempt marker for '$_CZ_MIG_REL'; refusing to execute it (fail-closed). No SQL was run." >&2
+      exit 1
+    fi
+    _CZ_MIG_START=$(date +%s)
+    set +e
+    _MIGRATION_MYSQL "$DB_NAME" < "$_CZ_MIG_FILE"
+    _CZ_MIG_EXIT=$?
+    set -e
+    _CZ_MIG_END=$(date +%s)
+    _CZ_MIG_MS=$(( (_CZ_MIG_END - _CZ_MIG_START) * 1000 ))
+    if [ "$_CZ_MIG_EXIT" -eq 0 ]; then
+      if ! _MIGRATION_MYSQL "$DB_NAME" -e "INSERT INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$_CZ_MIG_REL', 'up', '$_CZ_MIG_HASH', 'content_sha256', $_CZ_MIG_MS)"; then
+        echo "ERROR: fresh data migration '$_CZ_MIG_REL' applied successfully but the up event could not be recorded. Pre-execution attempt marker remains the latest history state, so the next run will STOP instead of re-executing it. Reconcile migration_history manually before continuing." >&2
+        exit 1
+      fi
+      echo "Applied fresh data migration: $_CZ_MIG_REL"
+    else
+      if _MIGRATION_MYSQL "$DB_NAME" -e "INSERT INTO migration_history (filename, direction, hash, hash_kind, execution_ms) VALUES ('$_CZ_MIG_REL', 'failed', '$_CZ_MIG_HASH', 'content_sha256', $_CZ_MIG_MS)"; then
+        echo "ERROR: fresh data migration failed: $_CZ_MIG_REL (SQL exit $_CZ_MIG_EXIT); failed event recorded; automatic retry disabled" >&2
+      else
+        echo "ERROR: fresh data migration failed: $_CZ_MIG_REL (SQL exit $_CZ_MIG_EXIT); failed event could not be appended, but the pre-execution attempt marker remains the latest history state, so the next run will STOP instead of retrying. Manual recovery required." >&2
+      fi
+      exit 1
+    fi
+  done
+  # CZ-FRESH_DATA_MIGRATIONS_END
+  echo "Limited fresh-bootstrap data migrations completed."
+
+  echo "Importing accounting seed data..."
+  # CZ-FRESH_ACCOUNTING_SEEDS_BEGIN
+  # Accounting seeds run after the limited allowlist so 5200/5270 exist before
+  # 005_accounting_defaults.sql establishes the remaining default mappings.
+  for _CZ_SEED_REL in \
+    005_accounting_defaults.sql \
+    006_account_templates.sql
+  do
+    _CZ_SEED_FILE="/app/database/seeds/$_CZ_SEED_REL"
+    if [ ! -f "$_CZ_SEED_FILE" ]; then
+      echo "ERROR: required seed artifact missing: $_CZ_SEED_FILE" >&2
+      exit 1
+    fi
+    _MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"
+  done
+  # CZ-FRESH_ACCOUNTING_SEEDS_END
+  echo "Accounting seed data imported."
 else
   echo "Database has $_TABLE_COUNT tables — skipping baseline re-import."
 

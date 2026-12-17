@@ -54,36 +54,50 @@ describe('L4 Catalog + Organisation COA Customization', () => {
     }
   });
 
-  it('catalog contains the expected default L4 accounts with correct parents', async () => {
-    const cases: [string, string, string, string][] = [
-      ['1121', 'Bank 2', 'ASSETS-CASH', 'asset'],
-      ['1125', 'Cash Register 1', 'ASSETS-CASH', 'asset'],
-      ['1110', 'Payment Gateway 1', 'ASSETS-CLEARING', 'asset'],
-      ['1161', 'Marketplace Receivable', 'ASSETS-RECEIVABLES', 'asset'],
-      ['2201', 'Coach Payable', 'LIABILITIES-PAYABLES', 'liability'],
-      ['2450', 'Settlement Payable', 'LIABILITIES-PAYABLES', 'liability'],
-      ['2310', 'Withholding Tax Payable', 'LIABILITIES-TAX', 'liability'],
-      ['4110', 'Court Booking Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4160', 'Marketplace Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4180', 'League Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4191', 'Academy Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4192', 'Tournament Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4193', 'Coach Session Commission Revenue', 'REVENUE-COURT', 'revenue'],
-      ['4310', 'Booking Refunds', 'REVENUE-CONTRA', 'contra_revenue'],
-      ['5210', 'Payment Gateway Fees', 'EXPENSES-GENERAL', 'expense'],
+  it('catalog contains the expected default L4 accounts and system 5200 with correct parents', async () => {
+    const cases: [string, string, string, string, number][] = [
+      ['1121', 'Bank 2', 'ASSETS-CASH', 'asset', 0],
+      ['1125', 'Cash Register 1', 'ASSETS-CASH', 'asset', 0],
+      ['1110', 'Payment Gateway 1', 'ASSETS-CLEARING', 'asset', 0],
+      ['1161', 'Marketplace Receivable', 'ASSETS-RECEIVABLES', 'asset', 0],
+      ['2201', 'Coach Payable', 'LIABILITIES-PAYABLES', 'liability', 0],
+      ['2450', 'Settlement Payable', 'LIABILITIES-PAYABLES', 'liability', 0],
+      ['2310', 'Withholding Tax Payable', 'LIABILITIES-TAX', 'liability', 0],
+      ['4110', 'Court Booking Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4160', 'Marketplace Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4180', 'League Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4191', 'Academy Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4192', 'Tournament Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4193', 'Coach Session Commission Revenue', 'REVENUE-COURT', 'revenue', 0],
+      ['4310', 'Booking Refunds', 'REVENUE-CONTRA', 'contra_revenue', 0],
+      ['5210', 'Payment Gateway Fees', 'EXPENSES-GENERAL', 'expense', 0],
+      ['5270', 'Coaching Expense', 'EXPENSES-GENERAL', 'expense', 0],
+      ['5200', 'General Expense', 'EXPENSES-GENERAL', 'expense', 1],
     ];
-    for (const [code, name, parentCode, type] of cases) {
+    for (const [code, name, parentCode, type, isSystem] of cases) {
       const [rows] = await pool.execute<RowData>(
-        `SELECT c.id, c.name, c.type, c.is_system, p.code AS parent
+        `SELECT c.id, c.name, c.type, c.is_system, c.is_active, p.code AS parent
          FROM chart_of_accounts c LEFT JOIN chart_of_accounts p ON p.id = c.parent_id
          WHERE c.code = ? AND c.organisation_id IS NULL`, [code]);
-      expect(rows.length, `account ${code} exists`).toBe(1);
+      expect(rows.length, `account ${code} exists exactly once`).toBe(1);
       const r = (rows as any[])[0];
       expect(r.name).toBe(name);
       expect(r.type).toBe(type);
       expect(r.parent).toBe(parentCode);
-      expect(r.is_system).toBe(0); // default catalog accounts are not system-required
+      expect(r.is_system).toBe(isSystem);
+      expect(r.is_active).toBe(1);
     }
+
+    const [generalExpenseRows] = await pool.execute<RowData>(
+      `SELECT normal_side, description, organisation_id
+         FROM chart_of_accounts
+        WHERE code = '5200' AND organisation_id IS NULL`,
+    );
+    expect(generalExpenseRows).toHaveLength(1);
+    expect((generalExpenseRows as any[])[0].normal_side).toBe('debit');
+    expect((generalExpenseRows as any[])[0].description).toBe(
+      'Platform-global general expense for provider, referee and coaching payouts',
+    );
   });
 
   it('org customization is isolated per organisation (rename/hide does not affect global or other orgs)', async () => {

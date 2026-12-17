@@ -155,6 +155,43 @@ describe('P4-07 account mapping integrity (DB-authoritative)', () => {
     expect(reversal.credit).toEqual(['2200']);
   });
 
+  it('restores 5200 for referee/provider payouts and keeps coach expense on 5270', async () => {
+    const referee = await resolveSides('referee_payout', {
+      referee_expense: 100,
+      referee_payable: 100,
+    });
+    expect(referee.debit).toEqual(['5200']);
+    expect(referee.credit).toEqual(['2200']);
+
+    const provider = await resolveSides('provider_payout', {
+      provider_expense: 100,
+      provider_payable: 100,
+    });
+    expect(provider.debit).toEqual(['5200']);
+    expect(provider.credit).toEqual(['2200']);
+
+    const coachPayout = await resolveSides('booking_coach_payout', {
+      coach_expense: 100,
+      coach_payable: 100,
+    });
+    expect(coachPayout.debit).toEqual(['5270']);
+    expect(coachPayout.credit).toEqual(['2201']);
+
+    const coachReversal = await resolveSides('booking_coach_reversal', {
+      coach_payable: 100,
+      coach_expense: 100,
+    });
+    expect(coachReversal.debit).toEqual(['2201']);
+    expect(coachReversal.credit).toEqual(['5270']);
+
+    const coachRecovery = await resolveSides('booking_coach_recovery', {
+      coach_recovery_receivable: 100,
+      coach_expense: 100,
+    });
+    expect(coachRecovery.debit).toEqual(['1160']);
+    expect(coachRecovery.credit).toEqual(['5270']);
+  });
+
   describe('code-level mapping fallback', () => {
     const codeOnlyEvents = [
       'academy_card_refund',

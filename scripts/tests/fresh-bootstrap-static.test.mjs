@@ -12,9 +12,34 @@ const REQUIRED_SEEDS = [
   '001_baseline.sql',
   '002_academy_programs.sql',
   '003_player_demo.sql',
-  '004_chart_of_accounts.sql',
   '005_accounting_defaults.sql',
   '006_account_templates.sql',
+];
+
+const LEGACY_COA_SEED_REL = 'archive/database/seeds/004_chart_of_accounts.sql';
+const LEGACY_COA_SEED_SHA256 = '56d394dd7b07099f92bc2423035047d95e71286ea81f2b3a86815e61d39d10fb';
+
+// Approved LIMITED fresh-bootstrap data migration allowlist (DML-only).
+// This does not claim full L4 Fresh Bootstrap equivalence; 104/106 and other
+// historical L4 data migrations remain outside this limited scope.
+const FRESH_DATA_MIGRATIONS = [
+  '099_coa_hierarchy.sql',
+  '118_l4_default_catalog.sql',
+  '212_restore_general_expense_account.sql',
+];
+
+// L4 catalog definitions remain migration-owned. This is the dependency-ordered
+// source list required for the accounting catalog; full fresh-bootstrap
+// execution of the remaining files (notably mixed 104/106) remains BLOCKED
+// until split by an approved architecture change (see P10-F04 evidence).
+const REQUIRED_L4_MIGRATIONS = [
+  '099_coa_hierarchy.sql',
+  '104_year_close.sql',
+  '106_tax_accounting.sql',
+  '117_accounting_mapping_reconciliation.sql',
+  '118_l4_default_catalog.sql',
+  '147_subscription_revenue_account.sql',
+  '155_revenue_account_separation.sql',
 ];
 
 const BASELINE_REL = 'database/baseline/001_courtzon_v3.sql';
@@ -23,6 +48,7 @@ const REQUIREMENTS_REL = 'database/baseline/baseline-requirements.json';
 const MIGRATIONS_REL = 'database/migrations';
 const ACCOUNTING_ENGINE_REL = 'backend/src/modules/financial/application/accounting-engine.service.ts';
 const DOCKER_ENTRYPOINT_REL = 'backend/docker-entrypoint.sh';
+const P10_F04_EVIDENCE_REL = 'docs/release/P10_F04_REMEDIATION_2026-12-17.md';
 
 function readText(rel) {
   return readFileSync(join(ROOT, rel), 'utf8');
@@ -77,10 +103,28 @@ function utf8Length(text) {
   return Buffer.byteLength(text, 'utf8');
 }
 
-test('six required seeds exist and are listed in the documented order', () => {
+test('canonical required seeds exist and legacy 004 is archived outside the active seed flow', () => {
   for (const name of REQUIRED_SEEDS) {
     assert.ok(existsSync(join(ROOT, 'database', 'seeds', name)), `missing required seed: ${name}`);
   }
+
+  assert.ok(
+    !existsSync(join(ROOT, 'database', 'seeds', '004_chart_of_accounts.sql')),
+    'legacy 004_chart_of_accounts.sql must not remain in the active seed directory',
+  );
+  assert.ok(
+    existsSync(join(ROOT, LEGACY_COA_SEED_REL)),
+    'legacy 004_chart_of_accounts.sql must be preserved in the archive',
+  );
+  assert.equal(
+    sha256(readText(LEGACY_COA_SEED_REL)),
+    LEGACY_COA_SEED_SHA256,
+    'archived legacy 004 SQL content must remain byte-for-byte historical (LF-normalized)',
+  );
+  assert.ok(
+    !readText(LEGACY_COA_SEED_REL).includes("004_chart_of_accounts"),
+    'sanity: archived file is the historical seed itself',
+  );
 
   const agents = readText('AGENTS.md');
   const tableStart = agents.indexOf('A fresh or restored environment MUST apply every seed file below');
@@ -145,28 +189,180 @@ test('refund lifecycle accounts resolve in fresh-bootstrap COA artifacts', () =>
   }
 });
 
-test('docker empty-database bootstrap applies all canonical seeds', () => {
+test('docker empty-database bootstrap applies reference seeds, limited allowlist, and accounting seeds in order', () => {
   const entrypoint = readText(DOCKER_ENTRYPOINT_REL);
-  const start = entrypoint.indexOf('# CZ-FRESH_SEED_BEGIN');
-  const end = entrypoint.indexOf('# CZ-FRESH_SEED_END', start);
-  assert.ok(start >= 0 && end > start, 'Docker fresh-seed block markers are missing or misordered');
-
   const emptyGuard = entrypoint.indexOf('if [ -z "$_TABLE_COUNT" ] || [ "$_TABLE_COUNT" = "0" ]; then');
   const populatedGuard = entrypoint.indexOf('echo "Database has $_TABLE_COUNT tables', emptyGuard);
-  const stamp = entrypoint.indexOf('# CZ-022:FRESH_STAMP_BEGIN');
-  assert.ok(emptyGuard >= 0 && emptyGuard < start, 'fresh-seed block is not inside the empty-database branch');
-  assert.ok(end < populatedGuard, 'fresh-seed block leaked into the populated-database branch');
-  assert.ok(end < stamp, 'fresh-seed block must run before baseline stamping');
+  assert.ok(emptyGuard >= 0 && emptyGuard < populatedGuard, 'empty/populated fresh guards missing');
 
-  const block = entrypoint.slice(start, end);
-  const listed = [...block.matchAll(/^\s{4}([0-9]{3}_[A-Za-z0-9_]+\.sql)\s*\\?\s*$/gm)]
+  const refStart = entrypoint.indexOf('# CZ-FRESH_SEED_BEGIN');
+  const refEnd = entrypoint.indexOf('# CZ-FRESH_SEED_END', refStart);
+  const stampStart = entrypoint.indexOf('# CZ-022:FRESH_STAMP_BEGIN');
+  const stampEnd = entrypoint.indexOf('# CZ-022:FRESH_STAMP_END', stampStart);
+  const dataStart = entrypoint.indexOf('# CZ-FRESH_DATA_MIGRATIONS_BEGIN');
+  const dataEnd = entrypoint.indexOf('# CZ-FRESH_DATA_MIGRATIONS_END', dataStart);
+  const accountingStart = entrypoint.indexOf('# CZ-FRESH_ACCOUNTING_SEEDS_BEGIN');
+  const accountingEnd = entrypoint.indexOf('# CZ-FRESH_ACCOUNTING_SEEDS_END', accountingStart);
+
+  for (const [label, value] of [
+    ['reference seed block', refStart],
+    ['stamping block', stampStart],
+    ['data migration block', dataStart],
+    ['accounting seed block', accountingStart],
+  ]) {
+    assert.ok(value >= 0, `missing ${label} marker`);
+  }
+  assert.ok(emptyGuard < refStart && refEnd < stampStart, 'reference seeds must run before stamping');
+  assert.ok(stampEnd < dataStart && dataEnd < accountingStart, 'limited data allowlist must run after stamping and before accounting seeds');
+  assert.ok(accountingEnd < populatedGuard, 'fresh blocks must stay inside the empty-database branch');
+
+  const refBlock = entrypoint.slice(refStart, refEnd);
+  const refListed = [...refBlock.matchAll(/^\s{4}([0-9]{3}_[A-Za-z0-9_]+\.sql)\s*\\?\s*$/gm)]
     .map((match) => match[1]);
-  assert.deepEqual(listed, REQUIRED_SEEDS, 'Docker fresh-seed order differs from the canonical seed set');
-  assert.ok(block.includes('required seed artifact missing'), 'Docker fresh-seed block must fail closed on a missing seed');
-  assert.ok(block.includes('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"'), 'Docker fresh-seed block has no import execution');
+  assert.deepEqual(refListed, ['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql']);
+  assert.ok(refBlock.includes('required seed artifact missing'));
+  assert.ok(refBlock.includes('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"'));
 
-  const outsideBlock = `${entrypoint.slice(0, start)}${entrypoint.slice(end)}`;
-  assert.ok(!outsideBlock.includes('/app/database/seeds/'), 'canonical seed imports must not exist outside the empty-database branch');
+  const dataBlock = entrypoint.slice(dataStart, dataEnd);
+  const dataListed = [...dataBlock.matchAll(/^\s{4}([0-9]{3}_[A-Za-z0-9_]+\.sql)\s*\\?\s*$/gm)]
+    .map((match) => match[1]);
+  assert.deepEqual(dataListed, FRESH_DATA_MIGRATIONS, 'Docker fresh data allowlist/order drift');
+  assert.ok(dataBlock.includes('required fresh data migration missing'));
+  assert.ok(dataBlock.includes('courtzon_migration_classify "$_CZ_MIG_FILE"'));
+  assert.ok(dataBlock.includes('PRODUCTION_SAFE'));
+  assert.ok(dataBlock.includes('attempt_started'));
+  assert.ok(dataBlock.includes('content_sha256'));
+  assert.ok(dataBlock.includes('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_MIG_FILE"'));
+
+  const accountingBlock = entrypoint.slice(accountingStart, accountingEnd);
+  const accountingListed = [...accountingBlock.matchAll(/^\s{4}([0-9]{3}_[A-Za-z0-9_]+\.sql)\s*\\?\s*$/gm)]
+    .map((match) => match[1]);
+  assert.deepEqual(accountingListed, ['005_accounting_defaults.sql', '006_account_templates.sql']);
+  assert.ok(accountingBlock.includes('required seed artifact missing'));
+  assert.ok(accountingBlock.includes('_MIGRATION_MYSQL "$DB_NAME" < "$_CZ_SEED_FILE"'));
+
+  // The stamping block must explicitly skip the executed allowlist so those
+  // migrations are never recorded as baseline_covered.
+  const stampBlock = entrypoint.slice(stampStart, stampEnd);
+  for (const name of FRESH_DATA_MIGRATIONS) {
+    assert.ok(stampBlock.includes(name), `stamping block must explicitly exclude ${name}`);
+  }
+  assert.ok(stampBlock.includes('never marked baseline_covered'));
+
+  const outsideSeeds = `${entrypoint.slice(0, refStart)}${entrypoint.slice(accountingEnd)}`;
+  assert.ok(!outsideSeeds.includes('/app/database/seeds/'), 'canonical seed imports must not exist outside the empty-database branch');
+});
+
+test('integration harness mirrors the limited fresh-bootstrap order', () => {
+  const setup = readText('backend/src/tests/helpers/integration-setup.ts');
+  const referenceSeedsIdx = setup.indexOf("const freshReferenceSeedFiles = [");
+  const dataMigrationsIdx = setup.indexOf("const freshDataMigrationFiles = [");
+  const accountingSeedsIdx = setup.indexOf("const freshAccountingSeedFiles = [");
+  assert.ok(referenceSeedsIdx >= 0 && referenceSeedsIdx < dataMigrationsIdx && dataMigrationsIdx < accountingSeedsIdx);
+  const referenceSeeds = setup.slice(referenceSeedsIdx, setup.indexOf('];', referenceSeedsIdx));
+  const dataMigrations = setup.slice(dataMigrationsIdx, setup.indexOf('];', dataMigrationsIdx));
+  const accountingSeeds = setup.slice(accountingSeedsIdx, setup.indexOf('];', accountingSeedsIdx));
+  for (const seed of ['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql']) {
+    assert.ok(referenceSeeds.includes(seed), `missing reference seed in integration harness: ${seed}`);
+  }
+  for (const migration of FRESH_DATA_MIGRATIONS) {
+    assert.ok(dataMigrations.includes(migration), `missing limited migration in integration harness: ${migration}`);
+    assert.ok(!referenceSeeds.includes(migration) && !accountingSeeds.includes(migration));
+  }
+  for (const seed of ['005_accounting_defaults.sql', '006_account_templates.sql']) {
+    assert.ok(accountingSeeds.includes(seed), `missing accounting seed in integration harness: ${seed}`);
+  }
+  assert.ok(setup.includes('...freshReferenceSeedFiles.map(seedStep)'));
+  assert.ok(setup.includes('...freshDataMigrationFiles.map(migrationStep)'));
+  assert.ok(setup.includes('...freshAccountingSeedFiles.map(seedStep)'));
+  assert.ok(setup.includes("cmd: mysqlBin"));
+  assert.ok(setup.includes("input: readFileSync(resolve(migrationsDir, file), 'utf8')"));
+});
+
+test('L4 accounting catalog migrations remain ordered and migration-owned; unresolved gaps are explicit', () => {
+  for (const name of REQUIRED_L4_MIGRATIONS) {
+    const rel = join(MIGRATIONS_REL, name);
+    assert.ok(existsSync(join(ROOT, rel)), `missing L4 accounting migration: ${name}`);
+    assert.equal(
+      classify(guardMarker(readText(rel))),
+      'PRODUCTION_SAFE',
+      `${name} must remain PRODUCTION_SAFE by default`,
+    );
+  }
+  assert.deepEqual(
+    REQUIRED_L4_MIGRATIONS,
+    [...REQUIRED_L4_MIGRATIONS].sort(),
+    'L4 accounting migration dependency list must preserve numeric order',
+  );
+
+  const expectedDefinitions = [
+    ['099_coa_hierarchy.sql', "'REVENUE-COURT'"],
+    ['104_year_close.sql', "'3100'"],
+    ['106_tax_accounting.sql', "'INPUT-TAX'"],
+    ['117_accounting_mapping_reconciliation.sql', "'1100'"],
+    ['118_l4_default_catalog.sql', "'1161'"],
+    ['118_l4_default_catalog.sql', "'2201'"],
+    ['118_l4_default_catalog.sql', "'2202'"],
+    ['118_l4_default_catalog.sql', "'4110'"],
+    ['118_l4_default_catalog.sql', "'4160'"],
+    ['118_l4_default_catalog.sql', "'4170'"],
+    ['118_l4_default_catalog.sql', "'5270'"],
+    ['147_subscription_revenue_account.sql', "'4170'"],
+    ['155_revenue_account_separation.sql', "'4191'"],
+    ['212_restore_general_expense_account.sql', "'5200'"],
+  ];
+  for (const [file, codeToken] of expectedDefinitions) {
+    assert.ok(
+      readText(join(MIGRATIONS_REL, file)).includes(codeToken),
+      `expected L4 source definition ${codeToken} in ${file}`,
+    );
+  }
+
+  const seed = readText('database/seeds/005_accounting_defaults.sql');
+  assert.ok(seed.includes("code = '5200'"), '005 references account code 5200');
+  const migrationSources = readdirSync(join(ROOT, MIGRATIONS_REL))
+    .filter((name) => name.endsWith('.sql'))
+    .sort()
+    .map((name) => ({ name, sql: readText(join(MIGRATIONS_REL, name)) }));
+  const activeSources = [
+    { name: 'database/seeds/005_accounting_defaults.sql', sql: seed },
+    { name: 'database/baseline/001_courtzon_v3.sql', sql: readText('database/baseline/001_courtzon_v3.sql') },
+    ...migrationSources,
+  ];
+  const defines5200 = activeSources
+    .filter(({ sql }) => /INSERT(?: IGNORE)? INTO chart_of_accounts[\s\S]{0,500}?'5200'/.test(sql))
+    .map(({ name }) => name);
+  assert.deepEqual(
+    defines5200,
+    ['212_restore_general_expense_account.sql'],
+    '5200 must be defined only by approved migration 212',
+  );
+
+  const migration212 = readText(join(MIGRATIONS_REL, '212_restore_general_expense_account.sql'));
+  for (const required of [
+    "code = '5200'",
+    "'General Expense'",
+    "'Platform-global general expense for provider, referee and coaching payouts'",
+    'CREATE PROCEDURE migration_212() SQL SECURITY INVOKER',
+    'DECLARE EXIT HANDLER FOR SQLEXCEPTION',
+    'ROLLBACK;',
+    'RESIGNAL;',
+    'START TRANSACTION;',
+    "SIGNAL SQLSTATE '45000'",
+    'COMMIT;',
+    'CALL migration_212();',
+  ]) {
+    assert.ok(migration212.includes(required), `migration 212 missing required contract fragment: ${required}`);
+  }
+  assert.ok(migration212.includes("parent_id = v_parent_id"), 'migration 212 must bind EXPENSES-GENERAL parent');
+  assert.ok(migration212.includes("code = '5270'"), 'migration 212 must validate existing 5270');
+  assert.ok(!migration212.includes("code = '2400'"), 'migration 212 must not touch 2400');
+  assert.ok(!migration212.includes('DROP PROCEDURE'), 'migration 212 must not contain DROP PROCEDURE');
+
+  const evidence = readText(P10_F04_EVIDENCE_REL);
+  assert.ok(evidence.includes('5200'), 'P10-F04 evidence must document the 5200 source-definition blocker');
+  assert.ok(evidence.includes('L4 fresh-bootstrap execution is BLOCKED'),
+    'P10-F04 evidence must explicitly record the fresh-bootstrap L4 migration blocker');
 });
 
 test('baseline requirements and manifest agree on schemaHead and contentOnly', () => {

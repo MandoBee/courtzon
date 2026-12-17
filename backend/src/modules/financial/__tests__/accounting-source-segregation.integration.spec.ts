@@ -106,12 +106,15 @@ describe('Accounting source segregation — mapping resolves by economic source'
     }
   });
 
-  it('coaching expense → 5270; referee/provider expense → 5200', async () => {
+  it('coaching expense → 5270; referee/provider expense → 5200; payables preserved', async () => {
     for (const et of ['booking_coach_payout', 'booking_coach_recovery', 'booking_coach_reversal']) {
       expect(await resolveCode(et, 'coach_expense'), et).toBe('5270');
     }
     expect(await resolveCode('referee_payout', 'referee_expense')).toBe('5200');
     expect(await resolveCode('provider_payout', 'provider_expense')).toBe('5200');
+    expect(await resolveCode('booking_coach_payout', 'coach_payable')).toBe('2201');
+    expect(await resolveCode('referee_payout', 'referee_payable')).toBe('2200');
+    expect(await resolveCode('provider_payout', 'provider_payable')).toBe('2200');
   });
 
   it('wallet / tax / clearing unchanged', async () => {
