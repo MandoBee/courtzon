@@ -21,7 +21,7 @@
 - [ ] I know the 330-table layout, key domains, and their UNIQUE idempotency keys.
 - [ ] I know tenancy (org→branch→resource; user_role_scopes; guards).
 - [ ] I know two ledger systems (`ledger_entries`+`general_ledger` live; `financial_journal_entries` dormant).
-- [ ] I know seeds 001–007 and that 004/005/006 are NOT part of 001_baseline.
+- [ ] I know canonical seeds 001–009 (including `005_accounting_defaults.sql` and `006_account_templates.sql`) are NOT part of 001_baseline, legacy `004_chart_of_accounts.sql` is archived, and L4 catalog migrations (`099`, `104`, `106`, `117`, `118`, `147`, `155`) remain migration-owned with fresh-bootstrap execution BLOCKED pending an approved migration split (P10-F04).
 
 ## D. APIs & permissions
 - [ ] I have read `05_API_INVENTORY.md` (1289 endpoints) and know the biggest surfaces (`organisation` 86, `tournament` 80, `academy` 77).

@@ -103,7 +103,7 @@ Monitoring: Prometheus :9090 ← scrape /metrics · Grafana :3001
 ## 12. Accounting
 
 - ✅ Event-driven postings: `accounting-event.listener.ts` (per-entity in-process mutex) → `accounting-engine.service.ts` → `ledger_entries` → `gl-projection.service.ts` → `general_ledger`.
-- ✅ CoA seeds: `004_chart_of_accounts.sql`, `005_accounting_defaults.sql` (event→mapping), `006_account_templates.sql` (3 templates/26 lines).
+- ✅ CoA seeds (P10-F04, 2026-12-17): `005_accounting_defaults.sql` is the canonical seed source (global accounts + event→mapping); `006_account_templates.sql` has 3 templates/26 lines. Legacy `004_chart_of_accounts.sql` is archived at `archive/database/seeds/004_chart_of_accounts.sql`. Advanced L4 catalog definitions remain migration-owned (`099`, `104`, `106`, `117`, `118`, `147`, `155` in numeric order); fresh-bootstrap execution of those data portions is BLOCKED pending an approved migration split (see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`).
 - ⚠️ `financial_journal_entries` dormant; two ledger systems coexist (business decision required).
 
 ## 13. File storage

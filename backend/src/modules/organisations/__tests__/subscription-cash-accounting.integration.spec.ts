@@ -159,7 +159,6 @@ async function loadFullSchema(): Promise<void> {
       'database/seeds/001_baseline.sql',
       'database/seeds/002_academy_programs.sql',
       'database/seeds/003_player_demo.sql',
-      'database/seeds/004_chart_of_accounts.sql',
       'database/seeds/005_accounting_defaults.sql',
       'database/seeds/006_account_templates.sql',
     ]) {

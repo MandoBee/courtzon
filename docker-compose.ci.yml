@@ -1,0 +1,130 @@
+name: courtzon-ci
+
+# CI-ONLY isolated stack for the CourtZon GitHub Actions Docker smoke job.
+#
+# Isolation contract:
+# - Invoked explicitly with `docker compose -f docker-compose.ci.yml`.
+# - Never used by Production/Coolify (which uses docker-compose.yml).
+# - No dependency on developer .env and no production secret mounts.
+# - All credentials below are synthetic non-production test fixtures.
+# - No host-mounted volumes, published host ports, or production network/service dependencies.
+# - Dedicated internal network with no outbound connectivity.
+services:
+  ci-mysql:
+    build:
+      context: ./database
+      dockerfile: Dockerfile
+    restart: "no"
+    user: "0:0"
+    environment:
+      MYSQL_ROOT_PASSWORD: "ci-synthetic-mysql-root-password-not-a-secret"
+      MYSQL_DATABASE: "courtzon_ci"
+      MYSQL_USER: "courtzon_ci"
+      MYSQL_PASSWORD: "ci-synthetic-mysql-app-password-not-a-secret"
+      CZ_REQUIRE_FILE_SECRETS: "0"
+    healthcheck:
+      test: ['CMD-SHELL', 'MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+    networks:
+      - ci-internal
+    labels:
+      com.courtzon.ci: "true"
+
+  ci-redis:
+    image: redis:7-alpine
+    restart: "no"
+    command:
+      - redis-server
+      - --requirepass
+      - ci-synthetic-redis-password-not-a-secret
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH=ci-synthetic-redis-password-not-a-secret redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    networks:
+      - ci-internal
+    labels:
+      com.courtzon.ci: "true"
+
+  ci-backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-ci-local}
+    restart: "no"
+    depends_on:
+      ci-mysql:
+        condition: service_healthy
+      ci-redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: test
+      PORT: 3000
+      DB_HOST: ci-mysql
+      DB_PORT: 3306
+      DB_USER: courtzon_ci
+      DB_PASSWORD: ci-synthetic-mysql-app-password-not-a-secret
+      DB_NAME: courtzon_ci
+      DB_TLS_MODE: disable
+      REDIS_HOST: ci-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ci-synthetic-redis-password-not-a-secret
+      SESSION_SECRET: ci-synthetic-session-secret-not-a-real-credential-1234567890
+      PAYMENT_GATEWAY_PROVIDER: mock
+      METRICS_TOKEN: ci-synthetic-metrics-token-not-a-real-credential-1234567890
+      ENABLE_API_DOCS: "false"
+      APP_URL: http://localhost
+      CORS_ORIGINS: http://localhost
+      RELAX_RATE_LIMIT: "true"
+      COURTZON_SKIP_STARTUP_DB_SYNC: "1"
+      CZ_REQUIRE_FILE_SECRETS: "0"
+      CZ_SECRET_ENFORCE_ROOT_OWNER: "0"
+      CZ_SECRET_BACKUP_ENABLED: "0"
+      SOURCE_COMMIT: ${SOURCE_COMMIT:-ci-local}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "const http=require('http');const req=http.get('http://127.0.0.1:3000/health/ready',res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>{try{const j=JSON.parse(body);process.exit(res.statusCode===200&&j.status==='ok'?0:1);}catch{process.exit(1);}});});req.on('error',()=>process.exit(1));req.setTimeout(5000,()=>{req.destroy();process.exit(1);});"
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+    networks:
+      ci-internal:
+        aliases:
+          - backend
+    labels:
+      com.courtzon.ci: "true"
+
+  ci-frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_PAYMOB_PUBLIC_KEY: ""
+        VITE_API_URL: ""
+        VITE_FEATURE_AUTH_TEMPORARY_PASSWORD_RESET_ENABLED: "false"
+    restart: "no"
+    depends_on:
+      ci-backend:
+        condition: service_healthy
+    networks:
+      - ci-internal
+    labels:
+      com.courtzon.ci: "true"
+
+networks:
+  ci-internal:
+    name: courtzon-ci-internal
+    internal: true

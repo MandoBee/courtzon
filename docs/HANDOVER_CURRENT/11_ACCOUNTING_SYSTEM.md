@@ -1,6 +1,6 @@
 # 11 — ACCOUNTING SYSTEM DEEP AUDIT
 
-**Audit:** 2026-10-04 · Sources: `modules/financial/*`, `modules/accounting/*`, `database/seeds/004–006`, live ledger counts.
+**Audit:** 2026-10-04 · Sources: `modules/financial/*`, `modules/accounting/*`, `database/seeds/005–006`, live ledger counts. **Clarification (P10-F04, 2026-12-17):** legacy `004_chart_of_accounts.sql` is archived and no longer an active seed; `005_accounting_defaults.sql` is the canonical seed source and L4 catalog definitions remain migration-owned (fresh-bootstrap L4 execution is BLOCKED; see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`).
 
 Legend: ✅ IMPLEMENTED · 🟡 PARTIAL · ⏳ UNUSED/NOT RUN · ❌ ISSUE · ❓ UNVERIFIED
 
@@ -10,9 +10,10 @@ Legend: ✅ IMPLEMENTED · 🟡 PARTIAL · ⏳ UNUSED/NOT RUN · ❌ ISSUE · �
 
 - Table `chart_of_accounts` (141 rows live): `code`, `name`, `type` ENUM(asset, liability, equity, revenue, expense, contra_*), `normal_side` ENUM(debit,credit), `parent_id`, `org_code_scope` auto UNIQUE trigger, `uk_org_code`.
 - Seeds:
-  - `004_chart_of_accounts.sql` — structural + posting accounts (REVENUE-COURT, EXPENSES-GENERAL, ASSETS-CASH, LIABILITIES-PAYABLES).
-  - `005_accounting_defaults.sql` — `accounting_event_mapping_lines` for wallet_topup, card_payment, wallet_payment, card_refund, wallet_refund, cod_payment, marketplace_delivery, marketplace_reversal, withdrawal_request/completion, settlement_paid, payment_failure, invoice_issue/invoice_payment, settlement_org_receipt.
+  - `005_accounting_defaults.sql` — canonical global default accounts + `accounting_event_mapping_lines` for wallet_topup, card_payment, wallet_payment, card_refund, wallet_refund, cod_payment, marketplace_delivery, marketplace_reversal, withdrawal_request/completion, settlement_paid, payment_failure, invoice_issue/invoice_payment, settlement_org_receipt.
   - `006_account_templates.sql` — 3 templates (`sports_club`, `sports_club_academy`, `sports_club_marketplace`) + 26 lines.
+  - Legacy `004_chart_of_accounts.sql` — archived at `archive/database/seeds/004_chart_of_accounts.sql`; historical content preserved, not applied by the active seed flow.
+  - Advanced L4 catalog definitions remain migration-owned (`099`, `104`, `106`, `117`, `118`, `147`, `155` in numeric order); fresh-bootstrap execution of those data portions is BLOCKED pending an approved migration split (see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`).
 
 ## 2. Ledger model (verified)
 

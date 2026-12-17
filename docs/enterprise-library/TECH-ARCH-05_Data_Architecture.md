@@ -124,9 +124,13 @@ database/
 │   ├── 001_baseline.sql              # Reference data (countries, permissions, etc.)
 │   ├── 002_academy_programs.sql
 │   ├── 003_player_demo.sql
-│   └── 004_chart_of_accounts.sql
+│   ├── 005_accounting_defaults.sql   # Canonical global accounts + event mappings
+│   └── 006_account_templates.sql
+│   (archived legacy) archive/database/seeds/004_chart_of_accounts.sql
 └── Dockerfile                        # Custom MySQL image with baseline import
 ```
+
+**P10-F04 seed/L4 authority (2026-12-17):** legacy `004_chart_of_accounts.sql` is archived and not active; `005_accounting_defaults.sql` is the canonical seed source. Advanced L4 catalog definitions remain migration-owned (`099`, `104`, `106`, `117`, `118`, `147`, `155` in numeric order). Fresh-bootstrap execution of the L4 data portions is BLOCKED pending an approved migration split; see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`.
 
 **Evidence:** `AGENTS.md` documents the migration strategy. `backend/scripts/migrate.js` applies pending migrations. The `--status` flag shows pending migrations.
 

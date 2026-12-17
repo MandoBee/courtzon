@@ -87,7 +87,7 @@ Multi-stage node:22-alpine; entrypoint runs migration-guard then drops to `appus
 
 - `baseline/001_courtzon_v3.sql` — **328 CREATE TABLEs**, the single authoritative schema for fresh installs. ⚠️ DRIFT: live DB (330) contains `payment_allocations` absent here.
 - `migrations/` — 201 SQL files (001→194 with non-sequential/duplicate numbers: three `002_*`, no 001/076). All 201 applied in live DB; one applied-but-orphaned row `103b_coa_cleanup.sql` in `migration_history`.
-- `seeds/` — 001_baseline (reference + permissions + roles + org data), 002_academy_programs, 003_player_demo, 004_chart_of_accounts, 005_accounting_defaults, 006_account_templates, 007_tournament_translations.
+- `seeds/` — 001_baseline (reference + permissions + roles + org data), 002_academy_programs, 003_player_demo, 005_accounting_defaults (canonical accounting accounts + mappings), 006_account_templates, 007_tournament_translations, 008_arabic_translation_pack, 009_refund_translations. Legacy `004_chart_of_accounts.sql` is archived at `archive/database/seeds/004_chart_of_accounts.sql` and is not part of the active seed flow (P10-F04, 2026-12-17). L4 catalog definitions remain migration-owned; fresh-bootstrap L4 execution is BLOCKED (see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`).
 - `Dockerfile` + `.gitkeep` (migrations dir placeholder).
 
 ---

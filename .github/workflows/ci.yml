@@ -72,14 +72,44 @@ jobs:
     name: Docker Build
     runs-on: ubuntu-24.04
     env:
-      # CZ-035-B: non-secret CI value that satisfies the required Compose
-      # variable. Never a real credential.
-      REDIS_PASSWORD: ci-redis-not-a-secret
+      SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose build backend frontend
-      - run: docker compose up -d
-      - run: sleep 10
-      - run: docker compose ps
-      - run: curl -f http://localhost:3000/health || exit 1
-      - run: docker compose down
+      - name: Validate CI-only Compose configuration
+        run: docker compose -f docker-compose.ci.yml config --quiet
+      - name: Build isolated CI images
+        run: docker compose -f docker-compose.ci.yml build ci-mysql ci-backend ci-frontend
+      - name: Start isolated CI stack
+        run: docker compose -f docker-compose.ci.yml up -d
+      - name: Verify backend readiness
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            if docker compose -f docker-compose.ci.yml exec -T ci-backend node -e "fetch('http://127.0.0.1:3000/health/ready').then(async r=>{const j=await r.json();process.exit(r.status===200&&j.status==='ok'?0:1);}).catch(()=>process.exit(1));" >/dev/null 2>&1; then
+              echo "CI backend ready on attempt ${attempt}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "CI backend did not become ready within 120 seconds" >&2
+          exit 1
+      - name: Verify frontend HTTP availability
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.ci.yml exec -T ci-frontend curl -fsS http://127.0.0.1:80/ >/dev/null; then
+              echo "CI frontend ready on attempt ${attempt}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "CI frontend did not become available within 60 seconds" >&2
+          exit 1
+      - name: Show isolated CI diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.ci.yml ps
+          docker compose -f docker-compose.ci.yml logs --no-color --tail=100 ci-mysql ci-redis ci-backend ci-frontend
+      - name: Tear down isolated CI stack
+        if: always()
+        run: docker compose -f docker-compose.ci.yml down -v --remove-orphans

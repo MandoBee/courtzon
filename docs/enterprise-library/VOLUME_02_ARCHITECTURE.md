@@ -115,6 +115,6 @@ Domain Service
 - **Connection Pool:** mysql2/promise with `getPool()` singleton
 - **Migration Strategy:** Sequential SQL files (`database/migrations/001_*.sql` → `073_*.sql`)
 - **Single Baseline:** `database/baseline/001_courtzon_v3.sql` (3,586 lines, 162 tables)
-- **Seeds:** `database/seeds/001_baseline.sql` (reference data), `002_academy_programs.sql`, `003_player_demo.sql`, `004_chart_of_accounts.sql`
+- **Seeds:** `database/seeds/001_baseline.sql` (reference data), `002_academy_programs.sql`, `003_player_demo.sql`, `005_accounting_defaults.sql` (canonical accounting accounts + mappings), `006_account_templates.sql`; legacy `004_chart_of_accounts.sql` is archived at `archive/database/seeds/004_chart_of_accounts.sql` (P10-F04, 2026-12-17). Advanced L4 catalog definitions remain migration-owned; fresh-bootstrap L4 execution is BLOCKED (see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`).
 
 **Evidence:** `database/mysql.ts` implements connection pool. `app.ts:59` creates the pool on startup.

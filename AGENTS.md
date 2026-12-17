@@ -145,16 +145,21 @@ V3 uses a **single authoritative baseline** — no migration chain required for 
 
 ### Required seed files (ALL must be applied — do not skip any)
 
-A fresh or restored environment MUST apply every seed file below, in order. The accounting seeds (`004`/`005`/`006`) are **not** part of `001_baseline.sql` and are silently skipped if omitted — a known cause of empty accounting screens (see Account Templates incident). `scripts/seed.sh` refuses to run the full set when `users` has >5 rows; on populated DBs run each file individually with `node backend/scripts/seed.js --seed-file <file>`.
+A fresh or restored environment MUST apply every seed file below, in order. The accounting seeds (`005`/`006`) are **not** part of `001_baseline.sql` and are silently skipped if omitted — a known cause of empty accounting screens (see Account Templates incident). `scripts/seed.sh` refuses to run the full set when `users` has >5 rows; on populated DBs run each file individually with `node backend/scripts/seed.js --seed-file <file>`.
 
 | File | Purpose |
 |------|---------|
 | `001_baseline.sql` | Reference data (countries, permissions, roles, amenities, languages, etc.) |
 | `002_academy_programs.sql` | Academy programs reference data |
 | `003_player_demo.sql` | Player demo data |
-| `004_chart_of_accounts.sql` | Global Chart of Accounts (structural + posting accounts) |
-| `005_accounting_defaults.sql` | Default accounting event mappings (event → GL account) |
+| `005_accounting_defaults.sql` | Canonical default accounting accounts + event mappings (event → GL account) |
 | `006_account_templates.sql` | System account templates (3: sports_club, +academy, +marketplace) + 26 lines |
+
+**Accounting seed / L4 migration authority (P10-F04):**
+- Legacy `004_chart_of_accounts.sql` is archived at `archive/database/seeds/004_chart_of_accounts.sql` (historical content preserved; not in the active seed flow).
+- `005_accounting_defaults.sql` is the canonical **seed** source for default global accounts and accounting event mappings.
+- Advanced L4 catalog definitions remain **migration-owned** (`099_coa_hierarchy.sql`, `104_year_close.sql`, `106_tax_accounting.sql`, `117_accounting_mapping_reconciliation.sql`, `118_l4_default_catalog.sql`, `147_subscription_revenue_account.sql`, `155_revenue_account_separation.sql` — in numeric order). Do not duplicate them into `005`.
+- **Fresh-bootstrap migration status:** the Docker fresh branch imports baseline + canonical seeds and stamps schema migrations as `baseline_covered` without executing their data portions. Executing the full chain over baseline is unsafe (mixed schema `ALTER`/destructive migrations), and account code `5200` currently has no active source definition. L4 fresh-bootstrap execution is therefore explicitly **BLOCKED** pending an approved source-level split of data-only L4 migrations (see `docs/release/P10_F04_REMEDIATION_2026-12-17.md`). Do not assume L4 accounts exist on a fresh database until that blocker is closed.
 
 ### Creating a new DB migration
 1. Add the migration SQL file to `database/migrations/`
@@ -181,7 +186,7 @@ mysql -u root -p courtzon_v3 < database/baseline/001_courtzon_v3.sql
 
 # Import ALL seed data (see required seed files table above — never stop at 001)
 for f in database/seeds/001_baseline.sql database/seeds/002_academy_programs.sql \
-         database/seeds/003_player_demo.sql database/seeds/004_chart_of_accounts.sql \
+         database/seeds/003_player_demo.sql \
          database/seeds/005_accounting_defaults.sql database/seeds/006_account_templates.sql; do
   mysql -u root -p courtzon_v3 < "$f"
 done
