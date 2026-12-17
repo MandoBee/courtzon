@@ -47,14 +47,37 @@ jobs:
         run: |
           set -euo pipefail
           export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/bin"
-          node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs scripts/tests/compose-secrets-structure.test.mjs scripts/tests/g4-workflow-trusted-node.test.mjs
-          node --test scripts/tests/cli-shell-secret-handoff.test.mjs scripts/tests/cli-secret-guard.test.mjs
+          run_tests() {
+            local log="$1"
+            shift
+            local rc=0
+            node --test "$@" > "$log" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::error title=G4 environment::uid=$(id -u) node=$(command -v node) trusted=${CZ_SECRET_TRUSTED_BIN:-}"
+              grep -E '^(not ok [0-9]+ - |# Subtest: |  error: |    ERROR: )' "$log" > /tmp/g4-fail-lines.txt || true
+              while IFS= read -r line; do
+                echo "::error title=G4 Node test failure::${line}"
+              done < <(head -60 /tmp/g4-fail-lines.txt)
+              exit "$rc"
+            fi
+          }
+          run_tests /tmp/g4-node-1.log scripts/tests/secret-fd-handoff.test.mjs scripts/tests/file-secrets-compose.test.mjs scripts/tests/backup-credential-isolation.test.mjs scripts/tests/file-secrets-loader.test.mjs scripts/tests/compose-secrets-structure.test.mjs scripts/tests/g4-workflow-trusted-node.test.mjs
+          run_tests /tmp/g4-node-2.log scripts/tests/cli-shell-secret-handoff.test.mjs scripts/tests/cli-secret-guard.test.mjs
 
       - name: Run root-only descriptor tests
         run: |
           set -euo pipefail
           trusted_bin="$(dirname "$(command -v node)"):/usr/bin"
-          sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$trusted_bin" node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs
+          rc=0
+          sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$trusted_bin" node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs > /tmp/g4-root.log 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=G4 root environment::uid=$(id -u) node=$(command -v node) trusted=$trusted_bin"
+            grep -E '^(not ok [0-9]+ - |# Subtest: |  error: |    ERROR: )' /tmp/g4-root.log > /tmp/g4-root-fail-lines.txt || true
+            while IFS= read -r line; do
+              echo "::error title=G4 root test failure::${line}"
+            done < <(head -60 /tmp/g4-root-fail-lines.txt)
+            exit "$rc"
+          fi
 
   g4-backup-tests:
     name: G4 backup isolation and TypeScript
