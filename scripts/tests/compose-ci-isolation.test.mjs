@@ -108,6 +108,11 @@ test('CI Compose is isolated, synthetic-only, and never a production override', 
   assert.equal(mysql.MYSQL_DATABASE, 'courtzon_ci');
   assert.match(String(mysql.MYSQL_ROOT_PASSWORD), /^ci-synthetic-/);
   assert.match(String(mysql.MYSQL_PASSWORD), /^ci-synthetic-/);
+  assert.deepEqual(
+    compose.services['ci-mysql'].command,
+    ['mysqld'],
+    'ci-mysql must explicitly start mysqld so the wrapper does not exit without starting MySQL',
+  );
 
   const backendHealth = compose.services['ci-backend'].healthcheck;
   assert.ok(backendHealth, 'CI backend must define an explicit healthcheck');

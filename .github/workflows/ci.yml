@@ -108,7 +108,7 @@ jobs:
       - name: Show isolated CI diagnostics on failure
         if: failure()
         run: |
-          docker compose -f docker-compose.ci.yml ps
+          docker compose -f docker-compose.ci.yml ps -a
           docker compose -f docker-compose.ci.yml logs --no-color --tail=100 ci-mysql ci-redis ci-backend ci-frontend
       - name: Tear down isolated CI stack
         if: always()
