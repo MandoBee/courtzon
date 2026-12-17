@@ -1,13 +1,8 @@
-import { vi, describe, it, expect, beforeAll, afterAll } from 'vitest';
-
-vi.hoisted(() => {
-  process.env.NODE_ENV = 'test'; process.env.DB_HOST = '127.0.0.1'; process.env.DB_PORT = '3307';
-  process.env.DB_USER = 'root'; process.env.DB_PASSWORD = 'courtzon2026'; process.env.DB_NAME = 'courtzon_v3';
-  process.env.REDIS_HOST = '127.0.0.1'; process.env.REDIS_PORT = '6379'; process.env.PORT = '3001';
-});
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import mysql from 'mysql2/promise';
 import type { RowDataPacket } from 'mysql2';
+import { assertFullL4Fixture } from '../../../tests/helpers/integration-setup.js';
 type RowData = RowDataPacket[];
 
 describe('L4 Catalog + Organisation COA Customization', () => {
@@ -16,7 +11,16 @@ describe('L4 Catalog + Organisation COA Customization', () => {
   let orgB: number;
 
   beforeAll(async () => {
-    pool = mysql.createPool({ host: '127.0.0.1', port: 3307, user: 'root', password: 'courtzon2026', database: 'courtzon_v3', connectionLimit: 5, charset: 'utf8mb4' });
+    pool = mysql.createPool({
+      host: String(process.env.DB_HOST ?? ''),
+      port: Number(process.env.DB_PORT ?? ''),
+      user: String(process.env.DB_USER ?? ''),
+      password: process.env.DB_PASSWORD ?? '',
+      database: String(process.env.DB_NAME ?? ''),
+      connectionLimit: 5,
+      charset: 'utf8mb4',
+    });
+    await assertFullL4Fixture(pool);
     const [ot] = await pool.execute<RowData>(`SELECT id FROM organisation_types LIMIT 1`);
     const otId = (ot as any[])[0].id;
     const [a] = await pool.execute<RowData>(`INSERT INTO organisations (public_id, org_type_id, owner_id, name, slug, is_active) VALUES (UUID(), ?, 1, 'COA Catalog Org A', 'coa-catalog-org-a', 1)`, [otId]);

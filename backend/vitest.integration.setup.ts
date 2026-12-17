@@ -4,40 +4,52 @@
  *
  * Owner decision 2026-12-16 (OI-09, Amendment A1-R1): integration tests run
  * only against an explicitly authorized DISPOSABLE ISOLATED database/Redis
- * environment (for example a fresh per-run container or Testcontainers). The
- * previous persistent local `courtzon_v3` strategy is superseded for
- * integration runs. Existing specs that pin `127.0.0.1:3307/courtzon_v3` run
- * inside that disposable environment; the explicit opt-in below makes an
- * accidental run against a persistent database fail closed.
- *
- * Required shell environment (no `.env` file is read; production secrets must
- * never be passed into a test container):
- *   COURTZON_INTEGRATION_DISPOSABLE_DB=1
- *   DB_HOST=127.0.0.1 DB_PORT=3307 DB_NAME=courtzon_v3
- *   DB_USER / DB_PASSWORD from the disposable test service
- *   REDIS_HOST / REDIS_PORT / REDIS_DB (passwordless disposable Redis or REDIS_PASSWORD)
+ * environment. P10-F04 owner-approved remediation adds an explicit external
+ * disposable services mode (COURTZON_INTEGRATION_SERVICES=external-disposable)
+ * using only COURTZON_INTEGRATION_* settings and a positive run-token marker.
+ * No `.env` file is read; production credentials are never accepted.
  */
-import { assertDisposableIntegrationTarget } from '../e2e/helpers/cleanup-guard.js';
+import {
+  assertDisposableIntegrationTarget,
+  assertExternalDisposableConfig,
+  deriveSharedFixtureDatabaseName,
+  resolveIntegrationServicesMode,
+} from '../e2e/helpers/cleanup-guard.js';
 
-const target = {
-  host: String(process.env.DB_HOST ?? ''),
-  port: Number(process.env.DB_PORT ?? ''),
-  database: String(process.env.DB_NAME ?? ''),
-};
+const mode = resolveIntegrationServicesMode(process.env);
 
-// Fail closed: require explicit disposable-mode opt-in, reject production
-// runtime/migration environments, and keep the exact loopback:3307 address
-// allowlist used by existing specs inside the disposable environment.
-assertDisposableIntegrationTarget(target, process.env);
+if (mode === 'external-disposable') {
+  const external = assertExternalDisposableConfig(process.env);
+  process.env.NODE_ENV = 'test';
+  process.env.PORT = process.env.PORT || '3000';
+  process.env.DB_HOST = external.db.host;
+  process.env.DB_PORT = String(external.db.port);
+  process.env.DB_USER = external.db.user;
+  process.env.DB_PASSWORD = external.db.password;
+  process.env.DB_NAME = deriveSharedFixtureDatabaseName(external.runToken);
+  process.env.REDIS_HOST = external.redis.host;
+  process.env.REDIS_PORT = String(external.redis.port);
+  process.env.REDIS_DB = String(external.redis.db);
+  process.env.REDIS_PASSWORD = external.redis.password;
+} else {
+  const target = {
+    host: String(process.env.DB_HOST ?? ''),
+    port: Number(process.env.DB_PORT ?? ''),
+    database: String(process.env.DB_NAME ?? ''),
+  };
 
-process.env.NODE_ENV = 'test';
-process.env.PORT = process.env.PORT || '3000';
-process.env.DB_HOST = target.host;
-process.env.DB_PORT = String(target.port);
-process.env.DB_USER = process.env.DB_USER || 'root';
-process.env.DB_PASSWORD = process.env.DB_PASSWORD ?? '';
-process.env.DB_NAME = target.database;
-process.env.REDIS_HOST = process.env.REDIS_HOST || '127.0.0.1';
-process.env.REDIS_PORT = process.env.REDIS_PORT || '6379';
-process.env.REDIS_DB = process.env.REDIS_DB || '0';
-process.env.REDIS_PASSWORD = process.env.REDIS_PASSWORD ?? '';
+  // Preserve the existing fail-closed Testcontainers/shared-disposable guard.
+  assertDisposableIntegrationTarget(target, process.env);
+
+  process.env.NODE_ENV = 'test';
+  process.env.PORT = process.env.PORT || '3000';
+  process.env.DB_HOST = target.host;
+  process.env.DB_PORT = String(target.port);
+  process.env.DB_USER = process.env.DB_USER || 'root';
+  process.env.DB_PASSWORD = process.env.DB_PASSWORD ?? '';
+  process.env.DB_NAME = target.database;
+  process.env.REDIS_HOST = process.env.REDIS_HOST || '127.0.0.1';
+  process.env.REDIS_PORT = process.env.REDIS_PORT || '6379';
+  process.env.REDIS_DB = process.env.REDIS_DB || '0';
+  process.env.REDIS_PASSWORD = process.env.REDIS_PASSWORD ?? '';
+}

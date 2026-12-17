@@ -105,3 +105,70 @@ Never remove named/anonymous volumes, images, backups, or production resources. 
 - The authorized run may target a representative/focused set of integration specs rather than the entire 171-file suite; the exact files/counts and results must be recorded.
 - GitHub Actions execution remains **NOT RUN** under the owner CI prohibition; workflow/contract changes are verified statically and by local Production-host test execution.
 - E2E database access remains disabled by owner policy and is not exercised by this runbook.
+
+## 5. Dated clarification — 2026-12-17 (P10-F04 accounting seed / L4 authority)
+
+- Legacy `004_chart_of_accounts.sql` is archived at `archive/database/seeds/004_chart_of_accounts.sql` (historical content preserved) and is not discovered by the active seed flow.
+- `005_accounting_defaults.sql` is the canonical **seed** source for default global accounts and accounting event mappings.
+- Advanced L4 catalog definitions remain migration-owned (`099_coa_hierarchy.sql`, `104_year_close.sql`, `106_tax_accounting.sql`, `117_accounting_mapping_reconciliation.sql`, `118_l4_default_catalog.sql`, `147_subscription_revenue_account.sql`, `155_revenue_account_separation.sql` — in that numeric order). Do not duplicate them into `005`.
+- Fresh-bootstrap execution of the L4 data migrations is **BLOCKED**: `backend/docker-entrypoint.sh` stamps the schema migration chain as `baseline_covered` on a fresh baseline and does not execute the data portions; mixed schema/data migrations (`104`, `106`) cannot be replayed directly on the baseline, and account code `5200` has no active source definition. Any fresh disposable setup must not assume L4 accounts exist until an approved migration split closes the blocker. Full analysis: `docs/release/P10_F04_REMEDIATION_2026-12-17.md`.
+
+## 6. External Disposable Services Mode and Test Profiles — 2026-12-17 (P10-F04 remediation)
+
+Owner-approved remediation adds an explicit external-services integration mode that does **not** require a Docker socket or Docker CLI inside the test workload. The outer disposable provisioning remains on the approved Production host; the test workload runs in the same isolated network namespace with loopback-only disposable MySQL/Redis services.
+
+### 6.1 Required explicit settings (no defaults/fallbacks)
+
+```text
+COURTZON_INTEGRATION_SERVICES=external-disposable
+COURTZON_INTEGRATION_DISPOSABLE_DB=1
+COURTZON_INTEGRATION_DB_HOST=<loopback only>
+COURTZON_INTEGRATION_DB_PORT=<explicit port>
+COURTZON_INTEGRATION_DB_USER=<test-only user>
+COURTZON_INTEGRATION_DB_PASSWORD=<test-only password>
+COURTZON_INTEGRATION_REDIS_HOST=<loopback only>
+COURTZON_INTEGRATION_REDIS_PORT=<explicit port>
+COURTZON_INTEGRATION_REDIS_DB=<0-15>
+COURTZON_INTEGRATION_REDIS_PASSWORD=<test-only password>
+COURTZON_INTEGRATION_RUN_TOKEN=<64 lowercase hex chars>
+```
+
+Rules enforced by `e2e/helpers/cleanup-guard.ts`, `vitest.integration.setup.ts`, `vitest.integration.global-setup.ts` and `integration-setup.ts`:
+
+- All settings are required and non-empty; no `DB_*`, `REDIS_*`, `.env` or production fallback is read in external mode.
+- Only loopback hosts are accepted; production runtime/migration markers are rejected before connection.
+- Testcontainers is imported/started only in the existing Testcontainers branch.
+- No Docker socket or Docker CLI is mounted or required in the test workload.
+- E2E database restrictions (CZ-033 E1-R) remain unchanged and disabled.
+
+### 6.2 Positive disposable identification marker
+
+Before any destructive/modifying database operation (including fixture database `DROP`/`CREATE`, seeds, migrations, temporary DB DDL), the harness verifies:
+
+```sql
+-- provisioned once by the outer disposable environment
+CREATE DATABASE courtzon_integration_guard;
+CREATE TABLE courtzon_integration_guard.disposable_run_token (
+  run_token CHAR(64) NOT NULL PRIMARY KEY,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+INSERT INTO courtzon_integration_guard.disposable_run_token (run_token) VALUES ('<same run token>');
+```
+
+A missing marker table, missing/extra row, or mismatched token fails closed before any modifying SQL. A database name, port, or loopback address alone is not accepted as proof.
+
+### 6.3 Test runner image / profiles
+
+- The isolated test runner must provide Node.js, `bash`, and a MySQL-compatible CLI (`mysql`); it must not provide/mount the Docker socket.
+- `limited-5200` profile: `vitest run --config vitest.limited-5200.config.ts` (limited bootstrap order only; `limited-5200.integration.spec.ts`, `seed-005-parent-validation.integration.spec.ts`, `migration-212-accounting.integration.spec.ts`, `migration-212-post-commit-history.integration.spec.ts`).
+- Baseline convergence remains on its independent config: `vitest run --config vitest.baseline-convergence.config.ts` (MySQL CLI direct, same external disposable contract and marker verification, no shared setup hooks).
+- `full-l4` profile: `vitest run --config vitest.full-l4.config.ts` (preserves existing Full L4 assertions; each spec explicitly requires a complete approved Full L4 fixture and reports BLOCKED / NOT RUN when unavailable; never run against limited fixture and never used to claim Full L4 equivalence).
+
+### 6.4 Executed evidence — 2026-12-17
+
+- Isolated Production-host run with freshly provisioned disposable `cz-p10f04-*` internal network/anchor/MySQL/Redis (tmpfs, no volumes, no Docker socket/CLI in workload, test-only credentials + run token). Isolation probes: default bridge 75 attempts / 0 connected; anchor pre-start 260 attempts / 0 connected; anchor post-start 260 attempts / 2 connected only `127.0.0.1:3307` and `127.0.0.1:6379`, 0 extra connections, 0 sensitive env keys; outbound non-GET/TCP probe all blocked; marker rows = 1; negative runtime bad-token run refused in global setup with DB diff 0 (no DDL).
+- Static test `node --test scripts/tests/fresh-bootstrap-static.test.mjs`: 9/9 PASS.
+- Guard unit tests (`integration-setup.spec.ts`, `integration-disposable-policy.spec.ts`, `integration-cleanup-safety.spec.ts`): 3 files / 23 tests PASS.
+- Limited-5200 profile: 4 files / 32 tests PASS (`migration-212-accounting` 20 tests, `seed-005-parent-validation` 8 tests, `migration-212-post-commit-history` 1 test, `limited-5200` 5 tests).
+- Baseline convergence independent config: 1 file / 11 tests PASS.
+- Full-L4 profile: **BLOCKED / NOT RUN** — no complete approved Full L4 fixture available; existing assertions preserved unchanged.

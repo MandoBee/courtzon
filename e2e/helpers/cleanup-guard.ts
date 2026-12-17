@@ -132,6 +132,225 @@ function envValue(env: TestEnvironment, key: string): string {
   return normalize(env[key]);
 }
 
+// ── External disposable services mode (P10-F04 owner-approved remediation) ──
+//
+// The approved Production-host isolation environment provisions disposable
+// MySQL/Redis services without exposing the Docker socket to the test workload.
+// This explicit mode is fail-closed: all connection settings come from
+// COURTZON_INTEGRATION_* variables, there are no defaults/fallbacks, only
+// loopback hosts are allowed, production markers are rejected, and the
+// disposable database must contain the exact per-run token marker.
+
+export const EXTERNAL_INTEGRATION_SERVICES_ENV = 'COURTZON_INTEGRATION_SERVICES';
+export const EXTERNAL_INTEGRATION_SERVICES_VALUE = 'external-disposable';
+export const EXTERNAL_RUN_TOKEN_ENV = 'COURTZON_INTEGRATION_RUN_TOKEN';
+export const DISPOSABLE_GUARD_SCHEMA = 'courtzon_integration_guard';
+export const DISPOSABLE_RUN_TOKEN_TABLE = 'disposable_run_token';
+
+export type IntegrationServicesMode = 'testcontainers' | 'external-disposable';
+
+export interface ExternalDisposableConfig {
+  db: {
+    host: string;
+    port: number;
+    user: string;
+    password: string;
+  };
+  redis: {
+    host: string;
+    port: number;
+    db: number;
+    password: string;
+  };
+  runToken: string;
+}
+
+const RUN_TOKEN_RE = /^[0-9a-f]{64}$/;
+const EXTERNAL_REQUIRED_KEYS = [
+  'COURTZON_INTEGRATION_DB_HOST',
+  'COURTZON_INTEGRATION_DB_PORT',
+  'COURTZON_INTEGRATION_DB_USER',
+  'COURTZON_INTEGRATION_DB_PASSWORD',
+  'COURTZON_INTEGRATION_REDIS_HOST',
+  'COURTZON_INTEGRATION_REDIS_PORT',
+  'COURTZON_INTEGRATION_REDIS_DB',
+  'COURTZON_INTEGRATION_REDIS_PASSWORD',
+  EXTERNAL_RUN_TOKEN_ENV,
+] as const;
+
+/**
+ * Resolve the integration-services transport mode. Unset/empty keeps the
+ * existing Testcontainers mode; any unknown non-empty value fails closed rather
+ * than silently falling back.
+ */
+export function resolveIntegrationServicesMode(env: TestEnvironment): IntegrationServicesMode {
+  const raw = normalize(env[EXTERNAL_INTEGRATION_SERVICES_ENV]);
+  if (!raw) return 'testcontainers';
+  if (raw === EXTERNAL_INTEGRATION_SERVICES_VALUE) return 'external-disposable';
+  throw new Error(
+    `Integration services mode refused: "${raw}" is not a supported value ` +
+      `(expected "${EXTERNAL_INTEGRATION_SERVICES_VALUE}" or unset).`,
+  );
+}
+
+function requireExternalValue(env: TestEnvironment, key: string): string {
+  const raw = env[key];
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error(`External disposable services refused: ${key} is required and must be non-empty.`);
+  }
+  return raw;
+}
+
+function requireExternalPort(env: TestEnvironment, key: string): number {
+  const raw = requireExternalValue(env, key).trim();
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new Error(`External disposable services refused: ${key} must be an integer port.`);
+  }
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`External disposable services refused: ${key} is outside 1-65535.`);
+  }
+  return port;
+}
+
+function requireExternalInteger(env: TestEnvironment, key: string, min: number, max: number): number {
+  const raw = requireExternalValue(env, key).trim();
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new Error(`External disposable services refused: ${key} must be an integer.`);
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`External disposable services refused: ${key} is outside ${min}-${max}.`);
+  }
+  return value;
+}
+
+/**
+ * Validate and return the explicit external disposable services configuration.
+ * Must be called before any network access when external mode is selected.
+ */
+export function assertExternalDisposableConfig(env: TestEnvironment): ExternalDisposableConfig {
+  if (!isDisposableIntegrationMode(env)) {
+    throw new Error(
+      'External disposable services refused: owner policy requires ' +
+        `${INTEGRATION_DISPOSABLE_MODE_ENV}=1.`,
+    );
+  }
+  if (envValue(env, 'COURTZON_MIGRATION_ENV') === 'production' || envValue(env, 'NODE_ENV') === 'production') {
+    throw new Error(
+      'External disposable services refused: production runtime/migration environment detected ' +
+        '(COURTZON_MIGRATION_ENV or NODE_ENV is production).',
+    );
+  }
+
+  for (const key of EXTERNAL_REQUIRED_KEYS) requireExternalValue(env, key);
+
+  const dbHost = requireExternalValue(env, 'COURTZON_INTEGRATION_DB_HOST').trim();
+  const redisHost = requireExternalValue(env, 'COURTZON_INTEGRATION_REDIS_HOST').trim();
+  if (!isLoopbackHost(dbHost)) {
+    throw new Error(
+      `External disposable services refused: COURTZON_INTEGRATION_DB_HOST "${dbHost}" is not a loopback host.`,
+    );
+  }
+  if (!isLoopbackHost(redisHost)) {
+    throw new Error(
+      `External disposable services refused: COURTZON_INTEGRATION_REDIS_HOST "${redisHost}" is not a loopback host.`,
+    );
+  }
+
+  const dbPort = requireExternalPort(env, 'COURTZON_INTEGRATION_DB_PORT');
+  const redisPort = requireExternalPort(env, 'COURTZON_INTEGRATION_REDIS_PORT');
+  const redisDb = requireExternalInteger(env, 'COURTZON_INTEGRATION_REDIS_DB', 0, 15);
+  const runTokenRaw = requireExternalValue(env, EXTERNAL_RUN_TOKEN_ENV).trim();
+  if (!RUN_TOKEN_RE.test(runTokenRaw)) {
+    throw new Error(
+      `External disposable services refused: ${EXTERNAL_RUN_TOKEN_ENV} must be a 64-character lowercase hex token.`,
+    );
+  }
+
+  return {
+    db: {
+      host: dbHost,
+      port: dbPort,
+      user: requireExternalValue(env, 'COURTZON_INTEGRATION_DB_USER').trim(),
+      password: requireExternalValue(env, 'COURTZON_INTEGRATION_DB_PASSWORD'),
+    },
+    redis: {
+      host: redisHost,
+      port: redisPort,
+      db: redisDb,
+      password: requireExternalValue(env, 'COURTZON_INTEGRATION_REDIS_PASSWORD'),
+    },
+    runToken: runTokenRaw,
+  };
+}
+
+/** Deterministic safe fixture database names derived from the per-run token. */
+export function deriveTestHarnessDatabaseName(runToken: string): string {
+  if (!RUN_TOKEN_RE.test(runToken)) throw new Error('Cannot derive database name from invalid run token.');
+  return `courtzon_test_${runToken.slice(0, 12)}`;
+}
+
+export function deriveSharedFixtureDatabaseName(runToken: string): string {
+  if (!RUN_TOKEN_RE.test(runToken)) throw new Error('Cannot derive database name from invalid run token.');
+  return `courtzon_shared_${runToken.slice(0, 12)}`;
+}
+
+export interface MarkerQueryable {
+  query(sql: string, params?: readonly unknown[]): Promise<[unknown, unknown]>;
+}
+
+/** Pure validation of the run-token marker query results (unit-testable). */
+export function assertDisposableRunTokenMarker(
+  markerTableCount: number,
+  rows: unknown,
+  expectedToken: string,
+): void {
+  if (Number(markerTableCount) !== 1) {
+    throw new Error(
+      'External disposable guard refused: required marker table ' +
+        `${DISPOSABLE_GUARD_SCHEMA}.${DISPOSABLE_RUN_TOKEN_TABLE} is absent.`,
+    );
+  }
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    throw new Error(
+      `External disposable guard refused: ${DISPOSABLE_GUARD_SCHEMA}.${DISPOSABLE_RUN_TOKEN_TABLE} ` +
+        'must contain exactly one run-token row.',
+    );
+  }
+  const actual = normalize((rows[0] as { run_token?: unknown } | null)?.run_token as string | undefined);
+  if (!actual || actual !== expectedToken) {
+    throw new Error(
+      'External disposable guard refused: run token does not match ' +
+        `${DISPOSABLE_GUARD_SCHEMA}.${DISPOSABLE_RUN_TOKEN_TABLE}.`,
+    );
+  }
+}
+
+/**
+ * Positively verify the disposable MySQL service via the per-run marker before
+ * any destructive or modifying database operation.
+ */
+export async function verifyExternalDisposableMarker(
+  conn: MarkerQueryable,
+  expectedToken: string,
+): Promise<void> {
+  const [tableRows] = await conn.query(
+    `SELECT COUNT(*) AS count
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+    [DISPOSABLE_GUARD_SCHEMA, DISPOSABLE_RUN_TOKEN_TABLE],
+  );
+  const count = Number((Array.isArray(tableRows) ? tableRows[0] : undefined)?.count ?? 0);
+  if (count !== 1) {
+    assertDisposableRunTokenMarker(count, [], expectedToken);
+  }
+  const [tokenRows] = await conn.query(
+    `SELECT run_token FROM \`${DISPOSABLE_GUARD_SCHEMA}\`.\`${DISPOSABLE_RUN_TOKEN_TABLE}\``,
+  );
+  assertDisposableRunTokenMarker(count, tokenRows, expectedToken);
+}
+
 /** True only when the explicit disposable-integration opt-in is exactly "1". */
 export function isDisposableIntegrationMode(env: TestEnvironment): boolean {
   return env[INTEGRATION_DISPOSABLE_MODE_ENV] === '1';

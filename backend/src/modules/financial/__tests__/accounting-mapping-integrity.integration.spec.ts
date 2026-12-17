@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 
 /**
  * P4-07 — DB-authoritative account-mapping integrity (read-only).
@@ -27,6 +27,7 @@ import { describe, it, expect } from 'vitest';
 import { accountingEngineService, CONCEPT_ACCOUNT_CODE_DEFAULTS } from '../application/accounting-engine.service.js';
 import { getEventConcepts } from '../application/accounting-concepts.js';
 import { getPool } from '../../../database/mysql.js';
+import { assertFullL4Fixture } from '../../../tests/helpers/integration-setup.js';
 
 interface CodeSides {
   debit: string[];
@@ -113,6 +114,10 @@ const pairs: Array<{
 ];
 
 describe('P4-07 account mapping integrity (DB-authoritative)', () => {
+  beforeAll(async () => {
+    await assertFullL4Fixture(getPool() as any);
+  });
+
   it.each(pairs)('$label: refund/reversal is an exact chart-account inversion of the payment', async (pair) => {
     const payment = await resolveSides(pair.payment, pair.paymentAmounts);
     const refund = await resolveSides(pair.refund, pair.refundAmounts);

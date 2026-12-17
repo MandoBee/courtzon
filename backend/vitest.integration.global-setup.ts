@@ -1,31 +1,27 @@
 import mysql from 'mysql2/promise';
-import { assertDisposableIntegrationTarget } from '../e2e/helpers/cleanup-guard.js';
+import {
+  assertDisposableIntegrationTarget,
+  assertExternalDisposableConfig,
+  deriveSharedFixtureDatabaseName,
+  resolveIntegrationServicesMode,
+  verifyExternalDisposableMarker,
+} from '../e2e/helpers/cleanup-guard.js';
 
 /**
  * Vitest global setup for the integration project (TEST-ONLY infrastructure).
  *
  * Owner decision 2026-12-16 (OI-09, Amendment A1-R1): integration tests run
  * against an explicitly authorized DISPOSABLE ISOLATED MySQL/Redis environment
- * provisioned fresh for the run (for example a per-run container/service on the
- * isolated test network or Testcontainers). The previous persistent local
- * `courtzon_v3` strategy is superseded for integration runs.
+ * provisioned fresh for the run. P10-F04 adds the explicit external disposable
+ * services mode: configuration comes only from COURTZON_INTEGRATION_* vars,
+ * the disposable MySQL marker is positively verified before any modifying SQL,
+ * and no production/.env credentials are accepted.
  *
  * The shared disposable database is initialized from the authoritative baseline
  * and seeds before the run. Its platform accounting periods only cover past
  * months, so this fixture deterministically opens a PLATFORM accounting period
  * (organisation_id IS NULL) covering the current business date when one does
- * not exist. The row lives only in the disposable database; the entire database
- * is discarded after the run (no cleanup of a persistent development database).
- *
- * Safety guarantees:
- *   - Requires `COURTZON_INTEGRATION_DISPOSABLE_DB=1` and refuses production
- *     runtime/migration environments (assertDisposableIntegrationTarget).
- *   - Uses DB_* from the test environment; credentials are never hard-coded and
- *     the connection target must pass the explicit loopback:3307/courtzon_v3
- *     allowlist inside the disposable environment.
- *   - No accounting business logic, migrations, or seeds are modified.
- *   - If the shared disposable DB is unavailable (e.g. a Testcontainers-only
- *     filtered run), the fixture is skipped without failing the run.
+ * not exist. The row lives only in the disposable database.
  */
 
 interface IntegrationDbTarget {
@@ -41,16 +37,42 @@ function businessDateIn(timezone: string, now = new Date()): string {
 }
 
 export async function setup(): Promise<void> {
-  const host = String(process.env.DB_HOST ?? '').trim();
-  const port = Number(process.env.DB_PORT ?? '');
-  const database = String(process.env.DB_NAME ?? '').trim();
-  const user = String(process.env.DB_USER ?? '').trim();
-  const password = process.env.DB_PASSWORD ?? '';
+  const mode = resolveIntegrationServicesMode(process.env);
+  let host: string;
+  let port: number;
+  let database: string;
+  let user: string;
+  let password: string;
 
-  assertDisposableIntegrationTarget({ host, port, database }, process.env);
-
-  if (!user) {
-    throw new Error('[integration-global-setup] DB_USER is required for the disposable test database.');
+  if (mode === 'external-disposable') {
+    const external = assertExternalDisposableConfig(process.env);
+    // Positive disposable identification before any modifying operation.
+    const verifier = await mysql.createConnection({
+      host: external.db.host,
+      port: external.db.port,
+      user: external.db.user,
+      password: external.db.password,
+    });
+    try {
+      await verifyExternalDisposableMarker(verifier, external.runToken);
+    } finally {
+      await verifier.end().catch(() => undefined);
+    }
+    host = external.db.host;
+    port = external.db.port;
+    database = deriveSharedFixtureDatabaseName(external.runToken);
+    user = external.db.user;
+    password = external.db.password;
+  } else {
+    host = String(process.env.DB_HOST ?? '').trim();
+    port = Number(process.env.DB_PORT ?? '');
+    database = String(process.env.DB_NAME ?? '').trim();
+    user = String(process.env.DB_USER ?? '').trim();
+    password = process.env.DB_PASSWORD ?? '';
+    assertDisposableIntegrationTarget({ host, port, database }, process.env);
+    if (!user) {
+      throw new Error('[integration-global-setup] DB_USER is required for the disposable test database.');
+    }
   }
 
   const target: IntegrationDbTarget = { host, port };

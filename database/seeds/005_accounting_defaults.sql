@@ -59,33 +59,181 @@ SELECT NULL, '5220', 'Refund / Chargeback Costs', 'expense', 'debit', id, 0, 1, 
   FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL';
 
 -- Repair only null-parent rows so a partially hydrated hierarchy still reaches L4.
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS') AS p)
-WHERE organisation_id IS NULL AND code = 'ASSETS-CURRENT' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES') AS p)
-WHERE organisation_id IS NULL AND code = 'LIABILITIES-CURRENT' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES') AS p)
-WHERE organisation_id IS NULL AND code = 'EXPENSES-OPERATING' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS-CURRENT') AS p)
-WHERE organisation_id IS NULL AND code = 'ASSETS-CASH' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-CURRENT') AS p)
-WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-OPERATING') AS p)
-WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'ASSETS-CASH') AS p)
-WHERE organisation_id IS NULL AND code = '1120' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES') AS p)
-WHERE organisation_id IS NULL AND code = '2600' AND parent_id IS NULL;
-UPDATE chart_of_accounts
-SET parent_id = (SELECT id FROM (SELECT id FROM chart_of_accounts WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL') AS p)
-WHERE organisation_id IS NULL AND code = '5220' AND parent_id IS NULL;
+-- P10-F04 owner-approved remediation: validate each intended global parent
+-- (exists, unique global code, active, valid hierarchy depth) before applying
+-- the null-parent repair, atomically inside a transaction. Existing non-null
+-- parents and organisation-specific rows are never overwritten. Account 5300
+-- is intentionally excluded until an authoritative parent is approved; account
+-- 2400 is intentionally not created here.
+-- BEGIN seed_005_coa_parent_repair
+DROP PROCEDURE IF EXISTS seed_005_repair_coa_parents;
+DELIMITER $$
+CREATE PROCEDURE seed_005_repair_coa_parents()
+SQL SECURITY INVOKER
+BEGIN
+  DECLARE v_child_code VARCHAR(20);
+  DECLARE v_parent_code VARCHAR(20);
+  DECLARE v_expected_parent_level TINYINT;
+  DECLARE v_done TINYINT DEFAULT 0;
+  DECLARE v_parent_code_count INT DEFAULT 0;
+  DECLARE v_parent_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_parent_is_active TINYINT DEFAULT NULL;
+  DECLARE v_child_count INT DEFAULT 0;
+  DECLARE v_child_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_child_parent_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_level INT DEFAULT 0;
+  DECLARE v_current_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_node_count INT DEFAULT 0;
+  DECLARE v_node_active TINYINT DEFAULT NULL;
+  DECLARE v_next_parent_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_error_message VARCHAR(255) DEFAULT NULL;
+
+  DECLARE cur_repair CURSOR FOR
+    SELECT child_code, parent_code, expected_parent_level FROM (
+      SELECT 'ASSETS-CURRENT' AS child_code, 'ASSETS' AS parent_code, 1 AS expected_parent_level
+      UNION ALL SELECT 'LIABILITIES-CURRENT', 'LIABILITIES', 1
+      UNION ALL SELECT 'EXPENSES-OPERATING', 'EXPENSES', 1
+      UNION ALL SELECT 'ASSETS-CASH', 'ASSETS-CURRENT', 2
+      UNION ALL SELECT 'LIABILITIES-PAYABLES', 'LIABILITIES-CURRENT', 2
+      UNION ALL SELECT 'EXPENSES-GENERAL', 'EXPENSES-OPERATING', 2
+      UNION ALL SELECT '1120', 'ASSETS-CASH', 3
+      UNION ALL SELECT '2600', 'LIABILITIES-PAYABLES', 3
+      UNION ALL SELECT '5220', 'EXPENSES-GENERAL', 3
+      UNION ALL SELECT '1100', 'ASSETS-CLEARING', 3
+      UNION ALL SELECT '1130', 'ASSETS-CLEARING', 3
+      UNION ALL SELECT '1140', 'ASSETS-RECEIVABLES', 3
+      UNION ALL SELECT '1150', 'ASSETS-RECEIVABLES', 3
+      UNION ALL SELECT '1160', 'ASSETS-RECEIVABLES', 3
+      UNION ALL SELECT '2100', 'LIABILITIES-WALLET', 3
+      UNION ALL SELECT '2200', 'LIABILITIES-PAYABLES', 3
+      UNION ALL SELECT '2300', 'LIABILITIES-TAX', 3
+      UNION ALL SELECT '4100', 'REVENUE-COURT', 3
+      UNION ALL SELECT '4200', 'REVENUE-CONTRA', 3
+      UNION ALL SELECT '4300', 'REVENUE-CONTRA', 3
+      UNION ALL SELECT '5100', 'EXPENSES-GENERAL', 3
+    ) AS repair_plan;
+
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+
+  START TRANSACTION;
+
+  OPEN cur_repair;
+  repair_loop: LOOP
+    FETCH cur_repair INTO v_child_code, v_parent_code, v_expected_parent_level;
+    IF v_done = 1 THEN
+      LEAVE repair_loop;
+    END IF;
+
+    -- Intended parent must exist as exactly one global account code and be active.
+    SELECT COUNT(*) INTO v_parent_code_count
+      FROM chart_of_accounts
+     WHERE organisation_id IS NULL AND code = v_parent_code;
+    IF v_parent_code_count = 0 THEN
+      SET v_error_message = CONCAT('seed 005: missing global parent account ', v_parent_code, ' for ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+    IF v_parent_code_count > 1 THEN
+      SET v_error_message = CONCAT('seed 005: non-unique global parent account ', v_parent_code, ' for ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+
+    SELECT id, is_active INTO v_parent_id, v_parent_is_active
+      FROM chart_of_accounts
+     WHERE organisation_id IS NULL AND code = v_parent_code
+     LIMIT 1;
+    IF v_parent_id IS NULL THEN
+      SET v_error_message = CONCAT('seed 005: missing global parent account ', v_parent_code, ' for ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+    IF v_parent_is_active IS NULL OR v_parent_is_active <> 1 THEN
+      SET v_error_message = CONCAT('seed 005: inactive global parent account ', v_parent_code, ' for ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+
+    -- Validate the parent hierarchy depth / reject cycles and invalid chains.
+    SET v_level = 1;
+    SET v_current_id = v_parent_id;
+    level_loop: LOOP
+      IF v_current_id IS NULL THEN
+        SET v_error_message = CONCAT('seed 005: invalid hierarchy for parent ', v_parent_code, ' of ', v_child_code);
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+      END IF;
+      SELECT COUNT(*), MAX(is_active), MAX(parent_id)
+        INTO v_node_count, v_node_active, v_next_parent_id
+        FROM chart_of_accounts
+       WHERE id = v_current_id AND organisation_id IS NULL;
+      IF v_node_count <> 1 OR v_node_active IS NULL OR v_node_active <> 1 THEN
+        SET v_error_message = CONCAT('seed 005: invalid hierarchy for parent ', v_parent_code, ' of ', v_child_code);
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+      END IF;
+      IF v_next_parent_id IS NULL THEN
+        LEAVE level_loop;
+      END IF;
+      IF v_next_parent_id = v_current_id THEN
+        SET v_error_message = CONCAT('seed 005: cycle in hierarchy for parent ', v_parent_code, ' of ', v_child_code);
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+      END IF;
+      SET v_level = v_level + 1;
+      IF v_level > 4 THEN
+        SET v_error_message = CONCAT('seed 005: hierarchy depth exceeds 4 for parent ', v_parent_code, ' of ', v_child_code);
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+      END IF;
+      SET v_current_id = v_next_parent_id;
+    END LOOP level_loop;
+    IF v_level <> v_expected_parent_level THEN
+      SET v_error_message = CONCAT('seed 005: invalid hierarchy level for parent ', v_parent_code, ' of ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+
+    -- Target global account must exist exactly once.
+    SELECT COUNT(*) INTO v_child_count
+      FROM chart_of_accounts
+     WHERE organisation_id IS NULL AND code = v_child_code;
+    IF v_child_count = 0 THEN
+      SET v_error_message = CONCAT('seed 005: missing global account ', v_child_code, ' for parent repair');
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+    IF v_child_count > 1 THEN
+      SET v_error_message = CONCAT('seed 005: non-unique global account ', v_child_code, ' for parent repair');
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+
+    SELECT id, parent_id INTO v_child_id, v_child_parent_id
+      FROM chart_of_accounts
+     WHERE organisation_id IS NULL AND code = v_child_code
+     LIMIT 1;
+    IF v_child_id = v_parent_id THEN
+      SET v_error_message = CONCAT('seed 005: invalid self-parent relationship for ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+
+    IF v_child_parent_id IS NULL THEN
+      UPDATE chart_of_accounts
+         SET parent_id = v_parent_id
+       WHERE id = v_child_id
+         AND organisation_id IS NULL
+         AND code = v_child_code
+         AND parent_id IS NULL;
+    ELSEIF v_child_parent_id <> v_parent_id THEN
+      SET v_error_message = CONCAT('seed 005: existing parent conflict for global account ', v_child_code);
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_error_message;
+    END IF;
+  END LOOP repair_loop;
+  CLOSE cur_repair;
+
+  COMMIT;
+END$$
+DELIMITER ;
+
+CALL seed_005_repair_coa_parents();
+DROP PROCEDURE IF EXISTS seed_005_repair_coa_parents;
+-- END seed_005_coa_parent_repair
 
 -- ── Default Accounting Event Mappings (Simple Mode: org_id = NULL) ──
 

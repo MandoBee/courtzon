@@ -38,15 +38,28 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createConnection, type Connection } from 'mysql2/promise';
 import { findShell, probeGuard, projectRoot } from './migration-guard-test-helper';
+import {
+  assertExternalDisposableConfig,
+  resolveIntegrationServicesMode,
+  verifyExternalDisposableMarker,
+} from '../../../../../e2e/helpers/cleanup-guard.js';
 
-// ── Hard-coded loopback target. No env var, no fallback, no external host. ────
-const DB_HOST = '127.0.0.1';
-const DB_PORT = 3307;
-const DB_USER = 'root';
-const DB_PASSWORD = 'courtzon2026';
-const MYSQL_CONTAINER = 'courtzon-mysql';
-const CONTAINER_MYSQL_HOST = '127.0.0.1';
-const CONTAINER_MYSQL_PORT = '3306';
+// External disposable services contract only: explicit COURTZON_INTEGRATION_*
+// settings + positive run-token marker. No Docker CLI/docker exec, no hardcoded
+// container/credentials, no defaults/fallbacks.
+if (resolveIntegrationServicesMode(process.env) !== 'external-disposable') {
+  throw new Error(
+    'baseline-convergence requires COURTZON_INTEGRATION_SERVICES=external-disposable with explicit ' +
+      'external disposable MySQL/Redis configuration; Docker exec/local fallbacks are not supported.',
+  );
+}
+const EXTERNAL_CONFIG = assertExternalDisposableConfig(process.env);
+const DB_HOST = EXTERNAL_CONFIG.db.host;
+const DB_PORT = EXTERNAL_CONFIG.db.port;
+const DB_USER = EXTERNAL_CONFIG.db.user;
+const DB_PASSWORD = EXTERNAL_CONFIG.db.password;
+const MYSQL_BIN = process.env.MYSQL_BIN ?? 'mysql';
+
 
 const MIGRATIONS_DIR = join(projectRoot, 'database', 'migrations');
 const BASELINE_PATH = join(projectRoot, 'database', 'baseline', '001_courtzon_v3.sql');
@@ -139,19 +152,24 @@ async function conn(): Promise<Connection> {
   });
 }
 
-/** Run SQL with the real mysql client INSIDE the existing container, on a validated temp DB. */
+/** Run SQL with the MySQL CLI directly against the explicit external disposable service. */
 function mysqlImport(db: string, sql: string): { status: number; stdout: string; stderr: string } {
   assertTempDb(db);
   const r = spawnSync(
-    'docker',
+    MYSQL_BIN,
     [
-      'exec', '-i', MYSQL_CONTAINER,
-      'mysql', '-N', '-B',
-      '-h', CONTAINER_MYSQL_HOST, '-P', CONTAINER_MYSQL_PORT,
-      '-u', DB_USER, `-p${DB_PASSWORD}`,
+      '-N', '-B',
+      '-h', DB_HOST, '-P', String(DB_PORT),
+      '-u', DB_USER,
       db,
     ],
-    { input: sql, encoding: 'utf8', timeout: 600000, maxBuffer: 64 * 1024 * 1024 },
+    {
+      input: sql,
+      encoding: 'utf8',
+      timeout: 600000,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, MYSQL_PWD: DB_PASSWORD },
+    },
   );
   return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
@@ -251,6 +269,9 @@ const realErrors = (stderr: string): string[] =>
 
 beforeAll(async () => {
   admin = await conn();
+
+  // Positive disposable identification before any temporary database DDL.
+  await verifyExternalDisposableMarker(admin, EXTERNAL_CONFIG.runToken);
 
   // Create exactly two temp databases, validated, tracked for cleanup.
   for (const db of [BASELINE_DB, REF_DB]) {

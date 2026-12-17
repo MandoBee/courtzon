@@ -176,17 +176,56 @@ test('refund lifecycle accounts resolve in fresh-bootstrap COA artifacts', () =>
     // Postable L4 refund controls.
     "SELECT NULL, '2600', 'Refund Liability', 'liability', 'credit', id, 0, 1, 'Customer refunds approved but not yet settled'",
     "SELECT NULL, '5220', 'Refund / Chargeback Costs', 'expense', 'debit', id, 0, 1, 'Costs arising from refunds and chargebacks'",
-    // Parent paths and null-parent repairs make the L4 accounts postable.
+    // Parent paths and fail-closed null-parent repairs make the L4 accounts postable.
     "WHERE organisation_id IS NULL AND code = 'LIABILITIES-PAYABLES'",
     "WHERE organisation_id IS NULL AND code = 'EXPENSES-GENERAL'",
-    "WHERE organisation_id IS NULL AND code = '1120' AND parent_id IS NULL",
-    "WHERE organisation_id IS NULL AND code = '2600' AND parent_id IS NULL",
-    "WHERE organisation_id IS NULL AND code = '5220' AND parent_id IS NULL",
+    'DROP PROCEDURE IF EXISTS seed_005_repair_coa_parents;',
+    'CREATE PROCEDURE seed_005_repair_coa_parents()',
+    'DECLARE EXIT HANDLER FOR SQLEXCEPTION',
+    'START TRANSACTION;',
+    'COMMIT;',
+    'missing global parent account',
+    'non-unique global parent account',
+    'existing parent conflict for global account',
   ];
 
   for (const fragment of requiredFragments) {
     assert.ok(seed.includes(fragment), `Fresh-bootstrap COA is missing required refund fragment: ${fragment}`);
   }
+});
+
+test('seed 005 parent repair covers exactly the 12 approved accounts with fail-closed validation', () => {
+  const seed = readText('database/seeds/005_accounting_defaults.sql');
+  const start = seed.indexOf('-- BEGIN seed_005_coa_parent_repair');
+  const end = seed.indexOf('-- END seed_005_coa_parent_repair');
+  assert.ok(start >= 0 && end > start, 'seed 005 parent repair markers missing');
+  const block = seed.slice(start, end);
+
+  const approved = [
+    ['1100', 'ASSETS-CLEARING'],
+    ['1130', 'ASSETS-CLEARING'],
+    ['1140', 'ASSETS-RECEIVABLES'],
+    ['1150', 'ASSETS-RECEIVABLES'],
+    ['1160', 'ASSETS-RECEIVABLES'],
+    ['2100', 'LIABILITIES-WALLET'],
+    ['2200', 'LIABILITIES-PAYABLES'],
+    ['2300', 'LIABILITIES-TAX'],
+    ['4100', 'REVENUE-COURT'],
+    ['4200', 'REVENUE-CONTRA'],
+    ['4300', 'REVENUE-CONTRA'],
+    ['5100', 'EXPENSES-GENERAL'],
+  ];
+  for (const [child, parent] of approved) {
+    assert.ok(
+      block.includes(`UNION ALL SELECT '${child}', '${parent}', 3`),
+      `seed 005 repair missing approved 12-account mapping: ${child} -> ${parent}`,
+    );
+  }
+  assert.ok(!block.includes("'5300'"), 'account 5300 must remain excluded from the current parent repair');
+  assert.ok(!block.includes("'2400'"), 'account 2400 must remain excluded from the current parent repair');
+  assert.ok(block.includes('organisation_id IS NULL'), 'parent repair must remain global-only');
+  assert.ok(block.includes('parent_id IS NULL'), 'parent repair must only update null parents');
+  assert.ok(block.includes('v_child_parent_id <> v_parent_id'), 'existing null parent conflict guard missing');
 });
 
 test('docker empty-database bootstrap applies reference seeds, limited allowlist, and accounting seeds in order', () => {

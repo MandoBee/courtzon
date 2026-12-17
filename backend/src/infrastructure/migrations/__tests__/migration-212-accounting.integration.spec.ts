@@ -62,12 +62,17 @@ let freshSnapshot: {
   parentCount: number;
 };
 
-function mysqlRun(sql: string, database = 'courtzon_test'): { status: number; stdout: string; stderr: string } {
+function mysqlRun(sql: string, database = ctx.mysqlDatabase): { status: number; stdout: string; stderr: string } {
   const mysqlBin = process.env.MYSQL_BIN ?? 'mysql';
   const r = spawnSync(
     mysqlBin,
-    ['-h127.0.0.1', `-P${ctx.mysqlPort}`, '-uroot', '-ptest', database],
-    { input: sql, encoding: 'utf8', timeout: 60000 },
+    ['-h', ctx.mysqlHost, '-P', String(ctx.mysqlPort), '-u', ctx.mysqlUser, database],
+    {
+      input: sql,
+      encoding: 'utf8',
+      timeout: 60000,
+      env: { ...process.env, MYSQL_PWD: ctx.mysqlPassword },
+    },
   );
   return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
@@ -254,29 +259,29 @@ async function snapshotPayables(): Promise<Array<{ event_type: string; concept: 
 
 beforeAll(async () => {
   ctx = await startContainers();
-  await runSchema(ctx.mysqlPort);
+  await runSchema(ctx);
   applyTestProcessEnv(ctx);
   createPool({
-    host: '127.0.0.1',
+    host: ctx.mysqlHost,
     port: ctx.mysqlPort,
-    user: 'root',
-    password: 'test',
-    database: 'courtzon_test',
+    user: ctx.mysqlUser,
+    password: ctx.mysqlPassword,
+    database: ctx.mysqlDatabase,
   });
   db = mysql.createPool({
-    host: '127.0.0.1',
+    host: ctx.mysqlHost,
     port: ctx.mysqlPort,
-    user: 'root',
-    password: 'test',
-    database: 'courtzon_test',
+    user: ctx.mysqlUser,
+    password: ctx.mysqlPassword,
+    database: ctx.mysqlDatabase,
     connectionLimit: 5,
     multipleStatements: true,
   });
   admin = await mysql.createConnection({
-    host: '127.0.0.1',
+    host: ctx.mysqlHost,
     port: ctx.mysqlPort,
-    user: 'root',
-    password: 'test',
+    user: ctx.mysqlUser,
+    password: ctx.mysqlPassword,
   });
   const mappings = await sql(
     `SELECT ael.event_type, ael.concept, ael.organisation_id, ael.is_active,
@@ -579,14 +584,18 @@ describe('migration 212 limited accounting repair', () => {
   it('21. migration 130 applied after 212 is corrected by re-applying 212', async () => {
     const initial = await apply212();
     expect(initial.status, initial.stderr).toBe(0);
-    const beforePayables = await snapshotPayables();
     const m130 = mysqlRun(readFileSync(MIGRATION_130_PATH, 'utf8'));
     expect(m130.status, m130.stderr).toBe(0);
+    // Migration 130 also re-points payable concepts to code 2200 (its own
+    // historical mapping); 212's contract is to preserve payables as they are
+    // when it runs, so the invariant is captured after 130 and before 212.
+    const payablesAfter130 = await snapshotPayables();
+    expect(payablesAfter130).toHaveLength(4);
     expect(await resolveMappingCode('booking_coach_payout', 'coach_expense')).toBe('5200');
     const fixed = await apply212();
     expect(fixed.status, fixed.stderr).toBe(0);
     await assertFiveMappings();
-    expect(await snapshotPayables()).toEqual(beforePayables);
+    expect(await snapshotPayables()).toEqual(payablesAfter130);
   });
 
   it('22. failure during mapping reconciliation rolls back account and mapping DML; manual cleanup retry succeeds', async () => {
@@ -651,8 +660,13 @@ describe('migration 212 limited accounting repair', () => {
       const baselineSql = readFileSync(resolve(projectRoot, 'database/baseline/001_courtzon_v3.sql'), 'utf8');
       const baselineImport = spawnSync(
         process.env.MYSQL_BIN ?? 'mysql',
-        ['-h127.0.0.1', `-P${ctx.mysqlPort}`, '-uroot', '-ptest', '--force', runnerDb],
-        { input: baselineSql, encoding: 'utf8', timeout: 120000 },
+        ['-h', ctx.mysqlHost, '-P', String(ctx.mysqlPort), '-u', ctx.mysqlUser, '--force', runnerDb],
+        {
+          input: baselineSql,
+          encoding: 'utf8',
+          timeout: 120000,
+          env: { ...process.env, MYSQL_PWD: ctx.mysqlPassword },
+        },
       );
       expect([0, 1]).toContain(baselineImport.status ?? -1);
       for (const file of ['099_coa_hierarchy.sql', '118_l4_default_catalog.sql']) {
@@ -700,10 +714,10 @@ describe('migration 212 limited accounting repair', () => {
       const env = {
         ...process.env,
         COURTZON_MIGRATION_ENV: 'local',
-        DB_HOST: '127.0.0.1',
+        DB_HOST: ctx.mysqlHost,
         DB_PORT: String(ctx.mysqlPort),
-        DB_USER: 'root',
-        DB_PASSWORD: 'test',
+        DB_USER: ctx.mysqlUser,
+        DB_PASSWORD: ctx.mysqlPassword,
         DB_NAME: runnerDb,
       };
       const migrateJs = resolve(projectRoot, 'backend/scripts/migrate.js');
