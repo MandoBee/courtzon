@@ -65,3 +65,19 @@ All ten official task IDs and descriptions are preserved verbatim; no tasks adde
 ## 4. Final Execution Status
 
 All ten official Phase 10 tasks were executed in official order: **9/10 DONE, P10-06 BLOCKED**; **Phase 10 acceptance NOT MET / BLOCKED** because final security scan gates fail (frontend production image 3 CRITICAL / 77 HIGH CVEs; frontend full dependency audit 1 critical Vite dev/build advisory; dependency audit sign-off blocked; frontend lint gate fails with known OI-10 + drift). Push authorized/performed and report delivered. Overall task completion **99/100 (99%)**. Full evidence: `P10_FINAL_RELEASE_READINESS_REPORT_2026-12-17.md`, `P10_RELEASE_NOTES_LIMITATIONS_RISK_REGISTER_2026-12-17.md`, progress §101, and `/tmp/cz-p10/evidence/` on Production host. Phase 1–9 historical statuses and unrelated working-tree changes preserved.
+
+---
+
+## 5. Post-Remediation Update (2026-12-17)
+
+The pre-remediation status table above is preserved as history; this addendum records the authorized remediation result (evidence [`P10_REMEDIATION_EVIDENCE_2026-12-17.md`](./P10_REMEDIATION_EVIDENCE_2026-12-17.md), progress §102).
+
+- **P10-F01 RESOLVED/CLOSED:** `nginx:1.27-alpine` → `nginx:1.29-alpine` + `apk upgrade --no-cache`; candidate image `sha256:09b9e474...` Trivy 0 HIGH/CRITICAL; official deployed frontend `sha256:f4c2ed74...` (Alpine 3.23.8/nginx 1.29.8) Trivy **0 HIGH/CRITICAL**; official backend `sha256:3a3f4a6b...` Trivy 0.
+- **P10-F02 RESOLVED/CLOSED:** `vite ^8.3.5` → `^8.3.7` (lock 8.3.7); frontend full audit exit 0 with **0 critical/0 high** (18 moderate/2 low dev/build-only); typecheck/build/full suite 202 files/1,806 tests PASS.
+- **P10-F03 RESOLVED/CLOSED:** `semver` override `7.8.6`; BullMQ 5.76.10/queue contracts unchanged; backend production audit **0 vulnerabilities**; backend full 9 moderate dev/test-only exit 0; typecheck/build + queue tests 7 files/31 tests PASS.
+- **P10-06 DONE / SIGNED OFF:** all `--audit-level=high` scopes exit 0; zero critical/high everywhere; residual dev/test moderate/low documented; no unresolved critical/high marked resolved.
+- **OI-10 RESOLVED/CLOSED:** 13 new/increased any violations fixed in source; deliberate baseline refresh 786 files/3,458 findings (added=0/increased=0/decreased=3/files removed=0/directives unchanged); `lint:gate` PASS exit 0; selftest 6/6.
+- **P10-F04 DONE (investigation/documentation) — OPEN governance debt:** causes documented (legacy 004 seed on fresh baseline; CI compose secret-mount mismatch; G4 historical failure not reproduced); no workflow/settings edits or manual triggers; automatic runs on commit `daa608b4`: Security/Lint/Build/Frontend Smoke success, CourtZon CI failure only Docker Build, Test failure only seed step; owner decision required.
+- **Remediation commit/push:** `daa608b454aef0d4317bd38f4ccd6b5e4ab16756` (11 files; parent `dc795991...`); fast-forward push `dc795991..daa608b4` to `origin/fix/courtzon-live-phase1`; remote verified.
+- **Coolify deployment:** `1564` UUID `wvecwmzdxzokrisepsc24lid`, commit `daa608b4...`, created `2026-12-16T23:58:42Z`, finished `2026-12-17T00:03:20Z`; containers `frontend/backend/redis/mysql-k10fyzmeoemrg9agnrr90zfk-20261216T235853` healthy/restarts 0; frontend `sha256:f4c2ed74...`, backend `sha256:3a3f4a6b...` (baked GIT `daa608b4`, MIG 211), mysql `sha256:7c8d7dcf...`, redis unchanged; internal 8/8 health 200; public 9/9 200; rollback manifest generated `2026-12-17T00:04:08Z`, verify **PASS 3/3** at `2026-12-17T00:04:18Z` (1564/1563/1562); prune guard safe; anonymous Redis volumes preserved; post-deploy E2E 14/14 + health.spec 2/2 + isolation probe 144 TCP/0 connected.
+- **Final Phase 10 status:** **10/10 tasks DONE (100%); acceptance MET — 2026-12-17 (after remediation); overall 100/100 (100%)**; P10-F04 remains open Medium governance debt; residual dev/test-only dependency advisories documented; historical Phase 1–9 preserved.
