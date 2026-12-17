@@ -46,12 +46,17 @@ jobs:
       - name: Run G4 Node tests as the default runner user
         run: |
           set -euo pipefail
-          export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/bin"
+          secure_bin="$(mktemp -d "$HOME/.cz-g4-trusted-bin.XXXXXX")"
+          trap 'rm -rf "$secure_bin"' EXIT
+          cp "$(command -v node)" "$secure_bin/node"
+          cp /usr/bin/env "$secure_bin/env"
+          chmod 755 "$secure_bin/node" "$secure_bin/env"
+          export CZ_SECRET_TRUSTED_BIN="$secure_bin"
           run_tests() {
             local log="$1"
             shift
             local rc=0
-            node --test "$@" > "$log" 2>&1 || rc=$?
+            "$secure_bin/node" --test "$@" > "$log" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
               {
                 echo "env: uid=$(id -u) node=$(command -v node) trusted=${CZ_SECRET_TRUSTED_BIN:-}"
@@ -69,15 +74,17 @@ jobs:
       - name: Run root-only descriptor tests
         run: |
           set -euo pipefail
-          trusted_bin="$(dirname "$(command -v node)"):/usr/bin"
+          secure_bin="$(sudo mktemp -d /root/.cz-g4-trusted-bin.XXXXXX)"
+          trap 'sudo rm -rf "$secure_bin"' EXIT
+          sudo cp "$(command -v node)" "$secure_bin/node"
+          sudo cp /usr/bin/env "$secure_bin/env"
+          sudo chmod 755 "$secure_bin/node" "$secure_bin/env"
           rc=0
-          sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$trusted_bin" node --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs > /tmp/g4-root.log 2>&1 || rc=$?
+          sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$secure_bin" "$secure_bin/node" --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs > /tmp/g4-root.log 2>&1 || rc=$?
           if [ "$rc" -ne 0 ]; then
-            echo "::error title=G4 root environment::uid=$(id -u) node=$(command -v node) trusted=$trusted_bin"
-            grep -E '^(not ok [0-9]+ - |# Subtest: |  error: |    ERROR: )' /tmp/g4-root.log > /tmp/g4-root-fail-lines.txt || true
-            while IFS= read -r line; do
-              echo "::error title=G4 root test failure::${line}"
-            done < <(head -60 /tmp/g4-root-fail-lines.txt)
+            echo "::error title=G4 root environment::uid=$(id -u) node=$(command -v node) trusted=$secure_bin"
+            grep -E '^not ok [0-9]+ - ' /tmp/g4-root.log || true
+            grep -E '^    [^[:space:]]' /tmp/g4-root.log || true
             exit "$rc"
           fi
 

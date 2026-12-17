@@ -21,24 +21,29 @@ test('G4 workflow exports the active Node bin directory as a validated trusted b
   const nonRootLines = nonRootRun.split(/\r?\n/).map((line) => line.trim());
   const rootLines = rootRun.split(/\r?\n/).map((line) => line.trim());
 
-  const nonRootExport = nonRootLines.find((line) => line.startsWith('export CZ_SECRET_TRUSTED_BIN='));
-  assert.equal(
-    nonRootExport,
-    'export CZ_SECRET_TRUSTED_BIN="$(dirname "$(command -v node)"):/usr/bin"',
-    'non-root G4 step must export CZ_SECRET_TRUSTED_BIN from the active Node installation',
-  );
-  const rootTrustedBin = rootLines.find((line) => line.startsWith('trusted_bin='));
-  assert.equal(
-    rootTrustedBin,
-    'trusted_bin="$(dirname "$(command -v node)"):/usr/bin"',
-    'root-only G4 step must derive CZ_SECRET_TRUSTED_BIN from the active Node installation',
-  );
-  assert.ok(
-    rootLines.some((line) =>
-      line.startsWith('sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$trusted_bin" node --test '),
-    ),
-    'root-only G4 step must pass CZ_SECRET_TRUSTED_BIN through sudo env',
-  );
+  for (const expected of [
+    'secure_bin="$(mktemp -d "$HOME/.cz-g4-trusted-bin.XXXXXX")"',
+    'cp "$(command -v node)" "$secure_bin/node"',
+    'cp /usr/bin/env "$secure_bin/env"',
+    'export CZ_SECRET_TRUSTED_BIN="$secure_bin"',
+    '"$secure_bin/node" --test "$@" > "$log" 2>&1 || rc=$?',
+  ]) {
+    assert.ok(
+      nonRootLines.includes(expected),
+      `non-root G4 step missing secure trusted-bin setup: ${expected}`,
+    );
+  }
+  for (const expected of [
+    'secure_bin="$(sudo mktemp -d /root/.cz-g4-trusted-bin.XXXXXX)"',
+    'sudo cp "$(command -v node)" "$secure_bin/node"',
+    'sudo cp /usr/bin/env "$secure_bin/env"',
+    'sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$secure_bin" "$secure_bin/node" --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs > /tmp/g4-root.log 2>&1 || rc=$?',
+  ]) {
+    assert.ok(
+      rootLines.includes(expected),
+      `root-only G4 step missing secure trusted-bin setup: ${expected}`,
+    );
+  }
   assert.ok(
     nonRootRun.includes('scripts/tests/g4-workflow-trusted-node.test.mjs'),
     'the G4 workflow regression test must execute in the non-root G4 step',
