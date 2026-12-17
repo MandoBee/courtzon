@@ -53,11 +53,13 @@ jobs:
             local rc=0
             node --test "$@" > "$log" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
-              echo "::error title=G4 environment::uid=$(id -u) node=$(command -v node) trusted=${CZ_SECRET_TRUSTED_BIN:-}"
-              grep -E '^(not ok [0-9]+ - |# Subtest: |  error: |    ERROR: )' "$log" > /tmp/g4-fail-lines.txt || true
-              while IFS= read -r line; do
-                echo "::error title=G4 Node test failure::${line}"
-              done < <(head -60 /tmp/g4-fail-lines.txt)
+              {
+                echo "env: uid=$(id -u) node=$(command -v node) trusted=${CZ_SECRET_TRUSTED_BIN:-}"
+                grep -E '^not ok [0-9]+ - ' "$log" || true
+                grep -E '^    [^[:space:]]' "$log" || true
+              } > /tmp/g4-fail-summary.txt
+              summary=$(head -15 /tmp/g4-fail-summary.txt | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=G4 Node test failure::${summary}"
               exit "$rc"
             fi
           }
