@@ -1134,33 +1134,112 @@ describe('resolveBackupTlsPolicy', () => {
   });
 
   it('defaults to disable only in an explicitly local environment', () => {
-    const policy = service.resolveBackupTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'local',
-      NODE_ENV: 'production',
-    });
+    const policy = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'local',
+        NODE_ENV: 'production',
+      },
+      { cliClientKind: 'mariadb' },
+    );
     expect(policy.mode).toBe('disable');
     expect(policy.environment).toBe('local');
+    expect(policy.cliClient).toEqual({ kind: 'mariadb', executable: 'mysqldump' });
     expect(policy.cliArgs).toEqual(['--skip-ssl']);
     expect(policy.warnings).toEqual([]);
   });
 
+  it('uses MySQL 8 disable flags when the dump client is MySQL', () => {
+    const policy = service.resolveBackupTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mysql' },
+    );
+    expect(policy.mode).toBe('disable');
+    expect(policy.cliClient).toEqual({ kind: 'mysql', executable: 'mysqldump' });
+    expect(policy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+  });
+
+  it('retains the exact mysqldump executable path with spaces', () => {
+    const executable = '/tmp/MySQL Client 8/bin/mysqldump';
+    const probe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) => ({
+        status: 0,
+        stdout: 'mysqldump  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))',
+        stderr: '',
+      }),
+    );
+    const policy = service.resolveBackupTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientCandidates: [executable], spawnSyncImpl: probe },
+    );
+    expect(policy.cliClient).toEqual({ kind: 'mysql', executable });
+    expect(policy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe.mock.calls[0][0]).toBe(executable);
+  });
+
+  it('fails closed for disable when the dump client is unidentified', () => {
+    expect(() => service.resolveBackupTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'unknown' },
+    )).toThrow(service.BackupTlsPolicyError);
+    expect(() => service.resolveBackupTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'unknown' },
+    )).toThrow(/could not be identified/);
+  });
+
+  it('detects mysqldump via --version without exposing credentials', () => {
+    const secret = 'backup-secret-password-value';
+    const probe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) => ({
+        status: 0,
+        stdout: 'mysqldump  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))',
+        stderr: '',
+      }),
+    );
+    const policy = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'local',
+        DB_TLS_MODE: 'disable',
+        DB_PASSWORD: secret,
+      },
+      { spawnSyncImpl: probe, env: { PATH: process.env.PATH, DB_PASSWORD: secret } },
+    );
+    expect(policy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+    expect(policy.cliClient).toEqual({ kind: 'mysql', executable: 'mysqldump' });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe.mock.calls[0][0]).toBe('mysqldump');
+    expect(probe.mock.calls[0][1]).toEqual(['--version']);
+    const probeOptions = probe.mock.calls[0][2] as { env?: Record<string, string> };
+    expect(probeOptions.env?.DB_PASSWORD).toBeUndefined();
+    expect(JSON.stringify(probe.mock.calls)).not.toContain(secret);
+  });
+
   it('requests TLS and disables certificate verification for require', () => {
-    const policy = service.resolveBackupTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'production',
-      DB_TLS_MODE: 'require',
-    });
+    const policy = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'production',
+        DB_TLS_MODE: 'require',
+      },
+      { cliClientKind: 'mariadb' },
+    );
     expect(policy.mode).toBe('require');
+    expect(policy.cliClient).toEqual({ kind: 'mariadb', executable: 'mysqldump' });
     expect(policy.cliArgs).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
     expect(policy.warnings).toEqual([]);
   });
 
   it('verifies the CA for verify-ca when a valid PEM is supplied', () => {
-    const policy = service.resolveBackupTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'production',
-      DB_TLS_MODE: 'verify-ca',
-      DB_TLS_CA_PATH: caPath,
-    });
+    const policy = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'production',
+        DB_TLS_MODE: 'verify-ca',
+        DB_TLS_CA_PATH: caPath,
+      },
+      { cliClientKind: 'mysql' },
+    );
     expect(policy.mode).toBe('verify-ca');
+    expect(policy.cliClient).toEqual({ kind: 'mysql', executable: 'mysqldump' });
     expect(policy.cliArgs).toEqual([
       '--ssl',
       `--ssl-ca=${caPath}`,
@@ -1209,10 +1288,13 @@ describe('resolveBackupTlsPolicy', () => {
   });
 
   it('warns when plaintext is explicitly selected outside local', () => {
-    const policy = service.resolveBackupTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'production',
-      DB_TLS_MODE: 'disable',
-    });
+    const policy = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'production',
+        DB_TLS_MODE: 'disable',
+      },
+      { cliClientKind: 'mariadb' },
+    );
     expect(policy.mode).toBe('disable');
     expect(policy.warnings).toHaveLength(1);
     expect(policy.warnings[0]).toMatch(/NOT encrypted/);
@@ -1243,15 +1325,30 @@ describe('buildDumpArgs', () => {
   });
 
   it('injects the resolved TLS arguments into the mysqldump invocation', () => {
-    const tls = service.resolveBackupTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'production',
-      DB_TLS_MODE: 'require',
-    });
+    const tls = service.resolveBackupTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'production',
+        DB_TLS_MODE: 'require',
+      },
+      { cliClientKind: 'mysql' },
+    );
     const args = service.buildDumpArgs(db, tls.cliArgs);
     expect(args).toContain('--ssl');
     expect(args).toContain('--skip-ssl-verify-server-cert');
     expect(args.indexOf('--ssl')).toBeGreaterThan(args.indexOf('--events'));
     expect(args.indexOf('--ssl')).toBeLessThan(args.indexOf('--host=db.internal'));
+  });
+
+  it('injects MySQL 8 disable arguments into the mysqldump invocation', () => {
+    const tls = service.resolveBackupTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mysql' },
+    );
+    const args = service.buildDumpArgs(db, tls.cliArgs);
+    expect(args).toContain('--ssl-mode=DISABLED');
+    expect(args).not.toContain('--skip-ssl');
+    expect(args.indexOf('--ssl-mode=DISABLED')).toBeGreaterThan(args.indexOf('--events'));
+    expect(args.indexOf('--ssl-mode=DISABLED')).toBeLessThan(args.indexOf('--host=db.internal'));
   });
 
   it('prepends the protected option file before every other argument', () => {

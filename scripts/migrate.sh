@@ -105,14 +105,7 @@ if [ -n "$DB_TLS_WARNINGS" ]; then
 fi
 echo "Database TLS policy: $(db_tls_describe)"
 
-if command -v mysql >/dev/null 2>&1; then
-  MYSQL_BIN="$(command -v mysql)"
-elif command -v mariadb >/dev/null 2>&1; then
-  MYSQL_BIN="$(command -v mariadb)"
-else
-  echo "ERROR: neither mysql nor mariadb client is available; refusing to run migrations" >&2
-  exit 1
-fi
+MYSQL_BIN="$DB_TLS_CLIENT_BIN"
 
 mysql() {
   if [ -n "$DB_PASSWORD" ]; then

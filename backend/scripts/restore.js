@@ -2363,6 +2363,28 @@ export async function prepareSpool(options) {
 // ── MySQL execution (pass 2) ─────────────────────────────────────────────────
 
 /**
+ * Explicit TLS arguments belong to the exact client executable that produced
+ * them. Accepting `tlsCliArgs` without a matching `mysqlBin` would silently
+ * run whichever `mysql` happens to be on PATH, so fail closed before any
+ * executable probe, safety probe, spool preparation, or import.
+ */
+function resolveExplicitMysqlClient(options) {
+  if (!options || options.tlsCliArgs === undefined) return null;
+  if (!Array.isArray(options.tlsCliArgs)) {
+    throw new RestoreSafetyError(
+      'Refusing to restore: tlsCliArgs must be an array when provided.',
+    );
+  }
+  const mysqlBin = options.mysqlBin;
+  if (typeof mysqlBin !== 'string' || mysqlBin.trim().length === 0) {
+    throw new RestoreSafetyError(
+      'Refusing to restore: explicit tlsCliArgs require an explicit non-empty mysqlBin executable from the same resolved client identity.',
+    );
+  }
+  return { tlsCliArgs: options.tlsCliArgs, mysqlBin };
+}
+
+/**
  * Streams the verified spool into the mysql client. The promise settles only
  * after the child `close` event and the spool stream `close` event.
  */
@@ -2372,9 +2394,13 @@ export async function runMysqlRestore(options) {
     database,
     dbConfig,
     spawnImpl = spawn,
+    mysqlBin = 'mysql',
     closeTimeoutMs = CHILD_CLOSE_TIMEOUT_MS,
     streamCloseTimeoutMs = STREAM_CLOSE_TIMEOUT_MS,
   } = options;
+  const explicitClient = resolveExplicitMysqlClient(options);
+  const resolvedTlsCliArgs = explicitClient ? explicitClient.tlsCliArgs : [];
+  const resolvedMysqlBin = explicitClient ? explicitClient.mysqlBin : mysqlBin;
 
   validateDatabaseName(database);
   assertRestoreCredentials(dbConfig?.user, dbConfig?.password);
@@ -2400,12 +2426,12 @@ export async function runMysqlRestore(options) {
       `--port=${dbConfig.port}`,
       `--user=${dbConfig.user}`,
       `--database=${database}`,
-      ...(Array.isArray(options.tlsCliArgs) ? options.tlsCliArgs : []),
+      ...resolvedTlsCliArgs,
     ];
 
     let child;
     try {
-      child = spawnImpl('mysql', args, {
+      child = spawnImpl(resolvedMysqlBin, args, {
         stdio: ['pipe', 'ignore', 'pipe'],
         env: buildMysqlChildEnv(),
       });
@@ -2548,17 +2574,22 @@ export async function defaultEventVisibilityProbe(options) {
     database,
     dbConfig,
     tlsCliArgs = [],
+    mysqlBin = 'mysql',
     spawnImpl,
     env = process.env,
     closeTimeoutMs,
   } = options;
+  const explicitClient = resolveExplicitMysqlClient(options);
+  const resolvedTlsCliArgs = explicitClient ? explicitClient.tlsCliArgs : tlsCliArgs;
+  const resolvedMysqlBin = explicitClient ? explicitClient.mysqlBin : mysqlBin;
   // Validate here too: this helper is exported and may be called directly.
   validateDatabaseName(database);
   const runner = options.probeRunner ?? defaultProbeRunner;
   await runner({
     database,
     dbConfig,
-    tlsCliArgs,
+    tlsCliArgs: resolvedTlsCliArgs,
+    mysqlBin: resolvedMysqlBin,
     sql: buildEventVisibilitySql(database),
     spawnImpl,
     env,
@@ -2577,10 +2608,14 @@ export function defaultProbeRunner(options) {
   const {
     dbConfig,
     tlsCliArgs = [],
+    mysqlBin = 'mysql',
     sql,
     spawnImpl = spawn,
     closeTimeoutMs = CHILD_CLOSE_TIMEOUT_MS,
   } = options;
+  const explicitClient = resolveExplicitMysqlClient(options);
+  const resolvedTlsCliArgs = explicitClient ? explicitClient.tlsCliArgs : tlsCliArgs;
+  const resolvedMysqlBin = explicitClient ? explicitClient.mysqlBin : mysqlBin;
 
   // CZ-035-B (F-M2): same protected option-file handoff as runMysqlRestore.
   const credentials = createMysqlOptionFile(dbConfig.password ?? '');
@@ -2589,7 +2624,7 @@ export function defaultProbeRunner(options) {
     `--host=${dbConfig.host}`,
     `--port=${dbConfig.port}`,
     `--user=${dbConfig.user}`,
-    ...tlsCliArgs,
+    ...resolvedTlsCliArgs,
     '-N',
     '-B',
     '-e',
@@ -2599,7 +2634,7 @@ export function defaultProbeRunner(options) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawnImpl('mysql', args, {
+      child = spawnImpl(resolvedMysqlBin, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: buildMysqlChildEnv(),
       });
@@ -2765,11 +2800,15 @@ export async function runSafetyProbes(options) {
     database,
     dbConfig,
     tlsCliArgs = [],
+    mysqlBin = 'mysql',
     probeRunner = defaultProbeRunner,
     eventVisibilityProbe = defaultEventVisibilityProbe,
     spawnImpl,
     env = process.env,
   } = options;
+  const explicitClient = resolveExplicitMysqlClient(options);
+  const resolvedTlsCliArgs = explicitClient ? explicitClient.tlsCliArgs : tlsCliArgs;
+  const resolvedMysqlBin = explicitClient ? explicitClient.mysqlBin : mysqlBin;
 
   // Library callers may bypass the CLI, so validate before any SQL is built.
   validateDatabaseName(database);
@@ -2778,7 +2817,15 @@ export async function runSafetyProbes(options) {
 
   let raw;
   try {
-    raw = await probeRunner({ database, dbConfig, tlsCliArgs, sql, spawnImpl, env });
+    raw = await probeRunner({
+      database,
+      dbConfig,
+      tlsCliArgs: resolvedTlsCliArgs,
+      mysqlBin: resolvedMysqlBin,
+      sql,
+      spawnImpl,
+      env,
+    });
   } catch (error) {
     if (error instanceof RestoreSafetyError) throw error;
     throw new RestoreSafetyError(
@@ -2832,7 +2879,8 @@ export async function runSafetyProbes(options) {
     const result = await eventVisibilityProbe({
       database,
       dbConfig,
-      tlsCliArgs,
+      tlsCliArgs: resolvedTlsCliArgs,
+      mysqlBin: resolvedMysqlBin,
       probeRunner,
       spawnImpl,
       env,
@@ -2950,10 +2998,18 @@ export function evaluateRestoreSafety(options) {
   return { warnings };
 }
 
-/** Resolve the shared TLS policy; any unsafe/unsupported value fails closed. */
-export function resolveRestoreTlsPolicy(env = process.env) {
+/**
+ * Resolve the shared TLS policy; any unsafe/unsupported value fails closed.
+ * Resolve the exact CLI client identity and arguments eagerly so an
+ * unidentified/unavailable client fails here, inside the RestoreSafetyError
+ * boundary, before any restore preparation, probe, or import.
+ */
+export function resolveRestoreTlsPolicy(env = process.env, options = {}) {
   try {
-    return resolveDbTlsPolicy(env);
+    const policy = resolveDbTlsPolicy(env, options);
+    const cliClient = policy.cliClient;
+    const cliArgs = policy.cliArgs;
+    return { ...policy, cliClient, cliArgs };
   } catch (error) {
     throw new RestoreSafetyError(
       `Database TLS policy is not safe for restore: ${error?.message ?? String(error)}`,
@@ -2976,7 +3032,6 @@ export async function restoreFromBackup(options) {
     dbConfig,
     spawnImpl,
     dryRun = false,
-    tlsCliArgs,
     probeRunner,
     env = process.env,
     allowEventSchedulerRisk = false,
@@ -2984,11 +3039,19 @@ export async function restoreFromBackup(options) {
     stderr = (line) => console.error(line),
   } = options;
 
+  const explicitClient = resolveExplicitMysqlClient(options);
   if (dryRun) return { dryRun: true };
 
-  const resolvedTlsCliArgs = Array.isArray(tlsCliArgs)
-    ? tlsCliArgs
-    : resolveRestoreTlsPolicy(env).cliArgs;
+  let resolvedTlsCliArgs;
+  let resolvedMysqlBin;
+  if (explicitClient) {
+    resolvedTlsCliArgs = explicitClient.tlsCliArgs;
+    resolvedMysqlBin = explicitClient.mysqlBin;
+  } else {
+    const tlsPolicy = resolveRestoreTlsPolicy(env);
+    resolvedTlsCliArgs = tlsPolicy.cliArgs;
+    resolvedMysqlBin = tlsPolicy.cliClient.executable;
+  }
 
   const spool = await prepareSpool({ filePath, format, key, spoolBaseDir, maxSpoolBytes });
   let preserveSpool = false;
@@ -2998,6 +3061,7 @@ export async function restoreFromBackup(options) {
       database,
       dbConfig,
       tlsCliArgs: resolvedTlsCliArgs,
+      mysqlBin: resolvedMysqlBin,
       probeRunner,
       spawnImpl,
       env,
@@ -3017,6 +3081,7 @@ export async function restoreFromBackup(options) {
       dbConfig,
       spawnImpl,
       tlsCliArgs: resolvedTlsCliArgs,
+      mysqlBin: resolvedMysqlBin,
     });
     return { spoolDir: spool.spoolDir, spoolBytes: spool.spoolBytes, objects: spool.objects };
   } catch (error) {
@@ -3188,6 +3253,7 @@ export async function main(argv, options = {}) {
     dbConfig,
     env,
     tlsCliArgs: tlsPolicy.cliArgs,
+    mysqlBin: tlsPolicy.cliClient.executable,
     probeRunner: options.probeRunner,
     allowEventSchedulerRisk: parsed.allowEventSchedulerRisk,
     allowTriggerCreateWithBinlog: parsed.allowTriggerCreateWithBinlog,

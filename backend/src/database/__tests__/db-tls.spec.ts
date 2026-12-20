@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
   DATABASE_ENVIRONMENTS,
@@ -12,7 +12,9 @@ import {
   DbTlsPolicyError,
   classifyDatabaseEnvironment,
   describeDbTlsPolicy,
+  detectCliClientKind,
   isLocalDatabaseEnvironment,
+  resolveCliClient,
   resolveDbTlsPolicy,
 } from '../../../scripts/db-tls.js';
 
@@ -92,7 +94,7 @@ describe('environment classification', () => {
 // ── modes ────────────────────────────────────────────────────────────────────
 describe('disable mode', () => {
   it('is the compatibility default for the explicit local environment', () => {
-    const policy = resolveDbTlsPolicy({ ...LOCAL_ENV });
+    const policy = resolveDbTlsPolicy({ ...LOCAL_ENV }, { cliClientKind: 'mariadb' });
     expect(policy.mode).toBe('disable');
     expect(policy.environment).toBe('local');
     expect(policy.local).toBe(true);
@@ -102,11 +104,24 @@ describe('disable mode', () => {
   });
 
   it('is selectable explicitly and maps to plaintext in both runtimes', () => {
-    const policy = resolveDbTlsPolicy({ ...LOCAL_ENV, DB_TLS_MODE: 'disable' });
+    const policy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mariadb' },
+    );
     expect(policy.mode).toBe('disable');
     expect(policy.mysql2).not.toHaveProperty('ssl');
     expect(policy.cliArgs).toEqual(['--skip-ssl']);
     expect(describeDbTlsPolicy(policy)).toContain('plaintext');
+  });
+
+  it('maps MySQL 8 disable CLI flags while preserving mysql2 plaintext', () => {
+    const policy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mysql' },
+    );
+    expect(policy.mode).toBe('disable');
+    expect(policy.mysql2).not.toHaveProperty('ssl');
+    expect(policy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
   });
 
   it('warns loudly (but does not fail) when explicitly selected outside local', () => {
@@ -325,7 +340,7 @@ describe('secret hygiene', () => {
 // ── CLI / mysql2 / shell agreement ───────────────────────────────────────────
 describe('CLI and mysql2 agreement', () => {
   const expected = {
-    disable: { cli: ['--skip-ssl'], ssl: undefined },
+    disable: { cli: ['--ssl-mode=DISABLED'], ssl: undefined },
     require: {
       cli: ['--ssl', '--skip-ssl-verify-server-cert'],
       ssl: { rejectUnauthorized: false },
@@ -338,11 +353,14 @@ describe('CLI and mysql2 agreement', () => {
 
   for (const mode of DB_TLS_MODES) {
     it(`maps ${mode} to the documented CLI flags and mysql2 options`, () => {
-      const policy = resolveDbTlsPolicy({
-        ...PROD_ENV,
-        DB_TLS_MODE: mode,
-        ...(mode === 'verify-ca' ? { DB_TLS_CA_PATH: FIXTURE_CA } : {}),
-      });
+      const policy = resolveDbTlsPolicy(
+        {
+          ...PROD_ENV,
+          DB_TLS_MODE: mode,
+          ...(mode === 'verify-ca' ? { DB_TLS_CA_PATH: FIXTURE_CA } : {}),
+        },
+        mode === 'disable' ? { cliClientKind: 'mysql' } : {},
+      );
       expect(policy.cliArgs).toEqual(expected[mode].cli);
       if (expected[mode].ssl === undefined) {
         expect(policy.mysql2).not.toHaveProperty('ssl');
@@ -354,22 +372,52 @@ describe('CLI and mysql2 agreement', () => {
 
   const bash = findBash();
 
-  const agreementCases: Array<{ name: string; env: NodeJS.ProcessEnv }> = [
-    { name: 'explicit local', env: { COURTZON_MIGRATION_ENV: 'local' } },
-    { name: 'explicit local + disable', env: { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' } },
-    { name: 'padded local + padded mode', env: { COURTZON_MIGRATION_ENV: ' LOCAL ', DB_TLS_MODE: ' disAble ' } },
-    { name: 'NODE_ENV=test + require', env: { NODE_ENV: 'test', DB_TLS_MODE: 'require' } },
-    { name: 'production + require', env: { COURTZON_MIGRATION_ENV: 'production', DB_TLS_MODE: 'require' } },
+  const agreementCases: Array<{
+    name: string;
+    env: NodeJS.ProcessEnv;
+    shellMock: ShellClientMock;
+    cliClientKind?: 'mysql' | 'mariadb';
+  }> = [
+    {
+      name: 'explicit local default disable (MariaDB)',
+      env: { COURTZON_MIGRATION_ENV: 'local' },
+      shellMock: 'mariadb',
+      cliClientKind: 'mariadb',
+    },
+    {
+      name: 'explicit local + disable (MySQL 8)',
+      env: { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      shellMock: 'mysql',
+      cliClientKind: 'mysql',
+    },
+    {
+      name: 'explicit local + disable (MariaDB)',
+      env: { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      shellMock: 'mariadb',
+      cliClientKind: 'mariadb',
+    },
+    {
+      name: 'padded local + padded mode (MariaDB)',
+      env: { COURTZON_MIGRATION_ENV: ' LOCAL ', DB_TLS_MODE: ' disAble ' },
+      shellMock: 'mariadb',
+      cliClientKind: 'mariadb',
+    },
+    { name: 'NODE_ENV=test + require', env: { NODE_ENV: 'test', DB_TLS_MODE: 'require' }, shellMock: 'mariadb' },
+    { name: 'production + require', env: { COURTZON_MIGRATION_ENV: 'production', DB_TLS_MODE: 'require' }, shellMock: 'mariadb' },
     {
       name: 'unknown + verify-ca',
       env: { DB_TLS_MODE: 'verify-ca', DB_TLS_CA_PATH: FIXTURE_CA },
+      shellMock: 'mariadb',
     },
   ];
 
   for (const testCase of agreementCases) {
     it.skipIf(!bash)(`shell and Node agree: ${testCase.name}`, () => {
-      const shell = runShellPolicy(bash as string, testCase.env);
-      const policy = resolveDbTlsPolicy(testCase.env);
+      const shell = runShellPolicy(bash as string, testCase.env, testCase.shellMock);
+      const policy = resolveDbTlsPolicy(
+        testCase.env,
+        testCase.cliClientKind ? { cliClientKind: testCase.cliClientKind } : {},
+      );
 
       expect(shell.status).toBe(0);
       expect(shell.mode).toBe(policy.mode);
@@ -392,6 +440,301 @@ describe('CLI and mysql2 agreement', () => {
     expect(() => resolveDbTlsPolicy({})).toThrow(/cannot be classified/);
   });
 });
+
+describe('Node client-aware CLI policy', () => {
+  const SECRET = 'sup3r-secret-cli-password';
+  type ProbeResult = { status: number | null; stdout: string; stderr: string; error?: Error };
+  const ok = (stdout: string, status = 0): ProbeResult => ({ status, stdout, stderr: '' });
+
+  it('detects MySQL 8 and MariaDB from --version output only', () => {
+    const mysqlProbe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MYSQL8_VERSION),
+    );
+    expect(detectCliClientKind({ spawnSyncImpl: mysqlProbe })).toBe('mysql');
+    expect(mysqlProbe).toHaveBeenCalledTimes(1);
+    expect(mysqlProbe.mock.calls[0][0]).toBe('mysql');
+    expect(mysqlProbe.mock.calls[0][1]).toEqual(['--version']);
+
+    const mariaProbe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MARIADB_VERSION),
+    );
+    expect(detectCliClientKind({ spawnSyncImpl: mariaProbe })).toBe('mariadb');
+    expect(mariaProbe.mock.calls[0][1]).toEqual(['--version']);
+  });
+
+  it('does not classify legacy MySQL Distrib output as MariaDB', () => {
+    const probe = vi.fn(() => ok(SHELL_MYSQL_LEGACY_VERSION));
+    expect(detectCliClientKind({ spawnSyncImpl: probe })).toBe('mysql');
+  });
+
+  it('falls back to mariadb after a missing or failed mysql probe', () => {
+    const missingThenMaria = vi.fn((command: string) =>
+      command === 'mysql'
+        ? { status: null, error: new Error('ENOENT'), stdout: '', stderr: '' }
+        : ok(SHELL_MARIADB_VERSION),
+    );
+    expect(detectCliClientKind({ spawnSyncImpl: missingThenMaria })).toBe('mariadb');
+    expect(missingThenMaria.mock.calls.map((call) => call[0])).toEqual(['mysql', 'mariadb']);
+
+    const failedThenMaria = vi.fn((command: string) =>
+      command === 'mysql' ? ok('mysql: unrecognized', 2) : ok(SHELL_MARIADB_VERSION),
+    );
+    expect(detectCliClientKind({ spawnSyncImpl: failedThenMaria })).toBe('mariadb');
+  });
+
+  it('returns unknown when every candidate is unavailable or unrecognized', () => {
+    const probe = vi.fn(() => ok('mystery-client 1.0'));
+    expect(detectCliClientKind({ spawnSyncImpl: probe })).toBe('unknown');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('never passes credentials or secret environment to the version probe', () => {
+    const probe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MYSQL8_VERSION),
+    );
+    const env = { ...process.env, DB_PASSWORD: SECRET, MYSQL_PWD: SECRET };
+    expect(detectCliClientKind({ env, spawnSyncImpl: probe })).toBe('mysql');
+    const [command, args, options] = probe.mock.calls[0] as [
+      string,
+      string[],
+      { env?: Record<string, string> },
+    ];
+    expect(command).toBe('mysql');
+    expect(args).toEqual(['--version']);
+    expect(options.env?.DB_PASSWORD).toBeUndefined();
+    expect(options.env?.MYSQL_PWD).toBeUndefined();
+    expect(JSON.stringify(probe.mock.calls)).not.toContain(SECRET);
+  });
+
+  it('returns the exact inspected executable path including spaces', () => {
+    const mysqlPath = '/tmp/MySQL Client 8/bin/mysql';
+    const mariaPath = '/tmp/MariaDB Client 10/bin/mariadb';
+    const probe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MYSQL8_VERSION),
+    );
+    expect(resolveCliClient({ candidates: [mysqlPath, mariaPath], spawnSyncImpl: probe }))
+      .toEqual({ kind: 'mysql', executable: mysqlPath });
+    expect(probe.mock.calls[0][0]).toBe(mysqlPath);
+
+    const probeFallback = vi.fn((command: string) =>
+      command === mysqlPath
+        ? { status: 2, stdout: 'mysql: unrecognized', stderr: '' }
+        : ok(SHELL_MARIADB_VERSION),
+    );
+    expect(resolveCliClient({
+      candidates: [mysqlPath, mariaPath],
+      spawnSyncImpl: probeFallback,
+    })).toEqual({ kind: 'mariadb', executable: mariaPath });
+    expect(probeFallback.mock.calls.map((call) => call[0])).toEqual([mysqlPath, mariaPath]);
+  });
+
+  it('returns unknown/null when every candidate fails or is unrecognized', () => {
+    const probe = vi.fn(() => ({ status: 127, stdout: '', stderr: 'missing' }));
+    expect(resolveCliClient({ spawnSyncImpl: probe }))
+      .toEqual({ kind: 'unknown', executable: null });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains the exact executable and derives disable args from the same verified kind', () => {
+    const executable = '/tmp/MySQL Client 8/bin/mysql';
+    const policy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { cliClient: { kind: 'mysql', executable } },
+    );
+    expect(policy.cliClient).toEqual({ kind: 'mysql', executable });
+    expect(policy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+  });
+
+  it('maps disable CLI args per client while preserving mysql2 options', () => {
+    const mysqlPolicy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mysql' },
+    );
+    expect(mysqlPolicy.cliClient).toEqual({ kind: 'mysql', executable: 'mysql' });
+    expect(mysqlPolicy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+    expect(mysqlPolicy.mysql2).not.toHaveProperty('ssl');
+
+    const mariaPolicy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mariadb' },
+    );
+    expect(mariaPolicy.cliClient).toEqual({ kind: 'mariadb', executable: 'mariadb' });
+    expect(mariaPolicy.cliArgs).toEqual(['--skip-ssl']);
+    expect(mariaPolicy.mysql2).not.toHaveProperty('ssl');
+  });
+
+  it('keeps mysql2-only use lazy and fails closed only when CLI policy is requested', () => {
+    const probe = vi.fn(() => ok('mystery-client 1.0'));
+    const policy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+      { spawnSyncImpl: probe, cliClientCandidates: ['mysql', 'mariadb'] },
+    );
+    expect(probe).not.toHaveBeenCalled();
+    expect(policy.mysql2).not.toHaveProperty('ssl');
+    expect(() => policy.cliArgs).toThrow(DbTlsPolicyError);
+    expect(() => policy.cliArgs).toThrow(/could not be identified/);
+    expect(() => policy.cliClient).toThrow(/could not be identified/);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed for disable with an unidentified client without leaking secrets', () => {
+    const policy = resolveDbTlsPolicy(
+      { ...LOCAL_ENV, DB_TLS_MODE: 'disable', DB_PASSWORD: SECRET },
+      { cliClientKind: 'unknown' },
+    );
+    try {
+      void policy.cliArgs;
+      throw new Error('expected cliArgs to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DbTlsPolicyError);
+      expect(String((error as Error).message)).toMatch(/could not be identified/);
+      expect(String((error as Error).message)).not.toContain(SECRET);
+    }
+  });
+
+  it('does not probe a CLI client just to obtain require or verify-ca cliArgs', () => {
+    const probe = vi.fn(() => {
+      throw new Error('must not probe');
+    });
+    const requirePolicy = resolveDbTlsPolicy(
+      { ...PROD_ENV, DB_TLS_MODE: 'require' },
+      { spawnSyncImpl: probe },
+    );
+    expect(requirePolicy.cliArgs).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
+    expect(requirePolicy.mysql2.ssl).toEqual({ rejectUnauthorized: false });
+
+    const verifyPolicy = resolveDbTlsPolicy(
+      { ...PROD_ENV, DB_TLS_MODE: 'verify-ca', DB_TLS_CA_PATH: FIXTURE_CA },
+      { spawnSyncImpl: probe },
+    );
+    expect(verifyPolicy.cliArgs).toEqual([
+      '--ssl',
+      `--ssl-ca=${FIXTURE_CA}`,
+      '--ssl-verify-server-cert',
+    ]);
+    expect(verifyPolicy.mysql2.ssl).toMatchObject({
+      rejectUnauthorized: true,
+      verifyIdentity: true,
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('resolves executable identity for require and verify-ca without changing CLI args', () => {
+    const probe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MYSQL8_VERSION),
+    );
+    const requirePolicy = resolveDbTlsPolicy(
+      { ...PROD_ENV, DB_TLS_MODE: 'require' },
+      { spawnSyncImpl: probe },
+    );
+    expect(requirePolicy.cliArgs).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
+    expect(probe).not.toHaveBeenCalled();
+    expect(requirePolicy.cliClient).toEqual({ kind: 'mysql', executable: 'mysql' });
+    expect(requirePolicy.cliArgs).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    const verifyProbe = vi.fn(
+      (_command: string, _args: readonly string[], _options: Record<string, unknown>) =>
+        ok(SHELL_MARIADB_VERSION),
+    );
+    const verifyPolicy = resolveDbTlsPolicy(
+      { ...PROD_ENV, DB_TLS_MODE: 'verify-ca', DB_TLS_CA_PATH: FIXTURE_CA },
+      { spawnSyncImpl: verifyProbe },
+    );
+    expect(verifyPolicy.cliClient).toEqual({ kind: 'mariadb', executable: 'mysql' });
+    expect(verifyPolicy.cliArgs).toEqual([
+      '--ssl',
+      `--ssl-ca=${FIXTURE_CA}`,
+      '--ssl-verify-server-cert',
+    ]);
+    expect(verifyProbe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('shell client-aware disable option', () => {
+  const bash = findBash();
+  const successCases: Array<{ name: string; mock: ShellClientMock; expected: string }> = [
+    { name: 'MySQL 8 client', mock: 'mysql', expected: '--ssl-mode=DISABLED' },
+    { name: 'MariaDB client', mock: 'mariadb', expected: '--skip-ssl' },
+    { name: 'legacy MySQL output with Distrib', mock: 'legacy-mysql', expected: '--ssl-mode=DISABLED' },
+    { name: 'unidentified mysql with mariadb fallback', mock: 'unknown-then-mariadb', expected: '--skip-ssl' },
+    { name: 'failed mysql probe with mariadb fallback', mock: 'probe-fails-then-mariadb', expected: '--skip-ssl' },
+    { name: 'mariadb-only binary', mock: 'mariadb-only', expected: '--skip-ssl' },
+  ];
+
+  for (const testCase of successCases) {
+    it.skipIf(!bash)(`${testCase.name} + disable selects ${testCase.expected}`, () => {
+      const shell = runShellPolicy(
+        bash as string,
+        { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+        testCase.mock,
+      );
+      expect(shell.status).toBe(0);
+      expect(shell.mode).toBe('disable');
+      expect(shell.args).toBe(testCase.expected);
+    });
+  }
+
+  const failureCases: Array<{ name: string; mock: ShellClientMock }> = [
+    { name: 'unknown client output', mock: 'unknown' },
+    { name: 'failed client version probe', mock: 'probe-fails' },
+    { name: 'missing client binaries', mock: 'missing-client' },
+  ];
+
+  for (const testCase of failureCases) {
+    it.skipIf(!bash)(`${testCase.name} + disable fails closed`, () => {
+      const shell = runShellPolicy(
+        bash as string,
+        { ...LOCAL_ENV, DB_TLS_MODE: 'disable' },
+        testCase.mock,
+      );
+      expect(shell.status).not.toBe(0);
+    });
+  }
+
+  it.skipIf(!bash)('MySQL 8 client preserves require and verify-ca flags', () => {
+    const requireShell = runShellPolicy(
+      bash as string,
+      { ...PROD_ENV, DB_TLS_MODE: 'require' },
+      'mysql',
+    );
+    expect(requireShell.status).toBe(0);
+    expect(requireShell.args).toBe('--ssl --skip-ssl-verify-server-cert');
+
+    const verifyShell = runShellPolicy(
+      bash as string,
+      { ...PROD_ENV, DB_TLS_MODE: 'verify-ca', DB_TLS_CA_PATH: FIXTURE_CA },
+      'mysql',
+    );
+    expect(verifyShell.status).toBe(0);
+    expect(verifyShell.args).toBe(
+      `--ssl --ssl-ca=${FIXTURE_CA} --ssl-verify-server-cert`,
+    );
+  });
+});
+
+const SHELL_MYSQL8_VERSION =
+  'mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))';
+const SHELL_MYSQL_LEGACY_VERSION =
+  'mysql  Ver 14.14 Distrib 5.7.44, for Linux (x86_64) using EditLine wrapper';
+const SHELL_MARIADB_VERSION =
+  'mysql  Ver 15.1 Distrib 10.11.13-MariaDB, for debian-linux-gnu (x86_64) using EditLine wrapper';
+
+type ShellClientMock =
+  | 'mariadb'
+  | 'mysql'
+  | 'legacy-mysql'
+  | 'unknown'
+  | 'probe-fails'
+  | 'mariadb-only'
+  | 'unknown-then-mariadb'
+  | 'probe-fails-then-mariadb'
+  | 'missing-client';
 
 type ShellPolicyResult = {
   status: number;
@@ -419,8 +762,72 @@ function buildPolicyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...isolated, ...env };
 }
 
-function runShellPolicy(bash: string, env: NodeJS.ProcessEnv): ShellPolicyResult {
+/**
+ * Run the real shell policy with a deterministic CLI mock. Defaults to MariaDB
+ * so the existing shell/Node agreement cases (Node cliArgs use --skip-ssl)
+ * remain valid; client-aware cases pass an explicit mock.
+ */
+function buildShellMockFiles(
+  clientMock: ShellClientMock,
+): { hasMysql: number; hasMariadb: number; mysqlScript: string; mariadbScript: string } {
+  const success = (version: string) => `#!/bin/sh\nprintf '%s\\n' '${version}'\nexit 0\n`;
+  const fail = () => '#!/bin/sh\nexit 127\n';
+  const mysql8 = success(SHELL_MYSQL8_VERSION);
+  const legacy = success(SHELL_MYSQL_LEGACY_VERSION);
+  const maria = success(SHELL_MARIADB_VERSION);
+  const unknown = success('mystery-client 1.0');
+  switch (clientMock) {
+    case 'mysql':
+      return { hasMysql: 1, hasMariadb: 0, mysqlScript: mysql8, mariadbScript: maria };
+    case 'mariadb':
+      return { hasMysql: 1, hasMariadb: 0, mysqlScript: maria, mariadbScript: maria };
+    case 'legacy-mysql':
+      return { hasMysql: 1, hasMariadb: 0, mysqlScript: legacy, mariadbScript: maria };
+    case 'unknown':
+      return { hasMysql: 1, hasMariadb: 0, mysqlScript: unknown, mariadbScript: maria };
+    case 'probe-fails':
+      return { hasMysql: 1, hasMariadb: 0, mysqlScript: fail(), mariadbScript: maria };
+    case 'mariadb-only':
+      return { hasMysql: 0, hasMariadb: 1, mysqlScript: mysql8, mariadbScript: maria };
+    case 'unknown-then-mariadb':
+      return { hasMysql: 1, hasMariadb: 1, mysqlScript: unknown, mariadbScript: maria };
+    case 'probe-fails-then-mariadb':
+      return { hasMysql: 1, hasMariadb: 1, mysqlScript: fail(), mariadbScript: maria };
+    case 'missing-client':
+      return { hasMysql: 0, hasMariadb: 0, mysqlScript: mysql8, mariadbScript: maria };
+  }
+}
+
+function buildShellClientMockScript(
+  config: ReturnType<typeof buildShellMockFiles>,
+): string {
+  return [
+    `MOCK_HAS_MYSQL=${config.hasMysql}`,
+    `MOCK_HAS_MARIADB=${config.hasMariadb}`,
+    'command() {',
+    '  if [ "$1" = "-v" ] && [ "$2" = "mysql" ]; then [ "$MOCK_HAS_MYSQL" = "1" ] && { printf "%s\\n" "$MOCK_MYSQL_SCRIPT"; return 0; }; return 1; fi',
+    '  if [ "$1" = "-v" ] && [ "$2" = "mariadb" ]; then [ "$MOCK_HAS_MARIADB" = "1" ] && { printf "%s\\n" "$MOCK_MARIADB_SCRIPT"; return 0; }; return 1; fi',
+    '  builtin command "$@"',
+    '}',
+  ].join('\n');
+}
+
+function runShellPolicy(
+  bash: string,
+  env: NodeJS.ProcessEnv,
+  clientMock: ShellClientMock = 'mariadb',
+): ShellPolicyResult {
+  const mockDir = mkdtempSync(join(tmpdir(), 'cz-dbtls-shell-'));
+  const mockConfig = buildShellMockFiles(clientMock);
+  const mysqlPath = join(mockDir, 'mysql');
+  const mariadbPath = join(mockDir, 'mariadb');
+  writeFileSync(mysqlPath, mockConfig.mysqlScript);
+  writeFileSync(mariadbPath, mockConfig.mariadbScript);
   const script = [
+    'MOCK_MYSQL_SCRIPT="$2"',
+    'MOCK_MARIADB_SCRIPT="$3"',
+    'chmod +x "$MOCK_MYSQL_SCRIPT" "$MOCK_MARIADB_SCRIPT"',
+    buildShellClientMockScript(mockConfig),
     '. "$1" || exit 2',
     'if db_tls_resolve 2>/dev/null; then',
     '  printf "%s|%s|%s" "$DB_TLS_MODE_RESOLVED" "$DB_TLS_CLI_ARGS" "$DB_TLS_ENVIRONMENT"',
@@ -430,10 +837,26 @@ function runShellPolicy(bash: string, env: NodeJS.ProcessEnv): ShellPolicyResult
     'fi',
   ].join('\n');
 
-  const result = spawnSync(bash, ['-c', script, 'db-tls-test', SHELL_LIB.replace(/\\/g, '/')], {
-    env: buildPolicyEnv(env),
-    encoding: 'utf8',
-  });
+  let result;
+  try {
+    result = spawnSync(
+      bash,
+      [
+        '-c',
+        script,
+        'db-tls-test',
+        SHELL_LIB.replace(/\\/g, '/'),
+        mysqlPath.replace(/\\/g, '/'),
+        mariadbPath.replace(/\\/g, '/'),
+      ],
+      {
+        env: buildPolicyEnv(env),
+        encoding: 'utf8',
+      },
+    );
+  } finally {
+    rmSync(mockDir, { recursive: true, force: true });
+  }
 
   const [mode = '', args = '', environment = ''] = (result.stdout || '').trim().split('|');
   return { status: result.status ?? 1, mode, args, environment };

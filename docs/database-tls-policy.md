@@ -5,23 +5,42 @@ connection. The policy is defined in exactly two cooperating files:
 
 | Runtime | File | Consumed by |
 |---|---|---|
-| Shell / MariaDB CLI | `backend/scripts/db-tls.sh` | `backend/docker-entrypoint.sh`, `scripts/migrate.sh`, `scripts/seed.sh` |
-| Node / `mysql2` | `backend/scripts/db-tls.js` | `backend/src/database/mysql.ts`, `backend/scripts/migrate.js`, `backend/scripts/sync-role-permissions.mjs` |
+| Shell / MySQL-compatible CLI | `backend/scripts/db-tls.sh` | `backend/docker-entrypoint.sh`, `scripts/migrate.sh`, `scripts/seed.sh` |
+| Node / `mysql2` + CLI policy | `backend/scripts/db-tls.js` | `backend/src/database/mysql.ts`, `backend/scripts/migrate.js`, `backend/scripts/sync-role-permissions.mjs`, `backend/scripts/restore.js`, `backend/src/infrastructure/backup/backup.service.ts` |
 
-Both implement the identical mode table. Change them together, and change
-`scripts/tests/db-tls.test.sh` + `backend/src/database/__tests__/db-tls.spec.ts`
-with them.
+Both implement the same mode table and client-aware CLI policy. Change them
+together, and change `scripts/tests/db-tls.test.sh` +
+`backend/src/database/__tests__/db-tls.spec.ts` with them.
 
 ## Modes
 
 | `DB_TLS_MODE` | CLI flags | `mysql2` option | Encrypted | Server cert verified | Identity (hostname) verified |
 |---|---|---|---|---|---|
-| `disable` | `--skip-ssl` | (no `ssl` key) | No | No | No |
+| `disable` | MySQL 8+: `--ssl-mode=DISABLED`; MariaDB: `--skip-ssl`; unknown: fail closed | (no `ssl` key) | No | No | No |
 | `require` | `--ssl --skip-ssl-verify-server-cert` | `{ ssl: { rejectUnauthorized: false } }` | Yes | No | No |
 | `verify-ca` | `--ssl --ssl-ca=$DB_TLS_CA_PATH --ssl-verify-server-cert` | `{ ssl: { ca: [pem], rejectUnauthorized: true, verifyIdentity: true } }` | Yes | Yes | Yes |
 
 Notes:
 
+- **`mysql2` options are not MySQL CLI arguments.** The `mysql2` table above
+  is unchanged by client-aware CLI selection: `disable` still omits `ssl`,
+  `require` still sets only `rejectUnauthorized: false`, and `verify-ca` still
+  sets the CA, `rejectUnauthorized: true` and `verifyIdentity: true`.
+- **Client-aware CLI flags for `disable`:** MySQL 8+ clients reject
+  `--skip-ssl` and need `--ssl-mode=DISABLED`; MariaDB clients continue to use
+  `--skip-ssl`. `require` and `verify-ca` CLI flags are identical for both
+  client families.
+- **Client detection:** CLI consumers identify the client family by executing
+  only `<client> --version` (never a database connection and never with
+  credentials in the arguments). Output containing `MariaDB` identifies
+  MariaDB; otherwise output containing `mysql` identifies MySQL. `Distrib`
+  alone is **not** a MariaDB marker (legacy MySQL version strings can include
+  it). `mysql` is probed first, then `mariadb` when `mysql` is missing, its
+  probe fails, or its output is unrecognized. The dump client probes
+  `mysqldump`. An unidentified or unavailable client fails closed for
+  `disable` with an actionable diagnostic instead of passing an unverified
+  option. `require` and `verify-ca` do not depend on client-specific flags,
+  but still resolve an identifiable client executable before CLI execution.
 - `require` **must not** be described as secure transport. It encrypts the
   session but accepts any certificate, so an active man-in-the-middle can
   terminate TLS and read the plaintext. Use it only to stop passive sniffing on
@@ -143,10 +162,15 @@ DB_TLS_CA_PATH=/certs/mysql-ca.pem
   with hard-coded local targets. They are operator tools, not runtime paths, and
   are not yet wired to this policy. Do not use them against a production
   database. The **canonical seed engine is wired**: `node backend/scripts/seed.js`
-  → `scripts/seed.sh` sources `db-tls.sh` and uses exactly the same flags as the
-  migration runner (`disable` → `--skip-ssl`, `require` → `--ssl
-  --skip-ssl-verify-server-cert`, `verify-ca` → `--ssl --ssl-ca=… 
-  --ssl-verify-server-cert`).
+  → `scripts/seed.sh` sources `db-tls.sh` and uses the same client-aware CLI
+  policy as the migration runner (`disable` → client-aware: MySQL 8+
+  `--ssl-mode=DISABLED`, MariaDB `--skip-ssl`, unidentified client fails
+  closed; `require` → `--ssl --skip-ssl-verify-server-cert`; `verify-ca` →
+  `--ssl --ssl-ca=… --ssl-verify-server-cert`).
 - The integration-test harness (`src/tests/**`) creates pools directly against
   Testcontainers; it inherits `NODE_ENV=test` (local → `disable`).
+- Standalone backup scripts (`backend/scripts/backup.js`,
+  `backend/scripts/backup.sh`, `scripts/backup.sh`, `scripts/backup-cron.sh`)
+  are not part of this client-aware CLI policy remediation and were not
+  migrated to it.
 - Redis is out of scope; this policy covers MySQL only.

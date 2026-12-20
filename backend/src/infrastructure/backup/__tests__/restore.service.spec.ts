@@ -29,6 +29,7 @@ import * as restore from '../../../../scripts/restore.js';
 const KEY_HEX = 'a'.repeat(64);
 const KEY = Buffer.from(KEY_HEX, 'hex');
 const DB_CONFIG = { host: '127.0.0.1', port: '3306', user: 'tester', password: 'top-secret' };
+const EXPLICIT_MYSQL_BIN = '/tmp/MySQL Client 8/bin/mysql';
 
 /** Safe probe output: scheduler off, no binary logging, target exists, no events. */
 const SAFE_PROBE_OUTPUT = [
@@ -854,6 +855,8 @@ describe('DEFINER guard', () => {
         database: restore.DEFAULT_TARGET_DB,
         dbConfig: DB_CONFIG,
         spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin: EXPLICIT_MYSQL_BIN,
       }),
     ).rejects.toThrow(/DEFINER metadata/);
 
@@ -876,6 +879,8 @@ describe('DEFINER guard', () => {
         database: restore.DEFAULT_TARGET_DB,
         dbConfig: DB_CONFIG,
         spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin: EXPLICIT_MYSQL_BIN,
       }),
     ).rejects.toThrow(/DEFINER metadata/);
 
@@ -1112,6 +1117,8 @@ describe('restoreFromBackup', () => {
         database: restore.DEFAULT_TARGET_DB,
         dbConfig: DB_CONFIG,
         spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin: EXPLICIT_MYSQL_BIN,
       }),
     ).rejects.toThrow(/authentication failed/);
 
@@ -1134,6 +1141,8 @@ describe('restoreFromBackup', () => {
         database: restore.DEFAULT_TARGET_DB,
         dbConfig: DB_CONFIG,
         spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin: EXPLICIT_MYSQL_BIN,
       }),
     ).rejects.toThrow(/decompression failed/);
 
@@ -1151,6 +1160,8 @@ describe('restoreFromBackup', () => {
       database: restore.DEFAULT_TARGET_DB,
       dbConfig: DB_CONFIG,
       spawnImpl,
+      tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
     });
   }
 
@@ -1196,6 +1207,7 @@ describe('restoreFromBackup', () => {
       dbConfig: DB_CONFIG,
       spawnImpl,
       tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       probeRunner: async () => SAFE_PROBE_OUTPUT,
     });
 
@@ -1269,11 +1281,70 @@ describe('restore TLS policy', () => {
   });
 
   it('reuses the shared MariaDB argument table for require', () => {
-    const policy = restore.resolveRestoreTlsPolicy({
-      COURTZON_MIGRATION_ENV: 'production',
-      DB_TLS_MODE: 'require',
-    });
+    const policy = restore.resolveRestoreTlsPolicy(
+      {
+        COURTZON_MIGRATION_ENV: 'production',
+        DB_TLS_MODE: 'require',
+      },
+      { cliClientKind: 'mariadb' },
+    );
+    expect(policy.cliClient).toEqual({ kind: 'mariadb', executable: 'mariadb' });
     expect(policy.cliArgs).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
+  });
+
+  it('resolves client-aware disable flags for MySQL 8 and MariaDB', () => {
+    const mysqlPolicy = restore.resolveRestoreTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mysql' },
+    );
+    expect(mysqlPolicy.cliClient).toEqual({ kind: 'mysql', executable: 'mysql' });
+    expect(mysqlPolicy.cliArgs).toEqual(['--ssl-mode=DISABLED']);
+    expect(mysqlPolicy.mysql2).not.toHaveProperty('ssl');
+
+    const mariaPolicy = restore.resolveRestoreTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientKind: 'mariadb' },
+    );
+    expect(mariaPolicy.cliClient).toEqual({ kind: 'mariadb', executable: 'mariadb' });
+    expect(mariaPolicy.cliArgs).toEqual(['--skip-ssl']);
+    expect(mariaPolicy.mysql2).not.toHaveProperty('ssl');
+  });
+
+  it('retains the exact executable path with spaces and resolves fallback consistently', () => {
+    const mysqlPath = '/tmp/MySQL Client 8/bin/mysql';
+    const mariaPath = '/tmp/MariaDB Client 10/bin/mariadb';
+    const probe = vi.fn((command: string) =>
+      command === mysqlPath
+        ? { status: 2, stdout: 'mysql: unrecognized', stderr: '' }
+        : {
+            status: 0,
+            stdout: 'mariadb  Ver 15.1 Distrib 10.11.13-MariaDB, for debian-linux-gnu (x86_64)',
+            stderr: '',
+          },
+    );
+    const policy = restore.resolveRestoreTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClientCandidates: [mysqlPath, mariaPath], spawnSyncImpl: probe },
+    );
+    expect(policy.cliClient).toEqual({ kind: 'mariadb', executable: mariaPath });
+    expect(policy.cliArgs).toEqual(['--skip-ssl']);
+    expect(probe.mock.calls.map((call) => call[0])).toEqual([mysqlPath, mariaPath]);
+  });
+
+  it('fails closed for disable when the CLI client is unidentified', () => {
+    const secret = 'restore-secret-password-value';
+    try {
+      restore.resolveRestoreTlsPolicy(
+        { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable', DB_PASSWORD: secret },
+        { cliClientKind: 'unknown' },
+      );
+      throw new Error('expected resolveRestoreTlsPolicy to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(restore.RestoreSafetyError);
+      expect(String((error as Error).message)).toMatch(/TLS policy is not safe for restore/);
+      expect(String((error as Error).message)).toMatch(/could not be identified/);
+      expect(String((error as Error).message)).not.toContain(secret);
+    }
   });
 
   it('never falls back to plaintext in an unclassified environment', () => {
@@ -1291,11 +1362,39 @@ describe('restore TLS policy', () => {
       dbConfig: DB_CONFIG,
       spawnImpl,
       tlsCliArgs: ['--ssl', '--skip-ssl-verify-server-cert'],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
     });
 
-    const [, args] = spawnImpl.mock.calls[0] as [string, string[]];
+    const [command, args] = spawnImpl.mock.calls[0] as [string, string[]];
+    expect(command).toBe(EXPLICIT_MYSQL_BIN);
     expect(args).toContain('--ssl');
     expect(args).toContain('--skip-ssl-verify-server-cert');
+    expect(args.join(' ')).not.toContain(DB_CONFIG.password);
+  });
+
+  it('passes resolved disable TLS arguments and executable to the import client', async () => {
+    const spoolPath = join(workDir, 'tls-disable-import-spool.sql');
+    writeFileSync(spoolPath, 'SELECT 1;\n');
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    const mysqlBin = '/tmp/MySQL Client 8/bin/mysql';
+    const policy = restore.resolveRestoreTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClient: { kind: 'mysql', executable: mysqlBin } },
+    );
+
+    await restore.runMysqlRestore({
+      spoolPath,
+      database: restore.DEFAULT_TARGET_DB,
+      dbConfig: DB_CONFIG,
+      spawnImpl,
+      tlsCliArgs: policy.cliArgs,
+      mysqlBin: policy.cliClient.executable,
+    });
+
+    const [command, args] = spawnImpl.mock.calls[0] as [string, string[]];
+    expect(command).toBe(mysqlBin);
+    expect(args).toContain('--ssl-mode=DISABLED');
+    expect(args).not.toContain('--skip-ssl');
     expect(args.join(' ')).not.toContain(DB_CONFIG.password);
   });
 });
@@ -1309,6 +1408,7 @@ describe('pre-import safety probes', () => {
       database,
       dbConfig: DB_CONFIG,
       tlsCliArgs: ['--ssl', '--ssl-ca=/tmp/test-ca.pem'],
+      mysqlBin: '/tmp/MySQL Client 8/bin/mysql',
       probeRunner: async (options: Record<string, unknown>) => {
         seen = options;
         return SAFE_PROBE_OUTPUT;
@@ -1317,6 +1417,45 @@ describe('pre-import safety probes', () => {
     expect(seen).not.toBeNull();
     expect((seen as Record<string, unknown>).tlsCliArgs)
       .toEqual(['--ssl', '--ssl-ca=/tmp/test-ca.pem']);
+    expect((seen as Record<string, unknown>).mysqlBin)
+      .toBe('/tmp/MySQL Client 8/bin/mysql');
+  });
+
+  it('passes resolved disable TLS arguments and executable to the default probe mysql child', async () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn();
+    const spawnImpl = vi.fn(() => {
+      setTimeout(() => {
+        child.stdout.write(SAFE_PROBE_OUTPUT);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 0, null);
+      }, 0);
+      return child;
+    });
+    const mysqlBin = '/tmp/MariaDB Client 10/bin/mariadb';
+    const policy = restore.resolveRestoreTlsPolicy(
+      { COURTZON_MIGRATION_ENV: 'local', DB_TLS_MODE: 'disable' },
+      { cliClient: { kind: 'mariadb', executable: mysqlBin } },
+    );
+
+    const output = await restore.defaultProbeRunner({
+      database,
+      dbConfig: DB_CONFIG,
+      tlsCliArgs: policy.cliArgs,
+      mysqlBin: policy.cliClient.executable,
+      sql: 'SELECT 1;',
+      spawnImpl,
+    });
+
+    expect(output).toContain('@@event_scheduler');
+    const [command, args] = spawnImpl.mock.calls[0] as [string, string[]];
+    expect(command).toBe(mysqlBin);
+    expect(args).toContain('--skip-ssl');
+    expect(args).not.toContain('--ssl-mode=DISABLED');
+    expect(args.join(' ')).not.toContain(DB_CONFIG.password);
   });
 
   it('uses read-only SQL and never changes the scheduler or global variables', async () => {
@@ -1325,6 +1464,7 @@ describe('pre-import safety probes', () => {
       database,
       dbConfig: DB_CONFIG,
       tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       probeRunner: async (options: Record<string, unknown>) => {
         statements.push(String(options.sql));
         return SAFE_PROBE_OUTPUT;
@@ -1449,19 +1589,32 @@ describe('event visibility probe', () => {
     expect(probes.visibilityError).toMatch(/unexpected output/);
   });
 
-  it('passes the TLS arguments to the visibility probe', async () => {
-    let seenTls: unknown = null;
+  it('propagates the TLS arguments and executable unchanged to both probes', async () => {
+    let seenProbe: Record<string, unknown> | null = null;
+    let seenVisibility: Record<string, unknown> | null = null;
+    const tlsCliArgs = ['--ssl', '--skip-ssl-verify-server-cert'];
     await restore.runSafetyProbes({
       database,
       dbConfig: DB_CONFIG,
-      tlsCliArgs: ['--ssl', '--skip-ssl-verify-server-cert'],
-      probeRunner: async () => SAFE_PROBE_OUTPUT,
+      tlsCliArgs,
+      mysqlBin: EXPLICIT_MYSQL_BIN,
+      probeRunner: async (options: Record<string, unknown>) => {
+        seenProbe = options;
+        return SAFE_PROBE_OUTPUT;
+      },
       eventVisibilityProbe: async (options: Record<string, unknown>) => {
-        seenTls = options.tlsCliArgs;
+        seenVisibility = options;
         return true;
       },
     });
-    expect(seenTls).toEqual(['--ssl', '--skip-ssl-verify-server-cert']);
+    expect(seenProbe).not.toBeNull();
+    expect((seenProbe as Record<string, unknown>).tlsCliArgs).toBe(tlsCliArgs);
+    expect((seenProbe as Record<string, unknown>).tlsCliArgs).toEqual(tlsCliArgs);
+    expect((seenProbe as Record<string, unknown>).mysqlBin).toBe(EXPLICIT_MYSQL_BIN);
+    expect(seenVisibility).not.toBeNull();
+    expect((seenVisibility as Record<string, unknown>).tlsCliArgs).toBe(tlsCliArgs);
+    expect((seenVisibility as Record<string, unknown>).tlsCliArgs).toEqual(tlsCliArgs);
+    expect((seenVisibility as Record<string, unknown>).mysqlBin).toBe(EXPLICIT_MYSQL_BIN);
   });
 });
 
@@ -1581,6 +1734,7 @@ describe('event scheduler safety', () => {
       dbConfig: DB_CONFIG,
       spawnImpl,
       tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       probeRunner: async () => probeOutput({ event_scheduler: 'ON' }),
       allowEventSchedulerRisk: true,
       stderr: (line: string) => messages.push(line),
@@ -1660,6 +1814,7 @@ describe('partial restore handling', () => {
       dbConfig: DB_CONFIG,
       spawnImpl: () => createFakeChild({ code: 1, stderr: 'ERROR 1146: table missing' }),
       tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       probeRunner: async () => SAFE_PROBE_OUTPUT,
       stderr: (line: string) => messages.push(line),
     })).rejects.toThrow(/partially modified/);
@@ -1696,6 +1851,7 @@ describe('partial restore handling', () => {
       dbConfig: DB_CONFIG,
       spawnImpl: vi.fn(),
       tlsCliArgs: [],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       probeRunner,
     })).rejects.toThrow(/DEFINER/);
 
@@ -1724,12 +1880,13 @@ describe('event visibility transport', () => {
       database: restore.DEFAULT_TARGET_DB,
       dbConfig: DB_CONFIG,
       tlsCliArgs: ['--ssl', '--skip-ssl-verify-server-cert'],
+      mysqlBin: EXPLICIT_MYSQL_BIN,
       spawnImpl,
     })).resolves.toBe(true);
 
     expect(spawnImpl).toHaveBeenCalledTimes(1);
     const [command, args, options] = spawnImpl.mock.calls[0] as [string, string[], { env: Record<string, string> }];
-    expect(command).toBe('mysql');
+    expect(command).toBe(EXPLICIT_MYSQL_BIN);
     expect(args[0]).toMatch(/^--defaults-extra-file=/);
     expect(args.join(' ')).toContain(`SHOW EVENTS FROM \`${restore.DEFAULT_TARGET_DB}\``);
     expect(args).toContain('--ssl');
@@ -2048,5 +2205,187 @@ describe('probe process edge cases', () => {
     await expect(promise).resolves.toBe(true);
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 45));
     expect(settlements).toBe(1);
+  });
+});
+
+describe('explicit restore client identity', () => {
+  const database = restore.DEFAULT_TARGET_DB;
+
+  async function expectClientIdentityError(promise: Promise<unknown>): Promise<void> {
+    let caught: unknown;
+    try {
+      await promise;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(restore.RestoreSafetyError);
+    expect((caught as Error).message)
+      .toMatch(/explicit tlsCliArgs require an explicit non-empty mysqlBin/i);
+  }
+
+  it('restoreFromBackup fails before spool preparation, probes, or import when mysqlBin is missing', async () => {
+    const filePath = writeFixture('res1-restore-missing-bin.sql.gz.enc2', encryptGcm(gzipSql()));
+    const spoolBaseDir = makeSpoolBase('res1-missing-bin');
+    const probeRunner = vi.fn(async () => SAFE_PROBE_OUTPUT);
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    const stderr = vi.fn();
+
+    await expectClientIdentityError(restore.restoreFromBackup({
+      filePath,
+      format: 'gcm',
+      key: KEY,
+      spoolBaseDir,
+      maxSpoolBytes: restore.DEFAULT_MAX_SPOOL_BYTES,
+      database,
+      dbConfig: DB_CONFIG,
+      spawnImpl,
+      probeRunner,
+      tlsCliArgs: ['--ssl', '--skip-ssl-verify-server-cert'],
+      stderr,
+    }));
+
+    expect(readdirSync(spoolBaseDir)).toEqual([]);
+    expect(probeRunner).not.toHaveBeenCalled();
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+  });
+
+  it('restoreFromBackup rejects explicit tlsCliArgs without mysqlBin even in dry-run mode', async () => {
+    await expectClientIdentityError(restore.restoreFromBackup({
+      filePath: 'unused.sql.gz.enc2',
+      format: 'gcm',
+      key: KEY,
+      database,
+      dbConfig: DB_CONFIG,
+      dryRun: true,
+      tlsCliArgs: [],
+    }));
+  });
+
+  it('runMysqlRestore rejects explicit tlsCliArgs without mysqlBin before spool access or spawn', async () => {
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    await expectClientIdentityError(restore.runMysqlRestore({
+      spoolPath: join(workDir, 'res1-missing-spool.sql'),
+      database,
+      dbConfig: DB_CONFIG,
+      spawnImpl,
+      tlsCliArgs: ['--ssl'],
+    }));
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty or blank mysqlBin when tlsCliArgs are explicit', async () => {
+    const spawnImpl = vi.fn();
+    for (const mysqlBin of ['', '   ']) {
+      await expectClientIdentityError(restore.runMysqlRestore({
+        spoolPath: join(workDir, 'res1-blank-bin-spool.sql'),
+        database,
+        dbConfig: DB_CONFIG,
+        spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin,
+      }));
+      await expectClientIdentityError(restore.runSafetyProbes({
+        database,
+        dbConfig: DB_CONFIG,
+        probeRunner: spawnImpl,
+        tlsCliArgs: [],
+        mysqlBin,
+      }));
+      await expectClientIdentityError(restore.restoreFromBackup({
+        filePath: 'unused.sql.gz.enc2',
+        format: 'gcm',
+        key: KEY,
+        database,
+        dbConfig: DB_CONFIG,
+        dryRun: true,
+        tlsCliArgs: [],
+        mysqlBin,
+      }));
+    }
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  it('defaultProbeRunner rejects explicit tlsCliArgs without mysqlBin before spawning', () => {
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    let caught: unknown;
+    try {
+      restore.defaultProbeRunner({
+        dbConfig: DB_CONFIG,
+        sql: 'SELECT 1',
+        spawnImpl,
+        tlsCliArgs: ['--ssl'],
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(restore.RestoreSafetyError);
+    expect((caught as Error).message)
+      .toMatch(/explicit tlsCliArgs require an explicit non-empty mysqlBin/i);
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  it('defaultEventVisibilityProbe rejects explicit tlsCliArgs without mysqlBin before any probe or spawn', async () => {
+    const probeRunner = vi.fn(async () => SAFE_PROBE_OUTPUT);
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    await expectClientIdentityError(restore.defaultEventVisibilityProbe({
+      database,
+      dbConfig: DB_CONFIG,
+      probeRunner,
+      spawnImpl,
+      tlsCliArgs: ['--ssl'],
+    }));
+    expect(probeRunner).not.toHaveBeenCalled();
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  it('runSafetyProbes rejects explicit tlsCliArgs without mysqlBin before any probe', async () => {
+    const probeRunner = vi.fn(async () => SAFE_PROBE_OUTPUT);
+    const eventVisibilityProbe = vi.fn(async () => true);
+    await expectClientIdentityError(restore.runSafetyProbes({
+      database,
+      dbConfig: DB_CONFIG,
+      probeRunner,
+      eventVisibilityProbe,
+      tlsCliArgs: ['--ssl'],
+    }));
+    expect(probeRunner).not.toHaveBeenCalled();
+    expect(eventVisibilityProbe).not.toHaveBeenCalled();
+  });
+
+  it('propagates explicit executable and TLS arguments unchanged through probes and import', async () => {
+    const filePath = writeFixture('res1-explicit-propagation.sql.gz.enc2', encryptGcm(gzipSql()));
+    const tlsCliArgs = ['--ssl-mode=REQUIRED', '--ssl-ca=/tmp/Explicit Client/ca.pem'];
+    const mysqlBin = '/tmp/Explicit Client 8/bin/mysql';
+    const spawnImpl = vi.fn(() => createFakeChild({ code: 0 }));
+    const probeRunner = vi.fn(async () => SAFE_PROBE_OUTPUT);
+
+    const result = await restore.restoreFromBackup({
+      filePath,
+      format: 'gcm',
+      key: KEY,
+      spoolBaseDir: makeSpoolBase('res1-explicit'),
+      maxSpoolBytes: restore.DEFAULT_MAX_SPOOL_BYTES,
+      database,
+      dbConfig: DB_CONFIG,
+      spawnImpl,
+      probeRunner,
+      tlsCliArgs,
+      mysqlBin,
+    });
+
+    expect(probeRunner).toHaveBeenCalledTimes(2);
+    for (const [options] of probeRunner.mock.calls) {
+      const seen = options as Record<string, unknown>;
+      expect(seen.tlsCliArgs).toBe(tlsCliArgs);
+      expect(seen.mysqlBin).toBe(mysqlBin);
+    }
+    expect(spawnImpl).toHaveBeenCalledTimes(1);
+    const [command, args] = spawnImpl.mock.calls[0] as [string, string[]];
+    expect(command).toBe(mysqlBin);
+    expect(args).toContain('--ssl-mode=REQUIRED');
+    expect(args).toContain('--ssl-ca=/tmp/Explicit Client/ca.pem');
+    expect(result.spoolDir).toBeDefined();
+    expect(existsSync(result.spoolDir)).toBe(false);
   });
 });

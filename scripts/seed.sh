@@ -73,15 +73,16 @@ if [ -n "$DB_TLS_WARNINGS" ]; then
 fi
 echo "Database TLS policy: $(db_tls_describe)"
 
+MYSQL_BIN="$DB_TLS_CLIENT_BIN"
 MYSQL_OPTS="-h $DB_HOST -P $DB_PORT -u $DB_USER $DB_TLS_CLI_ARGS"
 MYSQL="$MYSQL_OPTS $DB_NAME"
 MYSQL_ADMIN="$MYSQL_OPTS"
 
 mysql() {
   if [ -n "$DB_PASSWORD" ]; then
-    MYSQL_PWD="$DB_PASSWORD" command mysql "$@"
+    MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" "$@"
   else
-    command mysql "$@"
+    "$MYSQL_BIN" "$@"
   fi
 }
 

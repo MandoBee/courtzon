@@ -24,6 +24,132 @@ trap 'rm -rf "$TMP"' EXIT
 # shellcheck source=../../backend/scripts/db-tls.sh
 . "$LIB"
 
+# Deterministic CLI mocks: tests must not depend on whichever MySQL or MariaDB
+# client happens to be installed on the host. Default to MariaDB so the
+# existing mode-table assertions remain unchanged.
+MOCK_CLIENT_KIND="mariadb"
+MOCK_MARIADB_CLIENT_KIND="mariadb"
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+MOCK_MYSQL_PATH=""
+MOCK_MARIADB_PATH=""
+MOCK_MYSQL8_VERSION='mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))'
+MOCK_MYSQL_LEGACY_VERSION='mysql  Ver 14.14 Distrib 5.7.44, for Linux (x86_64) using EditLine wrapper'
+MOCK_MARIADB_VERSION='mysql  Ver 15.1 Distrib 10.11.13-MariaDB, for debian-linux-gnu (x86_64) using EditLine wrapper'
+
+# Mock client executables read their --version output and exit status from
+# control files, so they work correctly under the sanitized `env -i` probe.
+MOCK_SCRIPT_ROOT="$TMP/mock clients"
+MOCK_CONTROL_ROOT="$TMP/mock control"
+MOCK_MYSQL_SCRIPT="$MOCK_SCRIPT_ROOT/mysql/bin/mysql"
+MOCK_MARIADB_SCRIPT="$MOCK_SCRIPT_ROOT/mariadb/bin/mariadb"
+MOCK_MYSQL_VERSION_FILE="$MOCK_CONTROL_ROOT/mysql.version"
+MOCK_MYSQL_EXIT_FILE="$MOCK_CONTROL_ROOT/mysql.exit"
+MOCK_MARIADB_VERSION_FILE="$MOCK_CONTROL_ROOT/mariadb.version"
+MOCK_MARIADB_EXIT_FILE="$MOCK_CONTROL_ROOT/mariadb.exit"
+mkdir -p "$(dirname "$MOCK_MYSQL_SCRIPT")" "$(dirname "$MOCK_MARIADB_SCRIPT")" "$MOCK_CONTROL_ROOT"
+write_mock_client_script() { # path versionFile exitFile
+  cat > "$1" <<EOF
+#!/bin/sh
+if [ -s "$2" ]; then
+  IFS= read -r _cz_ver < "$2" || true
+  printf '%s\n' "\$_cz_ver"
+fi
+_cz_exit=0
+if [ -s "$3" ]; then
+  IFS= read -r _cz_exit < "$3" || true
+fi
+exit "\${_cz_exit:-0}"
+EOF
+  chmod +x "$1"
+}
+write_mock_client_script "$MOCK_MYSQL_SCRIPT" "$MOCK_MYSQL_VERSION_FILE" "$MOCK_MYSQL_EXIT_FILE"
+write_mock_client_script "$MOCK_MARIADB_SCRIPT" "$MOCK_MARIADB_VERSION_FILE" "$MOCK_MARIADB_EXIT_FILE"
+
+sync_mock_client_controls() {
+  case "$MOCK_CLIENT_KIND" in
+    mysql)
+      printf '%s\n' "$MOCK_MYSQL8_VERSION" > "$MOCK_MYSQL_VERSION_FILE"
+      printf '0\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+    legacy-mysql)
+      printf '%s\n' "$MOCK_MYSQL_LEGACY_VERSION" > "$MOCK_MYSQL_VERSION_FILE"
+      printf '0\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+    mariadb)
+      printf '%s\n' "$MOCK_MARIADB_VERSION" > "$MOCK_MYSQL_VERSION_FILE"
+      printf '0\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+    unknown)
+      printf '%s\n' 'mystery-client 1.0' > "$MOCK_MYSQL_VERSION_FILE"
+      printf '0\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+    probe-fails)
+      : > "$MOCK_MYSQL_VERSION_FILE"
+      printf '127\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+    *)
+      printf '%s\n' 'mystery-client 1.0' > "$MOCK_MYSQL_VERSION_FILE"
+      printf '0\n' > "$MOCK_MYSQL_EXIT_FILE"
+      ;;
+  esac
+  case "$MOCK_MARIADB_CLIENT_KIND" in
+    mysql)
+      printf '%s\n' "$MOCK_MYSQL8_VERSION" > "$MOCK_MARIADB_VERSION_FILE"
+      printf '0\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+    legacy-mysql)
+      printf '%s\n' "$MOCK_MYSQL_LEGACY_VERSION" > "$MOCK_MARIADB_VERSION_FILE"
+      printf '0\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+    mariadb)
+      printf '%s\n' "$MOCK_MARIADB_VERSION" > "$MOCK_MARIADB_VERSION_FILE"
+      printf '0\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+    unknown)
+      printf '%s\n' 'mystery-client 1.0' > "$MOCK_MARIADB_VERSION_FILE"
+      printf '0\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+    probe-fails)
+      : > "$MOCK_MARIADB_VERSION_FILE"
+      printf '127\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+    *)
+      printf '%s\n' 'mystery-client 1.0' > "$MOCK_MARIADB_VERSION_FILE"
+      printf '0\n' > "$MOCK_MARIADB_EXIT_FILE"
+      ;;
+  esac
+}
+sync_mock_client_controls
+
+command() {
+  if [ "$1" = "-v" ] && [ "$2" = "mysql" ]; then
+    if [ "$MOCK_MYSQL_AVAILABLE" = "1" ]; then
+      if [ -n "$MOCK_MYSQL_PATH" ]; then
+        printf '%s\n' "$MOCK_MYSQL_PATH"
+      else
+        sync_mock_client_controls
+        printf '%s\n' "$MOCK_MYSQL_SCRIPT"
+      fi
+      return 0
+    fi
+    return 1
+  fi
+  if [ "$1" = "-v" ] && [ "$2" = "mariadb" ]; then
+    if [ "$MOCK_MARIADB_AVAILABLE" = "1" ]; then
+      if [ -n "$MOCK_MARIADB_PATH" ]; then
+        printf '%s\n' "$MOCK_MARIADB_PATH"
+      else
+        sync_mock_client_controls
+        printf '%s\n' "$MOCK_MARIADB_SCRIPT"
+      fi
+      return 0
+    fi
+    return 1
+  fi
+  builtin command "$@"
+}
+
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
@@ -283,6 +409,201 @@ export NODE_ENV=test
 assert_equals "TEST 23d: NODE_ENV=test -> local" "local" "$(db_tls_environment)"
 export NODE_ENV=production
 assert_equals "TEST 23e: NODE_ENV=production -> non-local" "non-local" "$(db_tls_environment)"
+
+# ── 24. client-aware disable flag (MySQL 8 vs MariaDB) ──────────────────────
+MOCK_CLIENT_KIND=mysql
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 24: MySQL 8 client + disable resolves"
+assert_equals "TEST 24b: MySQL 8 client uses --ssl-mode=DISABLED" "--ssl-mode=DISABLED" "$DB_TLS_CLI_ARGS"
+assert_equals "TEST 24c: resolved kind is mysql" "mysql" "$DB_TLS_CLIENT_KIND"
+assert_equals "TEST 24d: resolved executable is retained" "$MOCK_MYSQL_SCRIPT" "$DB_TLS_CLIENT_BIN"
+
+# ── 25. MariaDB client keeps --skip-ssl ─────────────────────────────────────
+MOCK_CLIENT_KIND=mariadb
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 25: MariaDB client + disable resolves"
+assert_equals "TEST 25b: MariaDB client keeps --skip-ssl" "--skip-ssl" "$DB_TLS_CLI_ARGS"
+assert_equals "TEST 25c: resolved kind is mariadb" "mariadb" "$DB_TLS_CLIENT_KIND"
+
+# ── 26. unknown client output fails closed ──────────────────────────────────
+MOCK_CLIENT_KIND=unknown
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_fails "TEST 26: unknown client + disable fails closed"
+assert_contains "TEST 26b: error explains unidentified client" "could not be identified" "$ERR_TEXT"
+assert_equals "TEST 26c: unknown client receives no TLS args" "" "$DB_TLS_CLI_ARGS"
+
+# ── 27. failed client probe fails closed ────────────────────────────────────
+MOCK_CLIENT_KIND=probe-fails
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_fails "TEST 27: failed client probe + disable fails closed"
+assert_contains "TEST 27b: error explains unidentified client" "could not be identified" "$ERR_TEXT"
+assert_equals "TEST 27c: failed probe receives no TLS args" "" "$DB_TLS_CLI_ARGS"
+
+# ── 28. unavailable client binary reports unknown without failing ───────────
+CLIENT_KIND_UNAVAILABLE="$(
+  MOCK_MYSQL_AVAILABLE=0
+  MOCK_MARIADB_AVAILABLE=0
+  db_tls_client_kind
+)"
+assert_equals "TEST 28: unavailable client binary reports unknown" "unknown" "$CLIENT_KIND_UNAVAILABLE"
+
+MOCK_MYSQL_AVAILABLE=0
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_fails "TEST 28b: missing client binary + disable fails closed"
+assert_contains "TEST 28c: missing client error is actionable" "Install/verify mysql or mariadb" "$ERR_TEXT"
+
+# ── 29. require stays client-independent with a MySQL 8 client ──────────────
+MOCK_CLIENT_KIND=mysql
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=production
+export DB_TLS_MODE=require
+resolve_into_globals
+assert_succeeds "TEST 29: MySQL 8 client + require resolves"
+assert_equals "TEST 29b: require flags unchanged for MySQL 8 client" \
+  "--ssl --skip-ssl-verify-server-cert" "$DB_TLS_CLI_ARGS"
+assert_equals "TEST 29c: require retains resolved executable" "$MOCK_MYSQL_SCRIPT" "$DB_TLS_CLIENT_BIN"
+assert_equals "TEST 29d: require retains verified kind" "mysql" "$DB_TLS_CLIENT_KIND"
+
+# ── 30. verify-ca stays client-independent with a MySQL 8 client ────────────
+reset_env
+export COURTZON_MIGRATION_ENV=production
+export DB_TLS_MODE=verify-ca
+export DB_TLS_CA_PATH="$CA"
+resolve_into_globals
+assert_succeeds "TEST 30: MySQL 8 client + verify-ca resolves"
+assert_equals "TEST 30b: verify-ca flags unchanged for MySQL 8 client" \
+  "--ssl --ssl-ca=$CA --ssl-verify-server-cert" "$DB_TLS_CLI_ARGS"
+MOCK_CLIENT_KIND=mariadb
+
+# ── 31. mariadb-only binary is identified through the fallback probe ────────
+CLIENT_KIND_MARIADB_ONLY="$(
+  MOCK_MYSQL_AVAILABLE=0
+  MOCK_MARIADB_AVAILABLE=1
+  MOCK_MARIADB_CLIENT_KIND=mariadb
+  db_tls_client_kind
+)"
+assert_equals "TEST 31: mariadb-only binary reports mariadb" "mariadb" "$CLIENT_KIND_MARIADB_ONLY"
+
+# ── 32. legacy MySQL output containing Distrib is not MariaDB ───────────────
+MOCK_CLIENT_KIND=legacy-mysql
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 32: legacy MySQL + disable resolves"
+assert_equals "TEST 32b: Distrib alone is not classified as MariaDB" \
+  "--ssl-mode=DISABLED" "$DB_TLS_CLI_ARGS"
+
+# ── 33. unidentified mysql falls through to an available mariadb binary ─────
+MOCK_CLIENT_KIND=unknown
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=1
+MOCK_MARIADB_CLIENT_KIND=mariadb
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 33: unknown mysql output falls back to mariadb"
+assert_equals "TEST 33b: mariadb fallback uses --skip-ssl" "--skip-ssl" "$DB_TLS_CLI_ARGS"
+
+# ── 34. failed mysql probe falls through to an available mariadb binary ─────
+MOCK_CLIENT_KIND=probe-fails
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 34: failed mysql probe falls back to mariadb"
+assert_equals "TEST 34b: probe fallback uses --skip-ssl" "--skip-ssl" "$DB_TLS_CLI_ARGS"
+
+# ── 35. missing mysql binary + available mariadb resolves via mariadb ───────
+MOCK_MYSQL_AVAILABLE=0
+MOCK_MARIADB_AVAILABLE=1
+MOCK_MARIADB_CLIENT_KIND=mariadb
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 35: missing mysql + available mariadb resolves"
+assert_equals "TEST 35b: mariadb-only disable uses --skip-ssl" "--skip-ssl" "$DB_TLS_CLI_ARGS"
+
+MOCK_CLIENT_KIND=mariadb
+MOCK_MARIADB_CLIENT_KIND=mariadb
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+MOCK_MYSQL_PATH=""
+MOCK_MARIADB_PATH=""
+
+# ── 36. resolved executable path containing spaces is retained exactly ─────
+SPACED_CLIENT_DIR="$TMP/client with spaces"
+mkdir -p "$SPACED_CLIENT_DIR"
+cat > "$SPACED_CLIENT_DIR/mysql" <<'FAKE_CLIENT'
+#!/bin/sh
+printf '%s\n' 'mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))'
+FAKE_CLIENT
+chmod +x "$SPACED_CLIENT_DIR/mysql"
+MOCK_MYSQL_PATH="$SPACED_CLIENT_DIR/mysql"
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+resolve_into_globals
+assert_succeeds "TEST 36: spaced executable path + disable resolves"
+assert_equals "TEST 36b: resolved executable path is retained verbatim" \
+  "$SPACED_CLIENT_DIR/mysql" "$DB_TLS_CLIENT_BIN"
+assert_equals "TEST 36c: spaced executable is classified as mysql" "mysql" "$DB_TLS_CLIENT_KIND"
+assert_equals "TEST 36d: spaced executable gets MySQL 8 disable flag" \
+  "--ssl-mode=DISABLED" "$DB_TLS_CLI_ARGS"
+MOCK_MYSQL_PATH=""
+
+# ── 37. version probe strips credential environment variables ───────────────
+NO_SECRET_SCRIPT="$SPACED_CLIENT_DIR/no-secret-mysql"
+cat > "$NO_SECRET_SCRIPT" <<'FAKE_NO_SECRET'
+#!/bin/sh
+if [ -n "${DB_PASSWORD:-}" ] || [ -n "${MYSQL_PWD:-}" ] || [ -n "${MYSQL_ROOT_PASSWORD:-}" ]; then
+  printf '%s\n' 'ENV_SECRET_LEAK'
+else
+  printf '%s\n' 'mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))'
+fi
+FAKE_NO_SECRET
+chmod +x "$NO_SECRET_SCRIPT"
+MOCK_MYSQL_PATH="$NO_SECRET_SCRIPT"
+MOCK_MYSQL_AVAILABLE=1
+MOCK_MARIADB_AVAILABLE=0
+reset_env
+export COURTZON_MIGRATION_ENV=local
+export DB_TLS_MODE=disable
+export DB_PASSWORD='probe-secret-value'
+export MYSQL_PWD='probe-secret-value'
+export MYSQL_ROOT_PASSWORD='probe-secret-value'
+resolve_into_globals
+assert_succeeds "TEST 37: probe succeeds only when credential env is stripped"
+assert_equals "TEST 37b: probe classified mysql without secret env" "mysql" "$DB_TLS_CLIENT_KIND"
+assert_not_contains "TEST 37c: secret value not in diagnostics" "probe-secret-value" "$ERR_TEXT"
+unset DB_PASSWORD MYSQL_PWD MYSQL_ROOT_PASSWORD
+MOCK_MYSQL_PATH=""
 
 # ── summary ──────────────────────────────────────────────────────────────────
 echo

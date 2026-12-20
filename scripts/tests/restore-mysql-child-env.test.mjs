@@ -8,6 +8,7 @@ import {
   buildMysqlChildEnv,
   createMysqlOptionFile,
   defaultProbeRunner,
+  RestoreSafetyError,
 } from '../../backend/scripts/restore.js';
 
 // CZ-035-B (F-M2): the password reaches the mysql client through a protected
@@ -164,6 +165,31 @@ test('defaultProbeRunner fails closed and cleans up on a non-zero exit', async (
     /Safety probe failed/,
   );
   assert.equal(existsSync(optionPath), false);
+});
+
+test('defaultProbeRunner rejects explicit tlsCliArgs without mysqlBin before spawning', () => {
+  let spawned = false;
+  const spawnImpl = () => {
+    spawned = true;
+    throw new Error('spawn must not be called');
+  };
+  const options = {
+    dbConfig: { host: '127.0.0.1', port: '3306', user: 'tester', password: 'dummy-probe-password' },
+    sql: 'SELECT 1',
+    spawnImpl,
+    tlsCliArgs: ['--ssl', '--skip-ssl-verify-server-cert'],
+  };
+  assert.throws(
+    () => defaultProbeRunner(options),
+    (error) => error instanceof RestoreSafetyError
+      && /explicit tlsCliArgs require an explicit non-empty mysqlBin/i.test(error.message),
+  );
+  assert.throws(
+    () => defaultProbeRunner({ ...options, mysqlBin: '   ' }),
+    (error) => error instanceof RestoreSafetyError
+      && /explicit tlsCliArgs require an explicit non-empty mysqlBin/i.test(error.message),
+  );
+  assert.equal(spawned, false);
 });
 
 test('both mysql spawn sites use the approved option-file mechanism', () => {

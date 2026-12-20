@@ -19,13 +19,14 @@ import {
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const { spawnMock, logEntries, rmSyncMock } = vi.hoisted(() => ({
+const { spawnMock, spawnSyncMock, logEntries, rmSyncMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
+  spawnSyncMock: vi.fn(),
   logEntries: [] as Array<{ level: string; payload?: any; message?: string }>,
   rmSyncMock: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+vi.mock('node:child_process', () => ({ spawn: spawnMock, spawnSync: spawnSyncMock }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -168,6 +169,11 @@ beforeAll(async () => {
   process.env.DB_NAME = 'courtzon_v3';
   process.env.DB_TLS_MODE = 'require';
   process.env.NODE_ENV = 'test';
+  spawnSyncMock.mockReturnValue({
+    status: 0,
+    stdout: 'mysqldump  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))',
+    stderr: '',
+  });
   delete process.env.COURTZON_MIGRATION_ENV;
   delete process.env.S3_REQUIRED;
   delete process.env.S3_BUCKET;
@@ -248,6 +254,58 @@ describe('mysqldump spawn isolation', () => {
 
     const finished = logEntries.find((entry) => entry.message === 'Backup job finished');
     expect(finished?.payload?.credentialCleanup).toBe('removed');
+  });
+
+  it('passes client-aware disable args to mysqldump for MySQL 8 and MariaDB', async () => {
+    const cases = [
+      {
+        version: 'mysqldump  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))',
+        expected: '--ssl-mode=DISABLED',
+      },
+      {
+        version: 'mysqldump  Ver 10.19 Distrib 10.11.13-MariaDB, for debian-linux-gnu (x86_64)',
+        expected: '--skip-ssl',
+      },
+    ];
+
+    for (const testCase of cases) {
+      spawnMock.mockReset();
+      spawnSyncMock.mockClear();
+      process.env.DB_TLS_MODE = 'disable';
+      spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: testCase.version, stderr: '' });
+      spawnMock.mockImplementationOnce(() => fakeDumpChild());
+      try {
+        await service.runDatabaseBackup();
+      } finally {
+        process.env.DB_TLS_MODE = 'require';
+      }
+
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+      const [probeCommand, probeArgs] = spawnSyncMock.mock.calls[0] as [string, string[]];
+      expect(probeCommand).toBe('mysqldump');
+      expect(probeArgs).toEqual(['--version']);
+
+      const [command, args] = spawnMock.mock.calls[0] as [string, string[]];
+      expect(command).toBe(probeCommand);
+      expect(args).toContain(testCase.expected);
+      if (testCase.expected === '--ssl-mode=DISABLED') {
+        expect(args).not.toContain('--skip-ssl');
+      } else {
+        expect(args).not.toContain('--ssl-mode=DISABLED');
+      }
+    }
+  });
+
+  it('fails closed before spawn when disable mysqldump identity is unknown', async () => {
+    spawnSyncMock.mockClear();
+    spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: 'mystery-client 1.0', stderr: '' });
+    process.env.DB_TLS_MODE = 'disable';
+    try {
+      await expect(service.runDatabaseBackup()).rejects.toThrow(/could not be identified/);
+    } finally {
+      process.env.DB_TLS_MODE = 'require';
+    }
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('keeps stderr handling and removes the credential file after a normal failure', async () => {

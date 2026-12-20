@@ -1,8 +1,8 @@
 #!/bin/sh
 # ============================================================================
-# CourtZon — Unified database TLS policy (shell / MariaDB CLI side)
+# CourtZon — Unified database TLS policy (shell / MySQL-compatible CLI side)
 #
-# SINGLE SOURCE OF TRUTH for how the MariaDB command-line client negotiates
+# SINGLE SOURCE OF TRUTH for how MySQL/MariaDB command-line clients negotiate
 # TLS. Sourced by BOTH shell execution paths:
 #   - backend/docker-entrypoint.sh   (table count, baseline/seed import, stamping)
 #   - scripts/migrate.sh             (migration SQL execution)
@@ -10,7 +10,8 @@
 # The Node half of the same policy lives in backend/scripts/db-tls.js. Both
 # implement the identical mode table — change them together:
 #
-#   DB_TLS_MODE=disable    -> --skip-ssl
+#   DB_TLS_MODE=disable    -> --ssl-mode=DISABLED (MySQL 8+ client) or
+#                             --skip-ssl (MariaDB client; unknown fails closed)
 #   DB_TLS_MODE=require    -> --ssl --skip-ssl-verify-server-cert
 #   DB_TLS_MODE=verify-ca  -> --ssl --ssl-ca=$DB_TLS_CA_PATH --ssl-verify-server-cert
 #
@@ -23,6 +24,12 @@
 #   * Every variable is normalised by trimming leading/trailing whitespace and
 #     lowercasing; internal whitespace is preserved so `dis able` is rejected.
 #   * Unknown values fail fast.
+#   * Disable-mode CLI flags are client-aware: MySQL 8+ clients reject
+#     --skip-ssl and require --ssl-mode=DISABLED; MariaDB clients use
+#     --skip-ssl. Client identity is established from `<client> --version`
+#     output only (never a database connection): mysql is probed first, then
+#     mariadb. An unidentified or missing client fails closed for disable.
+#     `Distrib` alone is NOT a MariaDB marker; MariaDB must be named explicitly.
 #   * verify-ca requires a readable, non-empty PEM file at DB_TLS_CA_PATH and
 #     never falls back to another mode.
 #   * Messages never contain passwords or credentials.
@@ -31,12 +38,16 @@
 # Sets on success:
 #   DB_TLS_MODE_RESOLVED   effective mode (disable|require|verify-ca)
 #   DB_TLS_ENVIRONMENT     local | non-local | unknown
-#   DB_TLS_CLI_ARGS        flags to append to the mariadb client invocation
+#   DB_TLS_CLIENT_BIN      exact resolved executable path/name that was probed
+#   DB_TLS_CLIENT_KIND     verified client kind (mysql|mariadb)
+#   DB_TLS_CLI_ARGS        flags to append to that exact MySQL/MariaDB client
 #   DB_TLS_WARNINGS        non-fatal warning text (may be empty)
 # ============================================================================
 
 DB_TLS_MODE_RESOLVED=""
 DB_TLS_ENVIRONMENT=""
+DB_TLS_CLIENT_BIN=""
+DB_TLS_CLIENT_KIND="unknown"
 DB_TLS_CLI_ARGS=""
 DB_TLS_WARNINGS=""
 
@@ -88,10 +99,79 @@ db_tls_fail() {
   return 1
 }
 
+# Identify the exact database CLI executable and its verified client kind in
+# one pass, without opening a database connection. Probe mysql first to match
+# scripts/migrate.sh and scripts/seed.sh, then fall back to mariadb if mysql is
+# missing, its probe fails, or its output is not identifiable. MariaDB requires
+# an explicit "MariaDB" marker; "Distrib" alone is not enough. On success both
+# DB_TLS_CLIENT_BIN (exact resolved path/name) and DB_TLS_CLIENT_KIND are set.
+# On failure DB_TLS_CLIENT_BIN is empty and DB_TLS_CLIENT_KIND is "unknown".
+db_tls_resolve_client() {
+  DB_TLS_CLIENT_BIN=""
+  DB_TLS_CLIENT_KIND="unknown"
+  for _db_tls_client_candidate in mysql mariadb; do
+    if ! command -v "$_db_tls_client_candidate" >/dev/null 2>&1; then
+      continue
+    fi
+    _db_tls_client_bin=$(command -v "$_db_tls_client_candidate" 2>/dev/null || true)
+    if [ -z "$_db_tls_client_bin" ]; then
+      continue
+    fi
+    # Probe with a minimal allowlisted environment so database credentials
+    # (DB_PASSWORD, MYSQL_PWD, secrets, etc.) never reach the client process.
+    if ! command -v env >/dev/null 2>&1; then
+      continue
+    fi
+    if ! _db_tls_client_version=$(
+      env -i \
+        PATH="${PATH:-}" \
+        HOME="${HOME:-}" \
+        USERPROFILE="${USERPROFILE:-}" \
+        SystemRoot="${SystemRoot:-}" \
+        SYSTEMROOT="${SYSTEMROOT:-}" \
+        ComSpec="${ComSpec:-}" \
+        PATHEXT="${PATHEXT:-}" \
+        LANG="${LANG:-}" \
+        LC_ALL="${LC_ALL:-}" \
+        LC_CTYPE="${LC_CTYPE:-}" \
+        TMPDIR="${TMPDIR:-}" \
+        TEMP="${TEMP:-}" \
+        TMP="${TMP:-}" \
+        LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+        DYLD_LIBRARY_PATH="${DYLD_LIBRARY_PATH:-}" \
+        "$_db_tls_client_bin" --version 2>/dev/null
+    ); then
+      continue
+    fi
+    _db_tls_client_version=$(db_tls_normalize "$_db_tls_client_version")
+    case "$_db_tls_client_version" in
+      *mariadb*)
+        DB_TLS_CLIENT_BIN="$_db_tls_client_bin"
+        DB_TLS_CLIENT_KIND="mariadb"
+        return 0
+        ;;
+      *mysql*)
+        DB_TLS_CLIENT_BIN="$_db_tls_client_bin"
+        DB_TLS_CLIENT_KIND="mysql"
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Backward-compatible kind-only query (used by tests/diagnostics).
+db_tls_client_kind() {
+  db_tls_resolve_client || true
+  printf '%s' "$DB_TLS_CLIENT_KIND"
+}
+
 # Resolve the effective policy. Returns 1 (and prints to stderr) on failure.
 db_tls_resolve() {
   DB_TLS_MODE_RESOLVED=""
   DB_TLS_ENVIRONMENT=""
+  DB_TLS_CLIENT_BIN=""
+  DB_TLS_CLIENT_KIND="unknown"
   DB_TLS_CLI_ARGS=""
   DB_TLS_WARNINGS=""
 
@@ -132,7 +212,7 @@ db_tls_resolve() {
 
   case "$_db_tls_mode" in
     disable)
-      DB_TLS_CLI_ARGS="--skip-ssl"
+      # CLI arguments are selected after resolving the exact client binary.
       ;;
     require)
       DB_TLS_CLI_ARGS="--ssl --skip-ssl-verify-server-cert"
@@ -171,6 +251,29 @@ db_tls_resolve() {
       DB_TLS_CLI_ARGS="--ssl --ssl-ca=$DB_TLS_CA_PATH --ssl-verify-server-cert"
       ;;
   esac
+
+  # Resolve and verify the exact CLI executable for every supported mode.
+  # Consumers must invoke DB_TLS_CLIENT_BIN so the probed executable and the
+  # executable receiving DB_TLS_CLI_ARGS are always identical.
+  if ! db_tls_resolve_client; then
+    db_tls_fail "DB_TLS_MODE=${_db_tls_mode} requires an identifiable MySQL or MariaDB command-line client, but the client could not be identified from missing binaries or --version output. Install/verify mysql or mariadb, or use an explicit supported TLS mode. Refusing to launch an unidentified client."
+    return 1
+  fi
+
+  if [ "$_db_tls_mode" = "disable" ]; then
+    case "$DB_TLS_CLIENT_KIND" in
+      mysql)
+        DB_TLS_CLI_ARGS="--ssl-mode=DISABLED"
+        ;;
+      mariadb)
+        DB_TLS_CLI_ARGS="--skip-ssl"
+        ;;
+      *)
+        db_tls_fail "DB_TLS_MODE=disable requires an identifiable MySQL or MariaDB command-line client, but the client could not be identified from missing binaries or --version output. Install/verify mysql or mariadb, or use an explicit supported TLS mode. Refusing to launch an unidentified client."
+        return 1
+        ;;
+    esac
+  fi
 
   DB_TLS_MODE_RESOLVED="$_db_tls_mode"
   return 0

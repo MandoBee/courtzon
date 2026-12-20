@@ -24,8 +24,18 @@ import { basename, join, resolve } from 'node:path';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
-import { X509Certificate, createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { createModuleLogger } from '../../shared/utils/logger.js';
+import {
+  DB_TLS_MODES,
+  classifyDatabaseEnvironment,
+  resolveDbTlsPolicy,
+} from '../../../scripts/db-tls.js';
+import type {
+  DbTlsMode,
+  DbTlsResolveOptions,
+  ResolvedCliClientIdentity,
+} from '../../../scripts/db-tls.js';
 import {
   buildDumpChildEnv,
   createDumpOptionFile,
@@ -320,158 +330,74 @@ export function parseRequireSidecar(raw: string | undefined): boolean {
   return raw === '1';
 }
 
-// ── Dump client TLS (mirrors backend/scripts/db-tls.js) ─────────────────────
-// The TypeScript build cannot import backend/scripts/db-tls.js (it lives
-// outside `rootDir: src`), so the same policy table and validation rules are
-// implemented here and covered by unit tests. Keep the two in sync.
+// ── Dump client TLS (delegates to canonical backend/scripts/db-tls.js) ─────────────────────
+// The TypeScript layer reuses the canonical policy through its declaration
+// file; the emitted runtime path resolves to /app/scripts/db-tls.js in the
+// container (same layout as database/mysql.ts). The dump client is mysqldump,
+// so disable-mode detection probes that binary only.
 
-export type BackupTlsMode = 'disable' | 'require' | 'verify-ca';
+export type BackupTlsMode = DbTlsMode;
 export type DatabaseEnvironmentClass = 'local' | 'non-local' | 'unknown';
 
-export const BACKUP_TLS_MODES: readonly BackupTlsMode[] = Object.freeze([
-  'disable',
-  'require',
-  'verify-ca',
-]);
+export const BACKUP_TLS_MODES: readonly BackupTlsMode[] = DB_TLS_MODES;
 
 export interface BackupTlsPolicy {
   mode: BackupTlsMode;
   environment: DatabaseEnvironmentClass;
+  cliClient: ResolvedCliClientIdentity;
   cliArgs: string[];
   warnings: string[];
 }
 
-/** Trim + lowercase only; internal whitespace is preserved so typos are rejected. */
-function normalizeDbTlsValue(value: string | undefined): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
-}
-
 /**
- * Classify the deployment environment — mirrors `classifyDatabaseEnvironment`
- * in db-tls.js: COURTZON_MIGRATION_ENV wins, then NODE_ENV; both unset is
- * `unknown` and is never treated as local.
+ * Classify the deployment environment — delegates to the canonical
+ * classifyDatabaseEnvironment() in db-tls.js.
  */
 export function classifyBackupDatabaseEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): DatabaseEnvironmentClass {
-  const migrationEnv = normalizeDbTlsValue(env.COURTZON_MIGRATION_ENV);
-  if (migrationEnv) return migrationEnv === 'local' ? 'local' : 'non-local';
-
-  const nodeEnv = normalizeDbTlsValue(env.NODE_ENV);
-  if (!nodeEnv) return 'unknown';
-
-  return nodeEnv === 'development' || nodeEnv === 'test' ? 'local' : 'non-local';
-}
-
-function validateBackupCaCertificate(caPath: string): void {
-  let stats;
-  try {
-    stats = statSync(caPath);
-  } catch {
-    throw new BackupTlsPolicyError(
-      `DB_TLS_MODE=verify-ca: DB_TLS_CA_PATH does not exist or is not accessible: ${caPath}`,
-    );
-  }
-  if (!stats.isFile()) {
-    throw new BackupTlsPolicyError(
-      `DB_TLS_MODE=verify-ca: DB_TLS_CA_PATH is not a regular file: ${caPath}`,
-    );
-  }
-
-  let pem: string;
-  try {
-    pem = readFileSync(caPath, 'utf8');
-  } catch {
-    throw new BackupTlsPolicyError(
-      `DB_TLS_MODE=verify-ca: DB_TLS_CA_PATH is not readable: ${caPath}`,
-    );
-  }
-  if (!pem.includes('BEGIN CERTIFICATE')) {
-    throw new BackupTlsPolicyError(
-      `DB_TLS_MODE=verify-ca: DB_TLS_CA_PATH is not a PEM certificate file: ${caPath}`,
-    );
-  }
-  try {
-    // Throws on malformed DER/base64 payloads: a PEM header alone is not enough.
-    new X509Certificate(pem);
-  } catch {
-    throw new BackupTlsPolicyError(
-      `DB_TLS_MODE=verify-ca: DB_TLS_CA_PATH contains an invalid certificate: ${caPath}`,
-    );
-  }
+  return classifyDatabaseEnvironment(env);
 }
 
 /**
- * Resolve the dump client TLS policy. Fails closed: a non-local (or
- * unclassified) deployment must state DB_TLS_MODE explicitly, and verify-ca
- * requires a readable, valid PEM CA at DB_TLS_CA_PATH.
+ * Resolve the dump client TLS policy from the canonical implementation.
+ * Fails closed as BackupTlsPolicyError; disable mode probes `mysqldump
+ * --version` only (no DB connection, no credential exposure).
  */
-export function resolveBackupTlsPolicy(env: NodeJS.ProcessEnv = process.env): BackupTlsPolicy {
-  const environment = classifyBackupDatabaseEnvironment(env);
-  const raw = normalizeDbTlsValue(env.DB_TLS_MODE);
-
-  let mode: BackupTlsMode;
-  if (!raw) {
-    if (environment === 'local') {
-      mode = 'disable';
-    } else if (environment === 'non-local') {
-      throw new BackupTlsPolicyError(
-        'DB_TLS_MODE is not set. Non-local deployments must choose an explicit ' +
-          'database TLS policy: disable, require or verify-ca ' +
-          '(COURTZON_MIGRATION_ENV/NODE_ENV report a non-local environment). ' +
-          'Refusing to fall back to plaintext.',
-      );
-    } else {
-      throw new BackupTlsPolicyError(
-        'DB_TLS_MODE is not set and the deployment environment cannot be ' +
-          'classified (COURTZON_MIGRATION_ENV and NODE_ENV are both unset). ' +
-          'Set DB_TLS_MODE explicitly to one of: disable, require, verify-ca. ' +
-          'Refusing to infer local plaintext from missing environment variables.',
-      );
+export function resolveBackupTlsPolicy(
+  env: NodeJS.ProcessEnv = process.env,
+  options: DbTlsResolveOptions = {},
+): BackupTlsPolicy {
+  try {
+    const cliClientCandidates = options.cliClientCandidates ?? ['mysqldump'];
+    const resolvedOptions: DbTlsResolveOptions = {
+      ...options,
+      // The backup service spawns `mysqldump`; identify that exact binary.
+      cliClientCandidates,
+    };
+    if (
+      !options.cliClient &&
+      (options.cliClientKind === 'mysql' || options.cliClientKind === 'mariadb')
+    ) {
+      resolvedOptions.cliClient = {
+        kind: options.cliClientKind,
+        executable: cliClientCandidates[0] ?? 'mysqldump',
+      };
     }
-  } else if (!BACKUP_TLS_MODES.includes(raw as BackupTlsMode)) {
+    const policy = resolveDbTlsPolicy(env, resolvedOptions);
+    const cliClient = policy.cliClient;
+    return {
+      mode: policy.mode,
+      environment: policy.environment,
+      cliClient,
+      cliArgs: policy.cliArgs,
+      warnings: policy.warnings,
+    };
+  } catch (error) {
     throw new BackupTlsPolicyError(
-      `Invalid DB_TLS_MODE "${raw}". Expected one of: ${BACKUP_TLS_MODES.join(', ')}.`,
-    );
-  } else {
-    mode = raw as BackupTlsMode;
-  }
-
-  let caPath: string | null = null;
-  if (mode === 'verify-ca') {
-    caPath = typeof env.DB_TLS_CA_PATH === 'string' ? env.DB_TLS_CA_PATH.trim() : '';
-    if (!caPath) {
-      throw new BackupTlsPolicyError(
-        'DB_TLS_MODE=verify-ca requires DB_TLS_CA_PATH to point at the PEM CA ' +
-          'certificate used to sign the MySQL server certificate.',
-      );
-    }
-    if (/\s/.test(caPath)) {
-      throw new BackupTlsPolicyError(
-        'DB_TLS_CA_PATH must not contain whitespace: the dump client and the ' +
-          'other database clients must resolve the identical path.',
-      );
-    }
-    validateBackupCaCertificate(caPath);
-  }
-
-  const warnings: string[] = [];
-  if (mode === 'disable' && environment !== 'local') {
-    warnings.push(
-      'WARNING: DB_TLS_MODE=disable is explicitly set in a non-local ' +
-        'environment — the mysqldump connection is NOT encrypted.',
+      error instanceof Error ? error.message : String(error),
     );
   }
-
-  const cliArgs = mode === 'disable'
-    ? ['--skip-ssl']
-    : mode === 'require'
-      // --ssl requests TLS; MariaDB's client verifies by default, so identity
-      // verification must be disabled explicitly for "encrypted only".
-      ? ['--ssl', '--skip-ssl-verify-server-cert']
-      : ['--ssl', `--ssl-ca=${caPath}`, '--ssl-verify-server-cert'];
-
-  return { mode, environment, cliArgs, warnings };
 }
 
 /** Secret-free one-line description safe to log. */
@@ -1202,6 +1128,7 @@ async function streamDumpToFile(
   tmpPath: string,
   db: BackupIdentity,
   tlsCliArgs: string[],
+  dumpBin: string,
   key: Buffer,
   lock: BackupLockHandle,
   maxBackupBytes: number,
@@ -1237,7 +1164,7 @@ async function streamDumpToFile(
       outcome.credentialCleanup = 'retained';
     }
 
-    child = spawn('mysqldump', buildDumpArgs(db, tlsCliArgs, credentials?.path), {
+    child = spawn(dumpBin, buildDumpArgs(db, tlsCliArgs, credentials?.path), {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: buildDumpChildEnv(),
     });
@@ -1893,6 +1820,7 @@ async function performBackup(): Promise<BackupResult> {
       tmpPath,
       db,
       tls.cliArgs,
+      tls.cliClient.executable,
       key,
       lock,
       maxBackupBytes,
