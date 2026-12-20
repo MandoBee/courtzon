@@ -60,8 +60,12 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               {
                 echo "env: uid=$(id -u) node=$(command -v node) trusted=${CZ_SECRET_TRUSTED_BIN:-}"
-                grep -E '^not ok [0-9]+ - ' "$log" || true
-                grep -E '^    [^[:space:]]' "$log" || true
+                if ! grep -E '^not ok [0-9]+ - ' "$log"; then
+                  echo "No 'not ok' test lines found in G4 test output."
+                fi
+                if ! grep -E '^    [^[:space:]]' "$log"; then
+                  echo "No indented diagnostic lines found in G4 test output."
+                fi
               } > /tmp/g4-fail-summary.txt
               summary=$(head -15 /tmp/g4-fail-summary.txt | sed ':a;N;$!ba;s/\n/%0A/g')
               echo "::error title=G4 Node test failure::${summary}"
@@ -83,8 +87,12 @@ jobs:
           sudo env "PATH=$PATH" "CZ_SECRET_TRUSTED_BIN=$secure_bin" "$secure_bin/node" --test scripts/tests/secret-fd-handoff.test.mjs scripts/tests/cli-shell-secret-handoff.test.mjs > /tmp/g4-root.log 2>&1 || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error title=G4 root environment::uid=$(id -u) node=$(command -v node) trusted=$secure_bin"
-            grep -E '^not ok [0-9]+ - ' /tmp/g4-root.log || true
-            grep -E '^    [^[:space:]]' /tmp/g4-root.log || true
+            if ! grep -E '^not ok [0-9]+ - ' /tmp/g4-root.log; then
+              echo "No 'not ok' test lines found in G4 root test output."
+            fi
+            if ! grep -E '^    [^[:space:]]' /tmp/g4-root.log; then
+              echo "No indented diagnostic lines found in G4 root test output."
+            fi
             exit "$rc"
           fi
 

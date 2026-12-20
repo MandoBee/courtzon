@@ -235,7 +235,7 @@ describe('migration guard — enforced in BOTH execution paths', () => {
     // never replays the additive 001-162 chain over a baseline-hydrated DB.
     const stampMarker = 'Stamping migration_history';
     const stampIdx = ep.indexOf(stampMarker);
-    const seedIdx = ep.indexOf('Importing seed data');
+    const seedIdx = ep.indexOf('# CZ-FRESH_SEED_BEGIN');
     const stampSection = ep.slice(stampIdx, stampIdx + 1400);
     expect(seedIdx).toBeGreaterThan(-1);
     expect(stampIdx).toBeGreaterThan(seedIdx);

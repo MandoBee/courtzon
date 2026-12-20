@@ -318,6 +318,45 @@ test('integration harness mirrors the limited fresh-bootstrap order', () => {
   assert.ok(setup.includes("input: readFileSync(resolve(migrationsDir, file), 'utf8')"));
 });
 
+test('Test workflow mirrors the limited fresh-bootstrap order in both backend jobs', () => {
+  const workflow = readText('.github/workflows/test.yml');
+  const jobBlock = (name) => {
+    const start = workflow.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `missing ${name} job in test workflow`);
+    const rest = workflow.slice(start + 1);
+    const next = rest.search(/\n  [A-Za-z0-9_-]+:\n/);
+    return next >= 0 ? rest.slice(0, next) : rest;
+  };
+  const ordered = [
+    ...['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql']
+      .map((seed) => `node scripts/seed.js --seed-file ${seed}`),
+    ...FRESH_DATA_MIGRATIONS.map((migration) => `../database/migrations/${migration}`),
+    ...['005_accounting_defaults.sql', '006_account_templates.sql']
+      .map((seed) => `node scripts/seed.js --seed-file ${seed}`),
+  ];
+  for (const job of ['test-backend', 'test-integration']) {
+    const block = jobBlock(job);
+    let last = -1;
+    for (const fragment of ordered) {
+      const idx = block.indexOf(fragment);
+      assert.ok(idx > last, `${job} must run ${fragment} in canonical fresh-bootstrap order`);
+      last = idx;
+    }
+    assert.equal(
+      (block.match(/node scripts\/seed\.js --seed-file /g) ?? []).length,
+      5,
+      `${job} must run exactly the five canonical seed files`,
+    );
+    assert.equal(
+      (block.match(/\.\.\/database\/migrations\//g) ?? []).length,
+      FRESH_DATA_MIGRATIONS.length,
+      `${job} must run exactly the approved fresh data migrations`,
+    );
+    assert.ok(block.includes('set -euo pipefail'), `${job} seed step must remain fail-fast`);
+    assert.ok(!block.includes('004_chart_of_accounts.sql'), `${job} must not reintroduce legacy seed 004`);
+  }
+});
+
 test('L4 accounting catalog migrations remain ordered and migration-owned; unresolved gaps are explicit', () => {
   for (const name of REQUIRED_L4_MIGRATIONS) {
     const rel = join(MIGRATIONS_REL, name);
