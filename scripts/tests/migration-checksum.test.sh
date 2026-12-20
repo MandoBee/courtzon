@@ -18,8 +18,26 @@ STATE="$TMP/state"
 MIGRATIONS_DIR="$TMP/database/migrations"
 BASELINE_DIR="$TMP/database/baseline"
 mkdir -p "$STATE/history" "$STATE/latest" "$MIGRATIONS_DIR" "$BASELINE_DIR" "$TMP/bin"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/mysql"
+# Fake mysql executable used by db-tls.sh's --version identity probe when
+# migrate.sh is sourced. It must identify as MySQL 8 without contacting a
+# database; the shell stub below handles all subsequent runner invocations.
+cat > "$TMP/bin/mysql" <<'FAKE_MYSQL'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+  printf '%s\n' 'mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))'
+  exit 0
+fi
+exit 0
+FAKE_MYSQL
 chmod +x "$TMP/bin/mysql"
+FAKE_MYSQL_VERSION="$("$TMP/bin/mysql" --version)"
+case "$FAKE_MYSQL_VERSION" in
+  'mysql  Ver 8.0.39-0ubuntu0.24.04.1 for Linux on x86_64 ((Ubuntu))') ;;
+  *)
+    echo "FAIL: fake mysql --version output is not identifiable: $FAKE_MYSQL_VERSION" >&2
+    exit 1
+    ;;
+esac
 export PATH="$TMP/bin:$PATH"
 export COURTZON_MIGRATION_ENV=local
 
