@@ -16,6 +16,11 @@ import { dirname, resolve } from 'node:path';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 
 const DDL = `
+CREATE TABLE IF NOT EXISTS users (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS processed_commands (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   command_id VARCHAR(128) NOT NULL,
@@ -211,6 +216,9 @@ beforeAll(async () => {
   for (const stmt of DDL.split(';').filter(s => s.trim())) {
     await pool.execute(stmt.trim());
   }
+  // Minimal recipient row required by notificationRepository.create's
+  // INSERT ... SELECT ... FROM users WHERE id = ? (TEST E uses userId 77).
+  await pool.execute('INSERT IGNORE INTO users (id) VALUES (?)', [77]);
 }, 120000);
 
 afterAll(async () => {

@@ -9,29 +9,38 @@ import type { Command } from '../../../shared/command/command-base.js';
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS bookings (
-  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  public_id VARCHAR(36) NOT NULL,
-  user_id INT UNSIGNED NOT NULL,
-  organisation_id INT UNSIGNED NOT NULL,
-  branch_id INT UNSIGNED NOT NULL,
-  resource_id INT UNSIGNED NOT NULL,
-  booking_type VARCHAR(50) NOT NULL DEFAULT 'standard',
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  public_id CHAR(36) DEFAULT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  organisation_id BIGINT UNSIGNED NOT NULL,
+  branch_id INT UNSIGNED DEFAULT NULL,
+  resource_id BIGINT UNSIGNED NOT NULL,
+  booking_type ENUM('public_match','private_match','academy','clinic','coach_session','tournament') NOT NULL,
   booking_date DATE NOT NULL,
   business_date DATE DEFAULT NULL,
-  start_time VARCHAR(10) NOT NULL,
-  end_time VARCHAR(10) NOT NULL,
-  start_at_utc DATETIME DEFAULT NULL,
-  end_at_utc DATETIME DEFAULT NULL,
-  total_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
-  commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
-  club_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
-  booking_status VARCHAR(50) NOT NULL DEFAULT 'pending',
-  payment_status VARCHAR(50) NOT NULL DEFAULT 'pending',
+  start_time TIME NOT NULL,
+  end_time TIME NOT NULL,
+  start_at_utc TIMESTAMP NULL DEFAULT NULL,
+  end_at_utc TIMESTAMP NULL DEFAULT NULL,
+  total_amount DECIMAL(12,2) NOT NULL,
+  tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+  tax_rate_id INT UNSIGNED DEFAULT NULL,
+  tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  tax_treatment ENUM('taxable','zero_rated','exempt') NOT NULL DEFAULT 'taxable',
+  price_type ENUM('net','gross') NOT NULL DEFAULT 'net',
+  commission_amount DECIMAL(12,2) DEFAULT 0.00,
+  club_amount DECIMAL(12,2) DEFAULT 0.00,
+  coach_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  booking_status ENUM('pending','pending_payment','confirmed','cancelled','completed','expired','checked_in','no_show') NOT NULL DEFAULT 'pending',
+  payment_status ENUM('pending','paid','refunded','partially_refunded','failed','penalty') DEFAULT 'pending',
+  aggregate_version INT UNSIGNED NOT NULL DEFAULT 1,
   payment_method VARCHAR(50) DEFAULT NULL,
   notes TEXT DEFAULT NULL,
   expires_at DATETIME DEFAULT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  series_id BIGINT UNSIGNED DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS resources (
@@ -55,7 +64,7 @@ let mysql: StartedTestContainer;
 
 const sampleData = {
   userId: 1, branchId: 10, organisationId: 5, resourceId: 42,
-  bookingType: 'standard', bookingDate: '2026-07-23',
+  bookingType: 'private_match', bookingDate: '2026-07-23',
   startTime: '10:00', endTime: '11:00', totalAmount: 150.00,
   startAtUtc: '2026-07-23 08:00:00', endAtUtc: '2026-07-23 09:00:00',
   bookingStatus: 'pending', paymentStatus: 'pending',
@@ -67,7 +76,7 @@ async function createTestBooking(status = 'pending'): Promise<number> {
     `INSERT INTO bookings (public_id, user_id, organisation_id, branch_id, resource_id, booking_type,
       booking_date, start_time, end_time, total_amount, booking_status, payment_status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [generateUUID(), 1, 5, 10, 42, 'standard', '2026-07-23', '10:00', '11:00', 150.00, status, 'pending'],
+    [generateUUID(), 1, 5, 10, 42, 'private_match', '2026-07-23', '10:00', '11:00', 150.00, status, 'pending'],
   );
   const [rows] = await pool.execute('SELECT LAST_INSERT_ID() as id');
   return (rows as any[])[0].id;
@@ -156,7 +165,7 @@ describe('ConfirmBooking — Integration', () => {
       };
 
       await expect(confirmBookingHandler.execute(command, conn)).rejects.toThrow(
-        'Cannot confirm a cancelled or no-show booking',
+        'Illegal booking state transition: cancelled → confirmed',
       );
     } finally {
       conn.release();
@@ -176,7 +185,7 @@ describe('ConfirmBooking — Integration', () => {
     const events = confirmBookingHandler.events!(command, { bookingId: 42 });
 
     expect(events).toHaveLength(1);
-    expect(events[0].eventName).toBe('booking.confirmed');
+    expect(events[0].eventName).toBe('booking:confirmed');
     expect(events[0].payload.bookingId).toBe(42);
     expect(events[0].context.correlationId).toBe('integ-corr-001');
   });
