@@ -147,7 +147,22 @@ main() {
   done
 
   # Verify DB connection
-  mysql $MYSQL_ADMIN -N -e "SELECT 1;" >/dev/null 2>&1 || error "Cannot connect to MySQL"
+  local _cz_conn_err=""
+  local _cz_conn_status=0
+  set +e
+  _cz_conn_err=$(mysql $MYSQL_ADMIN -N -e "SELECT 1;" 2>&1 >/dev/null)
+  _cz_conn_status=$?
+  set -e
+  if [ "$_cz_conn_status" -ne 0 ]; then
+    log "ERROR: MySQL connection preflight failed with mysql exit code ${_cz_conn_status}."
+    if [ -n "$_cz_conn_err" ]; then
+      log "ERROR: MySQL client error: ${_cz_conn_err}"
+    else
+      log "ERROR: MySQL client error: <empty>"
+    fi
+    log "INFO: Failure occurred before any seed SQL file was executed."
+    error "Cannot connect to MySQL"
+  fi
 
   # ── Safety check: never overwrite existing user data ────────────────
   if [ "$specific_file" = "" ] && [ "$list_only" = false ]; then
