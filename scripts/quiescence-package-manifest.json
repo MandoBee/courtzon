@@ -1,0 +1,36 @@
+{
+  "artifacts": {
+    "adapter": {
+      "path": "/usr/local/sbin/courtzon-quiescence",
+      "sha256": "cbbfff3ff65bb89296d616c83226fd45ca52363bf3181ac7cb320372b35b08fb",
+      "size": 207675
+    },
+    "helper": {
+      "path": "/usr/local/sbin/courtzon-rollback",
+      "sha256": "42604b68e11d21a4c9de36a90f07e409f20560a515ae6dcdc8bdb57d92043ba7",
+      "size": 431419
+    },
+    "library": {
+      "path": "/usr/local/lib/courtzon-quiescence/rollback-release.py",
+      "sha256": "42604b68e11d21a4c9de36a90f07e409f20560a515ae6dcdc8bdb57d92043ba7",
+      "size": 431419
+    }
+  },
+  "contracts": {
+    "adapter_contract_version": 2,
+    "manifest_schema_read": [
+      1,
+      2
+    ],
+    "manifest_schema_write": 2,
+    "quiescence_evidence_schema": 1,
+    "quiescence_state_schema": 1,
+    "supported_coolify_runtime_profiles": [
+      "4.7.12"
+    ],
+    "target_descriptor_contract_version": 2
+  },
+  "package_format": "courtzon-quiescence-package",
+  "package_version": "3e-canonical-1",
+  "schema_version": 1
+}
