@@ -19,6 +19,14 @@ export default defineConfig({
     // provisioned for the run. No persistent development DB is targeted.
     globalSetup: ["./vitest.integration.global-setup.ts"],
     include: ["src/**/*.integration.spec.ts"],
+    // Baseline convergence requires the explicit external-disposable services
+    // contract and has its own minimal isolation config (see
+    // vitest.baseline-convergence.config.ts and the dedicated CI job).
+    exclude: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "src/infrastructure/migrations/__tests__/baseline-convergence.integration.spec.ts",
+    ],
     testTimeout: 180000,
     hookTimeout: 180000,
     fileParallelism: false,

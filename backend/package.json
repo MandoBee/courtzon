@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "test:unit": "vitest run",
     "test:int": "vitest run --config vitest.integration.config.ts",
+    "test:baseline-convergence": "vitest run --config vitest.baseline-convergence.config.ts",
     "test:coverage": "vitest run --coverage",
     "verify:production": "node scripts/verify-production.mjs",
     "validate:payment": "node scripts/validate-payment-flow.mjs"

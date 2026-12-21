@@ -28,6 +28,19 @@ const FRESH_DATA_MIGRATIONS = [
   '212_restore_general_expense_account.sql',
 ];
 
+// CI shared-DB fixture DML-only prerequisites (authoritative migration
+// definitions). 155 must precede seed 005 so 005's 4191 mappings resolve;
+// 115/148 must follow seed 005 so the base accounts exist and 148 can reconcile
+// marketplace_wallet_refund to 2202/4160. Mixed schema/data 104 (3100) and 106
+// (INPUT-TAX) plus unresolved 2400 remain blocked and Full L4 is not claimed.
+const CI_INTEGRATION_PRE_SEED_DML = [
+  '155_revenue_account_separation.sql',
+];
+const CI_INTEGRATION_POST_SEED_DML = [
+  '115_booking_wallet_refund.sql',
+  '148_marketplace_accounting_mapping.sql',
+];
+
 // L4 catalog definitions remain migration-owned. This is the dependency-ordered
 // source list required for the accounting catalog; full fresh-bootstrap
 // execution of the remaining files (notably mixed 104/106) remains BLOCKED
@@ -318,7 +331,7 @@ test('integration harness mirrors the limited fresh-bootstrap order', () => {
   assert.ok(setup.includes("input: readFileSync(resolve(migrationsDir, file), 'utf8')"));
 });
 
-test('Test workflow mirrors the limited fresh-bootstrap order in both backend jobs', () => {
+test('Test workflow mirrors limited fresh-bootstrap and explicit CI DML-only prerequisites', () => {
   const workflow = readText('.github/workflows/test.yml');
   const jobBlock = (name) => {
     const start = workflow.indexOf(`\n  ${name}:\n`);
@@ -327,17 +340,25 @@ test('Test workflow mirrors the limited fresh-bootstrap order in both backend jo
     const next = rest.search(/\n  [A-Za-z0-9_-]+:\n/);
     return next >= 0 ? rest.slice(0, next) : rest;
   };
-  const ordered = [
-    ...['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql']
-      .map((seed) => `node scripts/seed.js --seed-file ${seed}`),
-    ...FRESH_DATA_MIGRATIONS.map((migration) => `../database/migrations/${migration}`),
-    ...['005_accounting_defaults.sql', '006_account_templates.sql']
-      .map((seed) => `node scripts/seed.js --seed-file ${seed}`),
+  const seedCommand = (seed) => `node scripts/seed.js --seed-file ${seed}`;
+  const migrationPath = (migration) => `../database/migrations/${migration}`;
+  const baseOrdered = [
+    ...['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql'].map(seedCommand),
+    ...FRESH_DATA_MIGRATIONS.map(migrationPath),
+    ...['005_accounting_defaults.sql', '006_account_templates.sql'].map(seedCommand),
+  ];
+  const integrationOrdered = [
+    ...['001_baseline.sql', '002_academy_programs.sql', '003_player_demo.sql'].map(seedCommand),
+    ...['099_coa_hierarchy.sql', '118_l4_default_catalog.sql'].map(migrationPath),
+    ...CI_INTEGRATION_PRE_SEED_DML.map(migrationPath),
+    migrationPath('212_restore_general_expense_account.sql'),
+    ...['005_accounting_defaults.sql', '006_account_templates.sql'].map(seedCommand),
+    ...CI_INTEGRATION_POST_SEED_DML.map(migrationPath),
   ];
   for (const job of ['test-backend', 'test-integration']) {
     const block = jobBlock(job);
     let last = -1;
-    for (const fragment of ordered) {
+    for (const fragment of baseOrdered) {
       const idx = block.indexOf(fragment);
       assert.ok(idx > last, `${job} must run ${fragment} in canonical fresh-bootstrap order`);
       last = idx;
@@ -347,14 +368,32 @@ test('Test workflow mirrors the limited fresh-bootstrap order in both backend jo
       5,
       `${job} must run exactly the five canonical seed files`,
     );
-    assert.equal(
-      (block.match(/\.\.\/database\/migrations\//g) ?? []).length,
-      FRESH_DATA_MIGRATIONS.length,
-      `${job} must run exactly the approved fresh data migrations`,
-    );
     assert.ok(block.includes('set -euo pipefail'), `${job} seed step must remain fail-fast`);
     assert.ok(!block.includes('004_chart_of_accounts.sql'), `${job} must not reintroduce legacy seed 004`);
+    assert.ok(!block.includes('104_year_close.sql'), `${job} must not replay mixed schema/data migration 104`);
+    assert.ok(!block.includes('106_tax_accounting.sql'), `${job} must not replay mixed schema/data migration 106`);
   }
+
+  const backendBlock = jobBlock('test-backend');
+  assert.equal(
+    (backendBlock.match(/\.\.\/database\/migrations\//g) ?? []).length,
+    FRESH_DATA_MIGRATIONS.length,
+    'test-backend must remain on the approved limited fresh data migrations',
+  );
+
+  const integrationBlock = jobBlock('test-integration');
+  let last = -1;
+  for (const fragment of integrationOrdered) {
+    const idx = integrationBlock.indexOf(fragment);
+    assert.ok(idx > last, `test-integration must run ${fragment} in dependency order`);
+    last = idx;
+  }
+  assert.equal(
+    (integrationBlock.match(/\.\.\/database\/migrations\//g) ?? []).length,
+    FRESH_DATA_MIGRATIONS.length + CI_INTEGRATION_PRE_SEED_DML.length + CI_INTEGRATION_POST_SEED_DML.length,
+    'test-integration must run exactly the approved limited plus CI DML-only migrations',
+  );
+  assert.ok(integrationBlock.includes('remain blocked'), 'CI workflow must keep the 104/106/2400 blockers explicit');
 });
 
 test('L4 accounting catalog migrations remain ordered and migration-owned; unresolved gaps are explicit', () => {
