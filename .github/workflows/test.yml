@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+
 jobs:
   test-backend:
     name: Backend Tests
@@ -47,12 +50,12 @@ jobs:
       - name: Install MySQL client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-mysql-client
       - name: Create fresh schema (baseline)
-        # Mirrors the Docker entrypoint / integration harness: the baseline is the
-        # full final schema; its appended section emits a non-fatal "table already
-        # exists" warning, so --force is used and the exit status is tolerated.
+        env:
+          MYSQL_PWD: test_root
         run: |
-          mysql -h 127.0.0.1 -P 3306 -uroot -ptest_root -e "DROP DATABASE IF EXISTS courtzon_v2_test; CREATE DATABASE courtzon_v2_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-          mysql -h 127.0.0.1 -P 3306 -uroot -ptest_root --force courtzon_v2_test -e "source ../database/baseline/001_courtzon_v3.sql" || echo "baseline residual warnings tolerated"
+          set -euo pipefail
+          mysql -h 127.0.0.1 -P 3306 -uroot -e "DROP DATABASE IF EXISTS courtzon_v2_test; CREATE DATABASE courtzon_v2_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql -h 127.0.0.1 -P 3306 -uroot courtzon_v2_test < ../database/baseline/001_courtzon_v3.sql
       - name: Seed database (canonical seed mechanism)
         run: |
           set -euo pipefail
@@ -124,19 +127,21 @@ jobs:
       - name: Install MySQL client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-mysql-client
       - name: Apply baseline schema to courtzon_v3
+        env:
+          MYSQL_PWD: courtzon2026
         run: |
           set -euo pipefail
-          mysql -h 127.0.0.1 -P 3307 -uroot -pcourtzon2026 -e "DROP DATABASE IF EXISTS courtzon_v3; CREATE DATABASE courtzon_v3 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          mysql -h 127.0.0.1 -P 3307 -uroot -e "DROP DATABASE IF EXISTS courtzon_v3; CREATE DATABASE courtzon_v3 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
           # Import WITHOUT --force so any SQL error fails the job, matching the
           # canonical import paths (scripts/migrate.sh and backend/docker-entrypoint.sh).
           # This keeps ALTER TABLE / CREATE TRIGGER / reference INSERT failures
           # fail-closed, not just missing tables.
-          mysql -h 127.0.0.1 -P 3307 -uroot -pcourtzon2026 courtzon_v3 -e "source ../database/baseline/001_courtzon_v3.sql"
+          mysql -h 127.0.0.1 -P 3307 -uroot courtzon_v3 -e "source ../database/baseline/001_courtzon_v3.sql"
           # Secondary check: the authoritative baseline declares exactly one
           # CREATE TABLE per table (328 as of this commit) and creates no views;
           # every declared table must exist.
           expected_tables=$(grep -o 'CREATE TABLE' ../database/baseline/001_courtzon_v3.sql | wc -l)
-          actual_tables=$(mysql -h 127.0.0.1 -P 3307 -uroot -pcourtzon2026 -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='courtzon_v3' AND table_type='BASE TABLE'")
+          actual_tables=$(mysql -h 127.0.0.1 -P 3307 -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='courtzon_v3' AND table_type='BASE TABLE'")
           echo "baseline tables in courtzon_v3: ${actual_tables} (expected ${expected_tables})"
           if [ "${actual_tables}" -ne "${expected_tables}" ]; then
             echo "FAIL: baseline import incomplete - expected ${expected_tables} tables, found ${actual_tables}"
@@ -150,9 +155,19 @@ jobs:
           node scripts/seed.js --seed-file 003_player_demo.sql
           MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/099_coa_hierarchy.sql
           MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/118_l4_default_catalog.sql
+          # Authoritative DML-only prerequisite from migration 155 (defines
+          # 4191/4192/4193 and renames 4110/4160/4180). It must run before
+          # seed 005 so 005's academy commission mappings resolve 4191.
+          MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/155_revenue_account_separation.sql
           MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/212_restore_general_expense_account.sql
           node scripts/seed.js --seed-file 005_accounting_defaults.sql
           node scripts/seed.js --seed-file 006_account_templates.sql
+          # Authoritative DML-only prerequisites for marketplace_wallet_refund:
+          # 115 defines the event's mapping rows after seed 005 base accounts
+          # exist; 148 reconciles them to 2202/4160. Mixed schema/data 104/106
+          # (3100 / INPUT-TAX) and unresolved 2400 remain blocked; see P10-F04.
+          MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/115_booking_wallet_refund.sql
+          MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME" < ../database/migrations/148_marketplace_accounting_mapping.sql
         env:
           DB_HOST: 127.0.0.1
           DB_PORT: 3307
@@ -177,6 +192,76 @@ jobs:
           REDIS_PORT: 6379
           REDIS_DB: 0
           NODE_ENV: test
+
+  test-baseline-convergence:
+    name: Backend Baseline Convergence
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: courtzon2026
+          MYSQL_DATABASE: courtzon_v3
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -u root -pcourtzon2026"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Install MySQL client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-mysql-client
+      - name: Run baseline convergence under external disposable contract
+        # The spec requires the explicit external-disposable safety contract:
+        # explicit loopback COURTZON_INTEGRATION_* settings and the positive
+        # per-run marker row in courtzon_integration_guard.disposable_run_token.
+        run: |
+          set -euo pipefail
+          RUN_TOKEN="$(openssl rand -hex 32)"
+          export COURTZON_INTEGRATION_SERVICES=external-disposable
+          export COURTZON_INTEGRATION_DISPOSABLE_DB=1
+          export COURTZON_INTEGRATION_DB_HOST=127.0.0.1
+          export COURTZON_INTEGRATION_DB_PORT=3307
+          export COURTZON_INTEGRATION_DB_USER=root
+          export COURTZON_INTEGRATION_DB_PASSWORD=courtzon2026
+          export COURTZON_INTEGRATION_REDIS_HOST=127.0.0.1
+          export COURTZON_INTEGRATION_REDIS_PORT=6379
+          export COURTZON_INTEGRATION_REDIS_DB=0
+          # Explicit test-only non-empty value required by the external contract;
+          # baseline convergence verifies MySQL only and opens no Redis connection.
+          export COURTZON_INTEGRATION_REDIS_PASSWORD=courtzon-ci-redis-unused
+          export COURTZON_INTEGRATION_RUN_TOKEN="$RUN_TOKEN"
+          export NODE_ENV=test
+          MYSQL_PWD="$COURTZON_INTEGRATION_DB_PASSWORD" mysql -h 127.0.0.1 -P 3307 -uroot <<SQL
+          CREATE DATABASE courtzon_integration_guard;
+          CREATE TABLE courtzon_integration_guard.disposable_run_token (
+            run_token CHAR(64) NOT NULL PRIMARY KEY,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+          ) ENGINE=InnoDB;
+          INSERT INTO courtzon_integration_guard.disposable_run_token (run_token) VALUES ('${RUN_TOKEN}');
+          SQL
+          npm run test:baseline-convergence
 
   test-frontend:
     name: Frontend Tests

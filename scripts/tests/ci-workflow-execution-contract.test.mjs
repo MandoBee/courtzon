@@ -345,3 +345,71 @@ test('P7-01: CI integration job targets the approved database and port', () => {
     'integration job must explicitly enable disposable isolated mode (OI-09)',
   );
 });
+
+// --- RC-5: baseline convergence runs under the external-disposable contract --
+
+test('RC-5: baseline convergence CI job uses the explicit external-disposable contract and marker', () => {
+  const jobs = workflows.get('test.yml');
+  const baseline = jobs?.find((job) => job.id === 'test-baseline-convergence');
+  assert.ok(baseline, 'test-baseline-convergence job must exist');
+  const runs = baseline.steps.filter((step) => /npm run test:baseline-convergence/.test(step.run ?? ''));
+  assert.equal(runs.length, 1, 'exactly one baseline convergence test step');
+  assert.ok(WORKSPACES.backend.scripts['test:baseline-convergence'],
+    'backend package.json must expose test:baseline-convergence');
+  const body = runs[0].run ?? '';
+  for (const required of [
+    'COURTZON_INTEGRATION_SERVICES=external-disposable',
+    'COURTZON_INTEGRATION_DISPOSABLE_DB=1',
+    'COURTZON_INTEGRATION_DB_HOST=127.0.0.1',
+    'COURTZON_INTEGRATION_DB_PORT=3307',
+    'COURTZON_INTEGRATION_DB_USER=root',
+    'COURTZON_INTEGRATION_DB_PASSWORD=courtzon2026',
+    'COURTZON_INTEGRATION_REDIS_HOST=127.0.0.1',
+    'COURTZON_INTEGRATION_REDIS_PORT=6379',
+    'COURTZON_INTEGRATION_REDIS_DB=0',
+    'COURTZON_INTEGRATION_REDIS_PASSWORD=',
+    'COURTZON_INTEGRATION_RUN_TOKEN="$RUN_TOKEN"',
+    'openssl rand -hex 32',
+    'CREATE DATABASE courtzon_integration_guard',
+    'disposable_run_token',
+    'run_token CHAR(64)',
+    'INSERT INTO courtzon_integration_guard.disposable_run_token',
+  ]) {
+    assert.ok(body.includes(required), `baseline convergence CI step must include ${required}`);
+  }
+  assert.doesNotMatch(body, /\|\|\s*true/, 'baseline convergence step must not swallow failures');
+  assert.doesNotMatch(body, /continue-on-error:\s*true/, 'baseline convergence must be blocking');
+
+  const integrationConfig = read('backend/vitest.integration.config.ts');
+  assert.match(integrationConfig, /exclude:\s*\[[\s\S]*baseline-convergence\.integration\.spec\.ts/,
+    'default integration profile must exclude the external-disposable baseline convergence spec');
+});
+
+// --- G1: CI security posture and fail-closed baseline import ----------------
+
+test('G1: test workflow uses read-only token permissions', () => {
+  const text = read('.github/workflows/test.yml');
+  assert.match(text, /^permissions:\n  contents: read$/m,
+    'test.yml must declare least-privilege top-level contents: read permissions');
+  assert.doesNotMatch(text, /permissions:\s*write-all/,
+    'test.yml must not request write-all token permissions');
+});
+
+test('G1: baseline imports fail closed and credentials stay out of CLI args', () => {
+  const jobs = workflows.get('test.yml');
+  const backend = jobs?.find((job) => job.id === 'test-backend');
+  assert.ok(backend, 'test-backend job must exist');
+  const importStep = backend.steps.find((step) => step.name === 'Create fresh schema (baseline)');
+  assert.ok(importStep, 'test-backend baseline import step must exist');
+  assert.match(importStep.run ?? '', /set -euo pipefail/,
+    'baseline import step must fail fast');
+  assert.doesNotMatch(importStep.run ?? '', /--force/,
+    'baseline import must not force past SQL failures');
+  assert.doesNotMatch(importStep.run ?? '', /\|\|\s*(?:true|echo)\b/,
+    'baseline import must not swallow failures');
+  assert.match(importStep.raw, /MYSQL_PWD:\s*\S+/,
+    'baseline import credentials must be supplied via the step environment');
+  const text = read('.github/workflows/test.yml');
+  assert.doesNotMatch(text, /\bmysql\b[^\n]*\s-p(?=\S)/,
+    'mysql password flags must not appear on command lines');
+});
