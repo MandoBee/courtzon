@@ -41,7 +41,7 @@ Seed imported with `SET FOREIGN_KEY_CHECKS=0` (standard practice for circular de
 - Role 1052 → organisation_id=6 → org 6 exists ✓
 - Role 1052 `org_id_normalized` = 6 (VIRTUAL column works correctly) ✓
 
-**Super admin login:** User 1 has pbkdf2-sha512 password hash, email `mniazyy@gmail.com` ✓
+**Super admin login:** User 1 has pbkdf2-sha512 password hash, email `<REDACTED_EMAIL>` ✓
 
 ## Issues Found
 

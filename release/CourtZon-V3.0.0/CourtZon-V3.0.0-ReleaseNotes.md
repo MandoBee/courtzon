@@ -108,10 +108,10 @@ curl http://localhost:5173/
 # → CourtZon app
 
 # Login (super admin)
-curl -X POST http://localhost:3000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"phoneNumber":"01012637733","countryCode":"+20","password":"123456"}'
-# → 200 OK
+# Obtain the initial Super Admin credential from the approved secret manager and
+# supply it at runtime. Never record the phone number or password in this
+# document or in shell history.
+# Expected: 200 OK
 ```
 
 ## Known Limitations

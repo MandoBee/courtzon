@@ -10,12 +10,19 @@ Comprehensive smoke tests performed on auth flow, public endpoints, protected ad
 
 ## Test Credentials
 
-| Field        | Value            |
-|------------- |------------------|
-| phoneNumber  | 01012637733      |
-| countryCode  | +20              |
-| password     | 123456           |
-| Role         | super_admin (467 permissions) |
+The credentials used for this historical smoke test have been redacted. They
+were test credentials for the seeded Super Admin account and must be
+treated as compromised; they are not documented here.
+
+| Field        | Value              |
+|------------- |--------------------|
+| phoneNumber  | `<redacted>`       |
+| countryCode  | `+20`              |
+| password     | `<redacted>`       |
+| Role         | `super_admin` (historical test result) |
+
+> The test outcome and date below are preserved. Credential redaction does not
+> indicate that the account or production credentials were rotated.
 
 ## Auth System Findings
 
@@ -33,7 +40,7 @@ Comprehensive smoke tests performed on auth flow, public endpoints, protected ad
 | POST /auth/login (valid)      | 200    | User object + session + cookies  |
 | POST /auth/login (wrong pw)   | 401    | Correctly rejected               |
 | POST /auth/login (wrong phone)| 401    | Correctly rejected               |
-| GET /auth/me (Bearer token)   | 200    | `{ user: { id:1, fullName: "Mohamed Niazy", roles: ["super_admin"] } }` |
+| GET /auth/me (Bearer token)   | 200    | `{ user: { id: 1, fullName: "[REDACTED TEST IDENTITY]", roles: ["super_admin"] } }` |
 | GET /auth/me (no token)       | 200    | `{ user: null }` (always 200)    |
 | GET /roles (no auth)          | 401    | Correctly rejected               |
 

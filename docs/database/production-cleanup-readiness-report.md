@@ -14,17 +14,17 @@
 
 | Item | Specification | Database Actual | Status |
 |------|--------------|-----------------|--------|
-| Super Admin | ID 1 | ID 1 — Mohamed Niazy (`+2001012637733`) | **MATCH** |
-| Tarek Zaki (01227771587) | Phone `01227771587` | **NOT FOUND** — no user with this phone exists | **MISMATCH** |
+| Super Admin | ID 1 | ID 1 — Mohamed Niazy (`+20<REDACTED_PHONE>`) | **MATCH** |
+| Tarek Zaki (<REDACTED_PHONE>) | Phone `<REDACTED_PHONE>` | **NOT FOUND** — no user with this phone exists | **MISMATCH** |
 
-**Finding:** The specification references "Tarek Zaki (Phone: 01227771587)" but this user does not exist in the actual database. The closest protected users are:
+**Finding:** The specification references "Tarek Zaki (Phone: <REDACTED_PHONE>)" but this user does not exist in the actual database. The closest protected users are:
 
 | Keep | ID | Name | Phone | Roles | Reason |
 |------|----|------|-------|-------|--------|
-| ✅ | 1 | Mohamed Niazy | `+2001012637733` | `super_admin` | Platform super administrator |
-| ✅ | 51 | Mohamed Niazy | `+2001012637701` | `player`, `shop-admin` | Secondary admin account |
+| ✅ | 1 | Mohamed Niazy | `+20<REDACTED_PHONE>` | `super_admin` | Platform super administrator |
+| ✅ | 51 | Mohamed Niazy | `<REDACTED_PHONE>` | `player`, `shop-admin` | Secondary admin account |
 
-**Specification correction:** Replace "Tarek Zaki (Phone: 01227771587)" with:
+**Specification correction:** Replace "Tarek Zaki (Phone: <REDACTED_PHONE>)" with:
 ```
 KEEP WHERE id = 1                           -- Super Admin (Mohamed Niazy)
    OR id = 51                               -- Secondary admin account (Mohamed Niazy)
@@ -101,8 +101,10 @@ All 72 tables identified in the specification exist in the database. Key counts 
 DELETE FROM users WHERE id NOT IN (1, 51);
 -- Or equivalently:
 DELETE FROM users WHERE id NOT IN (1, 51)
-  AND full_phone NOT LIKE '%01227771587';  -- (for future Tarek Zaki)
+  AND full_phone NOT LIKE '%<REDACTED_PHONE>';  -- (for future Tarek Zaki)
 ```
+
+Note: <REDACTED_PHONE> in this historical SQL example is a placeholder, not a literal phone value. Do not execute this example with the placeholder; any required historical value must be obtained from an approved secure source.
 
 ### 2.2 User Roles
 
@@ -285,8 +287,8 @@ Of the 138 tables marked DELETE ALL ROWS, only the following contain data:
 
 | User | ID | Phone | Roles | Related Records Kept |
 |------|----|-------|-------|---------------------|
-| Mohamed Niazy (Super Admin) | 1 | `+2001012637733` | `super_admin` | user_roles, user_wallets, player_profiles, user_sessions |
-| Mohamed Niazy (Secondary) | 51 | `+2001012637701` | `player`, `shop-admin` | user_roles, user_wallets, player_profiles, user_sessions |
+| Mohamed Niazy (Super Admin) | 1 | `+20<REDACTED_PHONE>` | `super_admin` | user_roles, user_wallets, player_profiles, user_sessions |
+| Mohamed Niazy (Secondary) | 51 | `<REDACTED_PHONE>` | `player`, `shop-admin` | user_roles, user_wallets, player_profiles, user_sessions |
 
 ### 7.3 FK Integrity
 
@@ -304,7 +306,7 @@ Based on actual database validation, the following corrections are needed to `fi
 
 | # | Section | Correction | Reason |
 |---|---------|-----------|--------|
-| 1 | Section 4.1 `users` | Phone `01227771587` → IDs `(1, 51)` | Tarek Zaki doesn't exist in database |
+| 1 | Section 4.1 `users` | Phone `<REDACTED_PHONE>` → IDs `(1, 51)` | Tarek Zaki doesn't exist in database |
 | 2 | Section 5.7 `user_sessions` | DELETE ALL ROWS → KEEP SELECTED (WHERE user_id IN (1, 51)) | Was in both DELETE and KEEP_SELECTED sections |
 | 3 | Section 8 Manual Review | 10 tables → DELETE ALL ROWS | All 10 are empty; only `products` remains MANUAL REVIEW |
 | 4 | Section 6 notifications | `notification_audit_trail` has 155 rows — add to EXPORT list | Verified non-empty |
