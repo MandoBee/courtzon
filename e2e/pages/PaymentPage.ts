@@ -55,12 +55,16 @@ export class PaymentPage {
 
   async waitForPaymentResult(): Promise<'success' | 'failure'> {
     await this.page.waitForLoadState('networkidle');
-    const success = this.page.locator(
-      '[data-testid="payment-success"], text=Payment Successful, text=Deposit completed',
-    ).first();
-    const failure = this.page.locator(
-      '[data-testid="payment-failure"], [data-testid="payment-error"], text=Payment Failed, text=Deposit failed',
-    ).first();
+    // Playwright selectors cannot mix CSS and the `text=` engine inside one
+    // comma-separated string; combine the two locators with `or()` instead.
+    const success = this.page
+      .locator('[data-testid="payment-success"]')
+      .or(this.page.getByText(/Payment Successful|Deposit completed/i))
+      .first();
+    const failure = this.page
+      .locator('[data-testid="payment-failure"], [data-testid="payment-error"]')
+      .or(this.page.getByText(/Payment Failed|Deposit failed/i))
+      .first();
 
     const result = await Promise.race([
       success.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'success' as const),
