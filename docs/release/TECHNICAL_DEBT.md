@@ -8,6 +8,8 @@
 | Historical register | `docs/HANDOVER_CURRENT/28_TECHNICAL_DEBT.md` (2026-10-04) is retained as a historical snapshot and is **not** superseded here |
 | Status vocabulary | `Open` / `Planned` / `Blocked` / `Completed` |
 
+> **OI-05 status reconciliation — 2026-12-20 (documentation-only; supersedes current-status readings of the 2026-12-16 closure records below):** Current OI-05 status is **OPEN** based on later Gate 3C / Gate 3E evidence. The 2026-12-16 `Resolved/Closed` entries, the TD-08 status row, the 2026-12-16 change-log entry, and the P8-09 active-count snapshots (including `67`) remain preserved as historical records at their recorded dates; they are not rewritten or recalculated by this note. Local repository/synthetic closure of residual findings does not prove Production retention or cleanup survival. **F-05 remains OPEN**; **R-01 remains FAIL / NOT VERIFIED**; **Gate 3D remains NOT AUTHORIZED**; **Production migration remains BLOCKED / NOT AUTHORIZED**. No historical date, phase score, acceptance criterion, active count, or official denominator is changed.
+
 Evidence labels: `[CONFIRMED]`, `[HYPOTHESIS]`, `[RECOMMENDATION]`, `[UNVERIFIED]`.
 No item below was implemented as part of P8.7.14.
 
@@ -612,6 +614,16 @@ The Phase 10 findings and OI-10 were remediated under explicit owner authorizati
 | **P10-F04** GitHub Actions workflow failures / CI config/triggers | Medium governance debt | Investigated/documented causes: Test seed applies legacy `004_chart_of_accounts.sql` on fresh empty baseline (self-referential FK; documented OI-09; skipped in OI-09 disposable run); CourtZon CI Docker Build `docker compose up -d` fails because Compose requires literal `/etc/courtzon/secrets/{mysql,redis,backend}` binds (`create_host_path:false`) + backend file secrets while CI only sets `REDIS_PASSWORD`; historical G4 node-test failure not reproduced in isolated Linux (non-root 93 pass/3 skip + 42 pass/4 skip; root 95 pass/1 skip + 46 pass); exact GitHub log unavailable (403). No workflow/settings change and no manual trigger; automatic runs on `daa608b4`: Security/Lint/Build/Frontend Smoke success, CourtZon CI failure only Docker Build, Test failure only seed step. Owner decision/authorization needed for authorized workflow/Compose/seed repair vs trigger policy. | **OPEN — Medium governance debt (investigated/documented 2026-12-17)** |
 
 - **Phase 10 / progress:** all 10 official tasks **DONE (10/10, 100%)**; Phase 10 acceptance **MET — 2026-12-17 after remediation**; overall **100/100 (100%)**; remediation commit `daa608b454aef0d4317bd38f4ccd6b5e4ab16756` pushed fast-forward and deployed via Coolify `1564`; original Phase 1–9 accepted historical records preserved; no database/schema/migration/seed/Redis/payment/secret/deletion operations; unrelated working-tree changes preserved.
+
+## P10-F04 Source-Level Remediation — 2026-12-17 (still OPEN — runtime/log evidence pending)
+
+Source-level remediation implemented under explicit owner authorization (no DB/Production/workflow execution): archived legacy `004_chart_of_accounts.sql` to `archive/database/seeds/004_chart_of_accounts.sql` (historical content preserved); `005_accounting_defaults.sql` is canonical seed source; active bootstrap/test/docs references updated; added isolated `docker-compose.ci.yml` (project `courtzon-ci`, synthetic credentials, mock payments, explicit backend `/health/ready` healthcheck), updated `.github/workflows/ci.yml` Docker Build job to use it explicitly, and added static isolation regression tests. Static contract tests: 29/29 PASS. Full evidence: [`P10_F04_REMEDIATION_2026-12-17.md`](./P10_F04_REMEDIATION_2026-12-17.md).
+
+**Remaining blockers / closure criteria (P10-F04 stays OPEN Medium):**
+1. **L4 fresh-bootstrap execution is BLOCKED** — Docker fresh branch stamps migrations as `baseline_covered` without executing L4 data portions; mixed schema/data migrations (`104`, `106`) are unsafe to replay on baseline; requires approved data-only migration split/bootstrap manifest. Account code `5200` has no active source definition; do not invent one.
+2. **G4 historical logs still unavailable** — `gh` unavailable/no token; GitHub API logs returned HTTP 403 (`Must have admin rights to Repository`); exact failing test/assertion unknown; no G4 code change.
+3. **No runtime CI verification yet** — workflow execution/CI run/Compose startup/seed fresh execution NOT RUN under current authorization; do not claim PASS.
+4. **Governance decisions unchanged/required** — branch protection/rulesets, default branch divergence, workflow default permissions, action SHA pinning, release/tag consistency, fork policy; read-only audit only.
 
 ---
 

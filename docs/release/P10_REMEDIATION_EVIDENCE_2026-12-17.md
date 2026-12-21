@@ -186,3 +186,15 @@ No workflow was manually triggered; no repository Actions setting, workflow file
 - **Residual accepted risk (documented):** dev/test-only moderate/low dependency advisories (backend full 9 moderate; frontend full 18 moderate/2 low); production runtime dependency trees 0 vulnerabilities; zero critical/high anywhere in audit gating (`--audit-level=high` exit 0). GitHub branch protection/rulesets/tags/releases remain owner governance actions (unchanged); `VERSION`/tag ambiguity remains owner decision; automatic GitHub Actions not used as authorized evidence.
 - **Unexecuted checks (carried limitations):** actual production backup restore NOT RUN (safety boundary); authenticated/DB-writing E2E NOT RUN (E2E DB-disabled policy); full backend unit suite/integration suite not run in this remediation (targeted backend queue regression 7 files/31 tests + build/typecheck; full frontend suite 202 files/1,806 tests PASS); no Paymob/payment calls; physical device/screen-reader UAT for open Phase 8 debt items not run.
 - **Safety declaration:** no database/schema/migration/seed/business-data changes; no Redis/queue operations; no Paymob/payment calls; no deletion/prune of images, volumes, backups, or rollback artifacts; no production rollback; no production secrets/PII in evidence; no `--network host`; no force-push/history rewrite; unrelated working-tree changes preserved; historical Phase 1–9 records preserved.
+
+---
+
+## 10. Dated Clarification — 2026-12-17 (P10-F04 source-level remediation; original findings above preserved)
+
+Original sections 6.1–6.2 remain the historical baseline record. Under separate explicit owner authorization, source-level remediation was implemented without database/Production/workflow execution:
+
+- Legacy `004_chart_of_accounts.sql` archived at `archive/database/seeds/004_chart_of_accounts.sql`; `005_accounting_defaults.sql` is canonical seed source; active bootstrap/test/docs references updated.
+- Added `docker-compose.ci.yml` (project `courtzon-ci`, synthetic credentials, mock payments, explicit backend `/health/ready` healthcheck); `.github/workflows/ci.yml` Docker Build job now explicitly uses it; static isolation regression test added.
+- G4 historical logs remain unavailable (`gh` absent/no token; GitHub API HTTP 403 `Must have admin rights to Repository`); no G4 code/workflow change.
+- Fresh-bootstrap L4 migration execution is BLOCKED (entrypoint stamps migrations `baseline_covered` without executing data portions; mixed schema/data migrations 104/106 cannot be replayed on baseline; code 5200 has no active source definition).
+- P10-F04 remains **OPEN — Medium governance/CI debt**; Phase 10 acceptance remains **MET — 2026-12-17**; overall completion unchanged **100/100 (100%)**. Full new evidence: [`P10_F04_REMEDIATION_2026-12-17.md`](./P10_F04_REMEDIATION_2026-12-17.md).
