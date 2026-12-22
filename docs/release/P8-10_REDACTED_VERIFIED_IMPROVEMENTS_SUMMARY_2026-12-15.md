@@ -36,6 +36,7 @@ Before the owner-authorized deployment:
 - Measurements were performed on the Production host using isolated measurement environments and a comparable lab methodology to P8-01.
 - The analysis compared exact deployed asset bytes, estimated compression outputs, actual HTTP transfer, browser Resource Timing, and headless-browser lab observations.
 - Browser measurements used desktop and mobile emulation without CPU or network throttling; warm reload and client-side navigation samples were smaller than cold-run samples.
+- Historical sample counts recorded in the original report: desktop cold measurements **n=5**; mobile cold measurements **n=5**; warm reload measurements **n=3**; client-navigation measurements **n=3**.
 - The historical measurements are **lab-only observations**, not field telemetry or performance guarantees.
 - The isolated environments prevented access to internal services and credentials; no login, session creation, non-GET business traffic, payment activity, or database/queue mutation was performed.
 - Raw supporting artifacts were retained separately on the Production host and were not embedded in the original report; they are not represented as independently available in this summary.
@@ -44,12 +45,15 @@ Before the owner-authorized deployment:
 
 Following the instrumentation documented in the original report, an owner-authorized P8-02 release was performed through the official release and deployment mechanism, limited to the reviewed frontend optimization files. The release did not perform schema, seed, secret, Redis, payment, or data changes; no rollback was required or executed.
 
+**Historical P8-10 report findings (not a new verification or authorization):** The historical P8-10 report records a source-review verdict of PASS and all release-readiness gate checks passing before commit/push/deploy, including exact ten-file scope, clean staged diff, no secrets/PII/temp artifacts, branch/remote consistency, official release procedure identification, rollback image availability, and deployment access. Previous deployment images were retained for rollback; no rollback was required or executed.
+
 After deployment, P8-10 was repeated against the new Production deployment:
 
 - P8-10 was recorded **DONE** after the authorized release and verification.
 - Deterministic bundle, compression, HTTP transfer, browser JS transfer, and lazy-splitting changes were classified as **Production-verified**.
 - Lab timing observations were classified with overlap/outlier/variance qualifications and were not promoted to performance guarantees.
-- Public-route smoke checks passed without blank pages, page errors, console errors, or asset HTTP failures.
+- Post-deployment smoke: **10/10** public route loads returned HTTP 200, with zero page errors, console errors, or asset HTTP failures, and no blank pages.
+- Measurement runs: desktop **5/5** and mobile **5/5** HTTP 200; warm reload **3/3**; client navigation **3/3**.
 - Protected and authenticated runtime scenarios remained **NOT RUN**.
 
 ## 5. Deterministic Verified Improvements
@@ -88,12 +92,12 @@ Definitions matter: raw sizes are deployed-file bytes; compression estimates are
 - Lazy JS raw: **+315,734 B (+8.78%)**.
 - Lazy JS gzip-9: **+96,114 B (+10.85%)**.
 - Cause: `recharts` and `WithdrawalPage` were moved out of the initial entry into lazy chunks.
-- Landing JS resources increased **33 → 38**, while net JS transfer decreased **135,123 B (-7.36%)** on a common full-image basis.
+- Landing JS resources increased **33 → 38**, while JS transfer decreased **135,123 B (-29.17%)**. On a common full-image basis, total transfer decreased **135,123 B (-7.36%)**, matching the JS reduction.
 - All `/assets` raw still decreased **-5.68%**; this trade-off was classified as accepted, not as a regression.
 
 ### Inconclusive and variable observations
 - **P8-02-T2:** remained **Open / Low / inconclusive**; `/login` navigation form median increased **+20 ms** (179 ms vs 159 ms) on **n=3** samples with overlapping ranges, same single lazy-chunk pattern; no reproducible regression was established and the item was not closed.
-- During the **pre-deployment baseline**, a warm reload decoded reduction of **-25.17%** was classified **Inconclusive** because it arose from cached-resource Resource Timing variation while transfer/JS/CSS measurements were unchanged.
+- During the **pre-deployment baseline**, a warm reload decoded reduction of **-25.17%** was classified **Inconclusive** because it arose from cached-resource Resource Timing variation while JS/CSS transfer was unchanged and the small total-transfer delta was attributable to the blocked refresh request.
 - By contrast, the post-release warm cached decoded reduction of **-25.01%** was counted as a deterministic cached-byte reduction attributable to the smaller entry/i18n resources with zero transfer change.
 - Desktop/mobile LCP, FCP, TTFB, DCL, and Load movements were within overlapping ranges or showed outliers and were reported as lab observations rather than guarantees. In particular, post-release desktop LCP **-9.11%** was **Inconclusive** due to overlapping ranges/outlier; mobile LCP median was unchanged (**0 ms**) with an outlier run.
 - Cold post-release runs omitted the splash WebP image from Resource Timing in **8/10** runs versus **3/10** baseline runs; omitted bytes were **794,622 B**. Raw total browser-transfer figures therefore showed about **-50.67% desktop / -50.65% mobile**, but those percentages were **not counted as optimization**; normalized common full-image transfer delta was **-135,123 B (-7.36%)**, matching the JS transfer reduction.
@@ -105,6 +109,7 @@ Definitions matter: raw sizes are deployed-file bytes; compression estimates are
 
 - **WithdrawalPage:** UI/API markers were absent from the initial entry after release and a separate lazy withdrawal chunk was present; public routes did not request the chunk in observed runs. **Protected withdrawal runtime was NOT RUN.**
 - **i18n:** the eager i18n bundle no longer contained full registry metadata markers; compact generated defaults remained in the initial i18n module. Public translation fallback behavior and nonblank public rendering were observed by smoke checks. Full Arabic/visual UAT was **NOT RUN**; parity tests were recorded from the earlier P8-02 verification and were not rerun in the release operation.
+- **Historical P8-02 verification evidence:** The earlier P8-02 Production-host verification reported `generate-i18n-defaults --check`, typecheck, and build PASS; focused tests 21/21; and full frontend suite 197 files / 1,786 tests PASS, including translation parity across 6 locales. These results were not rerun in the P8-10 release/re-measurement operation; local tests were NOT RUN.
 - **Charts:** `recharts` markers were absent from the initial entry and present in a lazy chart chunk; public measured routes did not request the chart chunk. **Protected chart/dashboard/AdminDashboard runtime was NOT RUN.**
 - Dynamic public navigation to `/login` fetched a single lazy chunk in all 3 navigation runs; no missing chunks, failed imports, blank screens, page errors, or console errors were observed on public routes.
 - These are bundle/static/smoke observations and do not constitute protected-route or full application-runtime verification.
