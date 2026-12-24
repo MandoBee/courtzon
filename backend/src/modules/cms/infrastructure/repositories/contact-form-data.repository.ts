@@ -22,17 +22,9 @@ export interface ContactActiveCountryRow {
  * notification, audit and error semantics.
  */
 export const contactFormDataRepository = {
-  async findAppSettingRow(settingKey: string): Promise<ContactSettingValueRow | null> {
-    const [rows] = await getPool().execute<RowData>(
-      'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1',
-      [settingKey],
-    );
-    return (rows[0] as ContactSettingValueRow | undefined) ?? null;
-  },
-
   async findSystemSettingRow(settingKey: string): Promise<ContactSettingValueRow | null> {
     const [rows] = await getPool().execute<RowData>(
-      'SELECT value FROM system_settings WHERE setting_key = ? LIMIT 1',
+      'SELECT value FROM system_settings WHERE `key` = ? AND scope = \'global\' LIMIT 1',
       [settingKey],
     );
     return (rows[0] as ContactSettingValueRow | undefined) ?? null;

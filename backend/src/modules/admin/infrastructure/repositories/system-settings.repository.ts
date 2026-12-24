@@ -2,6 +2,7 @@ import { getPool } from '../../../../database/mysql.js';
 import type mysql from 'mysql2/promise';
 import type { Pagination } from '../../../../shared/utils/pagination.js';
 import { paginationClause } from '../../../../shared/utils/pagination.js';
+import { isPlatformContactKey } from '../../../platform-contact/domain/platform-contact.js';
 
 type RowData = mysql.RowDataPacket[];
 
@@ -54,6 +55,23 @@ export interface MetadataRows {
   settings: RowData;
 }
 
+function protectedSettingError(key: string): Error {
+  return Object.assign(
+    new Error(`Setting "${key}" is protected and can only be modified through the Platform Contact & Location API`),
+    {
+      statusCode: 403,
+      errorCode: 'PLATFORM_CONTACT_PROTECTED',
+      code: 'PLATFORM_CONTACT_PROTECTED',
+    },
+  );
+}
+
+function assertNotPlatformContactKey(key: string): void {
+  if (isPlatformContactKey(key)) {
+    throw protectedSettingError(key);
+  }
+}
+
 export const systemSettingsRepository = {
   async listSettings(
     filters: { category?: string; search?: string },
@@ -88,8 +106,8 @@ export const systemSettingsRepository = {
     return { rows: rows as unknown as SettingRow[], total };
   },
 
-  async findByKey(key: string): Promise<SettingRow | null> {
-    const [rows] = await getPool().execute<RowData>(
+  async findByKey(key: string, connection?: mysql.PoolConnection): Promise<SettingRow | null> {
+    const [rows] = await (connection ?? getPool()).execute<RowData>(
       'SELECT * FROM system_settings WHERE `key` = ? LIMIT 1',
       [key],
     );
@@ -97,15 +115,55 @@ export const systemSettingsRepository = {
     return rows[0] as unknown as SettingRow;
   },
 
-  async updateSettingValue(value: string, userId: number, key: string): Promise<void> {
-    await getPool().execute(
+  async findByKeys(keys: readonly string[], connection?: mysql.PoolConnection): Promise<SettingRow[]> {
+    if (keys.length === 0) return [];
+    const placeholders = keys.map(() => '?').join(', ');
+    const [rows] = await (connection ?? getPool()).execute<RowData>(
+      `SELECT * FROM system_settings WHERE \`key\` IN (${placeholders})`,
+      [...keys],
+    );
+    return rows as unknown as SettingRow[];
+  },
+
+  async updateSettingValue(value: string, userId: number, key: string, connection?: mysql.PoolConnection): Promise<void> {
+    assertNotPlatformContactKey(key);
+    await (connection ?? getPool()).execute(
       'UPDATE system_settings SET value = ?, updated_by = ? WHERE `key` = ?',
       [value, userId, key],
     );
   },
 
-  async insertHistory(key: string, oldValue: string | null, newValue: string, userId: number): Promise<void> {
-    await getPool().execute(
+  /** Dedicated writer used only by the Super Admin platform-contact service. */
+  async updatePlatformContactSettingValue(
+    value: string,
+    userId: number,
+    key: string,
+    connection?: mysql.PoolConnection,
+  ): Promise<void> {
+    if (!isPlatformContactKey(key)) {
+      throw Object.assign(
+        new Error(`Setting "${key}" is not a Platform Contact & Location setting`),
+        {
+          statusCode: 403,
+          errorCode: 'PLATFORM_CONTACT_KEY_INVALID',
+          code: 'PLATFORM_CONTACT_KEY_INVALID',
+        },
+      );
+    }
+    await (connection ?? getPool()).execute(
+      'UPDATE system_settings SET value = ?, updated_by = ? WHERE `key` = ?',
+      [value, userId, key],
+    );
+  },
+
+  async insertHistory(
+    key: string,
+    oldValue: string | null,
+    newValue: string,
+    userId: number,
+    connection?: mysql.PoolConnection,
+  ): Promise<void> {
+    await (connection ?? getPool()).execute(
       `INSERT INTO application_settings_history (setting_key, old_value, new_value, changed_by, created_at)
        VALUES (?, ?, ?, ?, NOW())`,
       [key, oldValue, newValue, userId],
@@ -141,6 +199,7 @@ export const systemSettingsRepository = {
   },
 
   async insertProfileSetting(profileId: number, key: string, value: string): Promise<void> {
+    assertNotPlatformContactKey(key);
     await getPool().execute(
       'INSERT INTO configuration_profile_settings (profile_id, setting_key, setting_value) VALUES (?, ?, ?)',
       [profileId, key, value],

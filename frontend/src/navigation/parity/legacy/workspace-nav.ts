@@ -108,6 +108,7 @@ export function buildSections(): NavItem[] {
             { label: 'CMS', icon: '📝', path: '/admin/cms', permissionKey: 'sidebar.cms' },
           ],
         },
+        { label: 'Platform Contact & Location', icon: '📍', path: '/admin/platform-contact', permissionKey: 'platform-contact.view' },
       ],
     },
     { label: 'Users', icon: '👥', path: '/admin/users', permissionKey: 'sidebar.users' },

@@ -1,5 +1,6 @@
 import { getPool } from '../../database/mysql.js';
 import { utcToLocalDate } from '../../modules/time/utc-converter.js';
+import { validateTimezone } from '../../modules/time/timezone-resolver.js';
 
 /**
  * Centralized timezone / accounting business-date resolution.
@@ -19,6 +20,19 @@ import { utcToLocalDate } from '../../modules/time/utc-converter.js';
 
 const DEFAULT_TIMEZONE = 'Africa/Cairo';
 
+function decodeTimezoneSetting(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed);
+    return typeof parsed === 'string' ? parsed.trim() : '';
+  } catch {
+    // Legacy rows may hold a raw unquoted IANA timezone string.
+    return trimmed;
+  }
+}
+
 let cachedTimezone: string | null = null;
 let timezoneResolvePromise: Promise<string> | null = null;
 
@@ -33,10 +47,14 @@ export async function getPlatformTimezone(): Promise<string> {
       const [rows] = await pool.execute(
         `SELECT value FROM system_settings WHERE \`key\` = 'timezone' LIMIT 1`,
       );
-      const value = (rows as any[])[0]?.value;
-      if (value && typeof value === 'string' && value.trim()) {
-        cachedTimezone = value.trim();
-        return cachedTimezone;
+      const value = decodeTimezoneSetting((rows as any[])[0]?.value);
+      if (value) {
+        try {
+          cachedTimezone = validateTimezone(value);
+          return cachedTimezone;
+        } catch {
+          /* fall through to default */
+        }
       }
     } catch {
       /* fall through to default */

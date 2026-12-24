@@ -107,7 +107,6 @@ export default function AppSettingsPage() {
     const settings: Record<string, unknown> = {
       site_name: form.site_name,
       site_tagline: form.site_tagline,
-      support_email: form.support_email,
       domain_name: form.domain_name,
       meta_description: form.meta_description,
       favicon_url: form.favicon_url,
@@ -193,14 +192,6 @@ export default function AppSettingsPage() {
                 hint="e.g. courtzon.com"
                 value={form.domain_name ?? ''}
                 onChange={(v) => setField('domain_name', v)}
-              />
-            </Can>
-            <Can permission="app-settings.edit.support-email">
-              <TextField
-                label="Support Email"
-                type="email"
-                value={form.support_email ?? ''}
-                onChange={(v) => setField('support_email', v)}
               />
             </Can>
           </div>

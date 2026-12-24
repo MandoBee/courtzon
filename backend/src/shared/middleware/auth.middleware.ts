@@ -112,6 +112,29 @@ export function requirePlatformAdmin() {
 }
 
 /**
+ * Strict global Super Admin role guard (`super_admin` / `super-admin` on an
+ * active, unexpired assignment of an active, non-deleted GLOBAL role).
+ *
+ * Unlike `adminGuard`, this never accepts the `platform.admin` permission
+ * fallback. Used by capabilities that must stay explicitly Super Admin-only.
+ */
+export function requireGlobalSuperAdmin() {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const userId = (request as any).userId;
+    if (!userId) {
+      return reply.status(401).send({ error: 'AUTHENTICATION_ERROR', message: 'Not authenticated' });
+    }
+    try {
+      const { isPlatformAdmin } = await import('./org-access.js');
+      if (await isPlatformAdmin(userId)) return;
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Super Admin access required' });
+    } catch {
+      return reply.status(500).send({ error: 'INTERNAL_ERROR', message: 'Super Admin check failed' });
+    }
+  };
+}
+
+/**
  * Strict GLOBAL-permission guard.
  *
  * Requires `permissionKey` on an active, unexpired assignment of an active,

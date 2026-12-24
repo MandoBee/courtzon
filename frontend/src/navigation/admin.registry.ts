@@ -328,6 +328,7 @@ export const ADMIN_NAV: NavDefinition[] = [
               { id: 'nav.admin.cms', label: LIT('CMS'), path: '/admin/cms', permissionKey: 'sidebar.cms' },
             ],
           },
+          { id: 'nav.admin.platform-contact', label: T('admin.sidebar.platform_contact'), path: '/admin/platform-contact', permissionKey: 'platform-contact.view' },
           {
             id: 'nav.admin.countries',
             label: T('admin.sidebar.localization'),

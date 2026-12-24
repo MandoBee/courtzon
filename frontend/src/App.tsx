@@ -7,6 +7,7 @@ import { useThemeStore } from './store/theme.store';
 import { useFeatureFlagsStore } from './store/feature-flags.store';
 import { useAppearanceStore } from './store/appearance.store';
 import { useAppSettingsStore } from './store/app-settings.store';
+import { usePlatformContactStore } from './store/platform-contact.store';
 import { useCurrencyStore } from './store/currency.store';
 import { I18nProvider, useTranslation } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -124,6 +125,7 @@ const CountriesPage = lazy(() => import('./pages/admin/countries/CountriesPage')
 const CurrenciesPage = lazy(() => import('./pages/admin/currencies/CurrenciesPage'));
 const LanguagesPage = lazy(() => import('./pages/admin/languages/LanguagesPage'));
 const AppSettingsPage = lazy(() => import('./pages/admin/app-settings/AppSettingsPage'));
+const PlatformContactPage = lazy(() => import('./pages/admin/platform-contact/PlatformContactPage'));
 const TranslationsPage = lazy(() => import('./pages/admin/translations/TranslationsPage'));
 const SubscriptionPage = lazy(() => import('./pages/admin/subscription/SubscriptionPage'));
 const SubscriptionRequestsPage = lazy(() => import('./pages/admin/subscription/SubscriptionRequestsPage'));
@@ -519,6 +521,7 @@ function AppContent() {
   const fetchFlags = useFeatureFlagsStore((s) => s.fetch);
   const fetchAppearance = useAppearanceStore((s) => s.fetch);
   const fetchAppSettings = useAppSettingsStore((s) => s.fetch);
+  const fetchPlatformContact = usePlatformContactStore((s) => s.fetch);
   const hydrateCurrency = useCurrencyStore((s) => s.hydrate);
   const loadSymbolRegistry = useCurrencyStore((s) => s.loadSymbolRegistry);
   const detectCurrency = useCurrencyStore((s) => s.detect);
@@ -539,6 +542,7 @@ function AppContent() {
     void checkAuth();
     void fetchFlags();
     void fetchAppSettings();
+    void fetchPlatformContact();
     void detectCurrency();
   }, []);
 
@@ -735,6 +739,7 @@ function AppContent() {
           <Route path="currencies" element={<CurrenciesPage />} />
           <Route path="languages" element={<LanguagesPage />} />
           <Route path="app-settings" element={<AppSettingsPage />} />
+          <Route path="platform-contact" element={<PlatformContactPage />} />
           <Route path="translations" element={<TranslationsPage />} />
           <Route path="sidebar-layout" element={<SidebarLayoutPage />} />
           <Route path="profile" element={<ProfilePage />} />

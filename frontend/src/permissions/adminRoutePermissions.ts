@@ -34,6 +34,7 @@ export const ADMIN_ROUTE_PERMISSIONS: Record<string, string> = {
   'currencies': 'sidebar.currencies',
   'languages': 'sidebar.languages',
   'app-settings': 'sidebar.app-settings',
+  'platform-contact': 'platform-contact.view',
   'translations': 'sidebar.translations',
   'sidebar-layout': 'sidebar.layout.manage',
   'profile': 'profile.edit',

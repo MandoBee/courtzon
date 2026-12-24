@@ -21,6 +21,7 @@ describe('admin route permission map — fail closed', () => {
     ['/admin/refunds', 'refunds.view'],
     ['/admin/refunds/42', 'refunds.view'],
     ['/admin/recurring', 'admin.bookings.view'],
+    ['/admin/platform-contact', 'platform-contact.view'],
   ])('maps %s to %s', (path, key) => {
     expect(getAdminRoutePermission(path)).toBe(key);
     expect(canAccessAdminPath(path, (p) => p === key)).toBe(true);

@@ -244,15 +244,9 @@ function BlockManager({ pageId, pageTitle, back }: { pageId: number; pageTitle: 
       case 'blog_preview': return '{}';
       case 'pricing': return '{}';
       case 'steps': return JSON.stringify({ steps: [{ icon: '1', title: 'Step 1', description: 'Description' }, { icon: '2', title: 'Step 2', description: 'Description' }, { icon: '3', title: 'Step 3', description: 'Description' }] }, null, 2);
-      case 'contact_info': return JSON.stringify({
-        items: [
-          { type: 'email', title: 'Email', value: 'support@courtzon.com', icon: 'mail', link: 'mailto:support@courtzon.com' },
-          { type: 'phone', title: 'Phone', value: '+1 123 456 7890', icon: 'phone', link: 'tel:+11234567890' },
-          { type: 'location', title: 'Location', value: '123 Main St, City, Country', icon: 'map-pin', link: '' }
-        ]
-      }, null, 2);
+      case 'contact_info': return JSON.stringify({ items: [] }, null, 2);
       case 'location_map': return JSON.stringify({
-        address: '123 Main St, City, Country',
+        address: '',
         mapEmbedUrl: '',
         mapLink: '',
         latitude: '',

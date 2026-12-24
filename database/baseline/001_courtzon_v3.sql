@@ -7152,6 +7152,44 @@ VALUES
    1,
    1,
    'global');
+
+-- Canonical Platform Contact & Location settings (Super Admin-only dedicated API).
+-- Stored as JSON-encoded strings to satisfy the `value` JSON-validity constraint.
+INSERT IGNORE INTO `system_settings`
+  (`category`, `key`, `value`, `value_type`, `description`, `display_name`,
+   `help_text`, `placeholder`, `sort_order`, `is_visible`, `is_required`,
+   `scope`, `is_public`, `is_editable`, `validation_rules`)
+VALUES
+  ('contact', 'app.support_email', '"support@example.com"', 'string',
+   'Public support email address shown on the website and used as the contact form recipient.',
+   'Support Email',
+   'Temporary initial value: support@example.com. Used in the public footer/contact section and contact form.',
+   'support@example.com', 10, 1, 1, 'global', 1, 1, '{"format":"email","maxLength":254}'),
+  ('contact', 'app.support_phone', '""', 'string',
+   'Public support phone number.',
+   'Support Phone',
+   'Optional. Displayed publicly only when configured.',
+   '', 20, 1, 0, 'global', 1, 1, '{"maxLength":40}'),
+  ('contact', 'app.contact_address', '""', 'string',
+   'Public physical address for CourtZon.',
+   'Physical Address',
+   'Optional. Displayed publicly only when configured.',
+   '', 30, 1, 0, 'global', 1, 1, '{"maxLength":500}'),
+  ('contact', 'app.map_latitude', '""', 'string',
+   'Latitude of the CourtZon map location.',
+   'Map Latitude',
+   'Optional. Valid range -90 to 90.',
+   '', 40, 1, 0, 'global', 1, 1, '{"min":-90,"max":90}'),
+  ('contact', 'app.map_longitude', '""', 'string',
+   'Longitude of the CourtZon map location.',
+   'Map Longitude',
+   'Optional. Valid range -180 to 180.',
+   '', 50, 1, 0, 'global', 1, 1, '{"min":-180,"max":180}'),
+  ('contact', 'app.map_url', '""', 'string',
+   'External map URL for the CourtZon location.',
+   'External Map URL',
+   'Optional. Must be a valid http(s) URL; displayed as a normal external link.',
+   '', 60, 1, 0, 'global', 1, 1, '{"format":"url","maxLength":2048}');
 DROP TABLE IF EXISTS `sport_formats`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!40101 SET character_set_client = utf8 */;

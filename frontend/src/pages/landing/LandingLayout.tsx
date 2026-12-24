@@ -5,6 +5,7 @@ import { useThemeStore } from '../../store/theme.store';
 import SiteLogo from '../../components/branding/SiteLogo';
 import LanguageSwitcher from '../../components/i18n/LanguageSwitcher';
 import { useAppSettingsStore } from '../../store/app-settings.store';
+import { usePlatformContactStore } from '../../store/platform-contact.store';
 import { useTranslation } from '../../i18n';
 import api from '../../services/api';
 import { scrollToTop } from '../../utils/scroll';
@@ -59,6 +60,9 @@ export default function LandingLayout() {
   const [publishedSlugs, setPublishedSlugs] = useState<Set<string>>(new Set());
   const { resolved: theme, setMode } = useThemeStore();
   const siteName = useAppSettingsStore((s) => s.siteName);
+  const supportEmail = usePlatformContactStore((s) => s.supportEmail);
+  const supportPhone = usePlatformContactStore((s) => s.supportPhone);
+  const supportAddress = usePlatformContactStore((s) => s.address);
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -233,7 +237,15 @@ export default function LandingLayout() {
             <div>
               <h4 className="text-xs font-semibold text-[var(--color-text)] uppercase tracking-wider mb-4">{t('landing.connect')}</h4>
               <div className="space-y-2.5">
-                <a href="mailto:support@courtzon.com" className="flex min-h-11 items-center text-sm text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)] transition-colors">{t('landing.contact_email')}</a>
+                {supportEmail && (
+                  <a href={`mailto:${supportEmail}`} className="flex min-h-11 items-center text-sm text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)] transition-colors break-all">{supportEmail}</a>
+                )}
+                {supportPhone && (
+                  <a href={`tel:${supportPhone.replace(/[^\d+]/g, '')}`} className="flex min-h-11 items-center text-sm text-[var(--color-text-muted)] hover:text-[var(--color-primary-text)] transition-colors">{supportPhone}</a>
+                )}
+                {supportAddress && (
+                  <p className="text-sm text-[var(--color-text-muted)] leading-relaxed whitespace-pre-wrap break-words">{supportAddress}</p>
+                )}
               </div>
             </div>
           </div>

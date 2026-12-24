@@ -47,6 +47,10 @@ describe('R4 — organisation permission policy', () => {
       'player.wallet.view',
       'referee.profile.view',
       'notifications.config.manage',
+      'platform-contact.view',
+      'platform-contact.edit',
+      'platform-contact.edit.support-email',
+      'platform-contact.future',
     ];
 
     it.each(platformKeys)('%s is platform-only and not org-assignable', (key) => {
@@ -100,6 +104,39 @@ describe('R4 — organisation permission policy', () => {
     for (const key of ['organisations.edit.name', 'organisations.edit.country', 'organisations.edit.org-type']) {
       expect(isOrgAssignablePermission(key), key).toBe(false);
     }
+  });
+
+  describe('platform-contact namespace is platform-only', () => {
+    const CONTACT_KEYS = [
+      'platform-contact.view',
+      'platform-contact.edit',
+      'platform-contact.edit.support-email',
+      'platform-contact.edit.phone',
+      'platform-contact.edit.address',
+      'platform-contact.edit.latitude',
+      'platform-contact.edit.longitude',
+      'platform-contact.edit.map-url',
+      'platform-contact.future-permission',
+    ] as const;
+
+    it.each(CONTACT_KEYS)('%s is classified as platform-only and non-org-assignable', (key) => {
+      expect(isPlatformOnlyPermission(key), key).toBe(true);
+      expect(isOrgAssignablePermission(key), key).toBe(false);
+    });
+
+    it('denies every platform-contact permission for every assignable organisation role', () => {
+      for (const role of ASSIGNABLE_ORG_ROLE_SLUGS) {
+        for (const key of CONTACT_KEYS) {
+          expect(canOrgRoleReceivePermission(role, key), `${role}/${key}`).toBe(false);
+        }
+      }
+    });
+
+    it('filterOrgAssignablePermissionKeys rejects the platform-contact namespace', () => {
+      const { allowed, rejected } = filterOrgAssignablePermissionKeys([...CONTACT_KEYS, 'bookings.view']);
+      expect(allowed).toEqual(['bookings.view']);
+      expect(rejected.sort()).toEqual([...CONTACT_KEYS].sort());
+    });
   });
 
   describe('approved Refund Engine organisation permissions', () => {

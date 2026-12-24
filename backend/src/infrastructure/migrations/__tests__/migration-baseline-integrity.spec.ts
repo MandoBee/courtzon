@@ -135,7 +135,7 @@ describe('baseline sanity bounds', () => {
     expect(manifest.schema.tableCount).toBe(332);
     expect(new Set(names).size).toBe(332);
     expect(baselineModel.triggers).toHaveLength(manifest.schema.triggerCount);
-    expect(manifest.schema.schemaHead).toBe('212');
+    expect(manifest.schema.schemaHead).toBe('213');
   });
 
   it('contains required foundational tables', () => {
@@ -283,8 +283,8 @@ describe('baseline convergence decisions 1B/2A (P8.6.21)', () => {
       .filter((line) => !line.trimStart().startsWith('--'))
       .join('\n');
     expect(executable).not.toMatch(/DROP\s+(INDEX|TABLE|COLUMN|CONSTRAINT)/i);
-    expect(manifest.schema.schemaHead).toBe('212');
-    expect(manifest.migrations.count).toBe(219);
+    expect(manifest.schema.schemaHead).toBe('213');
+    expect(manifest.migrations.count).toBe(220);
 
     // 207 (the last schema mutation) and the baseline must tell the SAME story:
     // pair-level uniqueness, the FK-supporting index kept, the legacy global
@@ -504,6 +504,32 @@ describe('D4 permission registration — migration, seed and baseline agree', ()
       expect(match('accountant', 'financial.export')).toBe(false);
       expect(match('accountant', 'financial.reports.view')).toBe(false);
       expect(match('finance-manager', 'financial.reports.view')).toBe(true);
+    }
+  });
+});
+
+describe('Platform Contact permission registration — migration 213 and seed agree', () => {
+  const migrationSql = readFileSync(
+    join(migrationsDir, '213_platform_contact_location_settings.sql'),
+    'utf8',
+  );
+  const seedSql = readFileSync(resolve(projectRoot, 'database/seeds/001_baseline.sql'), 'utf8');
+  const executableSql = (sql: string): string =>
+    sql
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('--'))
+      .join('\n');
+
+  it('grants only active global super_admin roles and preserves tenant/deletion guards', () => {
+    for (const [label, sql] of [
+      ['migration 213', migrationSql],
+      ['seed 001', seedSql],
+    ] as Array<[string, string]>) {
+      const executable = executableSql(sql);
+      expect(executable, label).toMatch(/r\.`?slug`? IN \('super_admin', 'super-admin'\)/);
+      expect(executable, label).toMatch(/r\.`?organisation_id`? IS NULL/);
+      expect(executable, label).toMatch(/r\.`?deleted_at`? IS NULL/);
+      expect(executable, label).toMatch(/r\.`?is_active`? = TRUE/);
     }
   });
 });

@@ -1,3 +1,4 @@
+import type mysql from 'mysql2/promise';
 import { getPool } from '../../../database/mysql.js';
 import { limitClause, buildPagination, paginationClause } from '../../../shared/utils/pagination.js';
 
@@ -14,9 +15,9 @@ export interface AuditLogCreate {
 }
 
 class AuditLogRepository {
-  async create(entry: AuditLogCreate): Promise<void> {
-    const pool = getPool();
-    await pool.execute(
+  async create(entry: AuditLogCreate, connection?: mysql.PoolConnection): Promise<void> {
+    const executor = connection ?? getPool();
+    await executor.execute(
       `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, before_state, after_state, reason, ip_address, user_agent, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [

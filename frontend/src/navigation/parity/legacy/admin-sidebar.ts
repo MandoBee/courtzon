@@ -180,6 +180,7 @@ export function buildLegacyAdminNavItems(
             { label: 'CMS', path: '/admin/cms', permissionKey: 'sidebar.cms' },
           ],
         },
+        { label: 'Platform Contact & Location', path: '/admin/platform-contact', permissionKey: 'platform-contact.view' },
       ],
     },
     { label: t('admin.sidebar.users'), icon: '👥', path: '/admin/users', permissionKey: 'sidebar.users' },

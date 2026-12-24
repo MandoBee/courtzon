@@ -9,6 +9,24 @@ vi.mock('../../services/api', () => ({
   default: { get: vi.fn() },
 }));
 
+const contactState = vi.hoisted(() => ({
+  supportEmail: 'support@example.com',
+  supportPhone: '+20 100 000 0000',
+  address: '123 Example Street, Cairo',
+  latitude: '30.0444',
+  longitude: '31.2357',
+  mapUrl: 'https://maps.example.test/place',
+  loaded: true,
+  loading: false,
+  fetch: vi.fn(),
+  reset: vi.fn(),
+}));
+
+vi.mock('../../store/platform-contact.store', () => ({
+  usePlatformContactStore: (selector?: (slice: typeof contactState) => unknown) =>
+    selector ? selector(contactState) : contactState,
+}));
+
 import api from '../../services/api';
 
 type Block = {
@@ -46,10 +64,16 @@ function renderPage(blocks: Block[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  contactState.supportEmail = 'support@example.com';
+  contactState.supportPhone = '+20 100 000 0000';
+  contactState.address = '123 Example Street, Cairo';
+  contactState.latitude = '30.0444';
+  contactState.longitude = '31.2357';
+  contactState.mapUrl = 'https://maps.example.test/place';
 });
 
-describe('LandingPage (CMS-driven contact blocks)', () => {
-  it('renders contact_info content from CMS block JSON', async () => {
+describe('LandingPage (contact blocks use canonical platform settings)', () => {
+  it('renders canonical contact details and ignores stale CMS contact_info items', async () => {
     renderPage([
       {
         id: 1,
@@ -58,21 +82,24 @@ describe('LandingPage (CMS-driven contact blocks)', () => {
         subtitle: 'Reach us any time',
         content: JSON.stringify({
           items: [
-            { type: 'email', title: 'Email', value: 'custom@from-cms.com', link: 'mailto:custom@from-cms.com' },
-            { type: 'phone', title: 'Phone', value: '+971 50 000 0000', link: 'tel:+971500000000' },
-            { type: 'location', title: 'Location', value: 'Dubai Media City', link: '' },
+            { type: 'email', title: 'Email', value: 'stale@courtzon.com', link: 'mailto:stale@courtzon.com' },
+            { type: 'phone', title: 'Phone', value: '+1 123 456 7890', link: 'tel:+11234567890' },
+            { type: 'location', title: 'Location', value: 'Old CMS Address', link: '' },
           ],
         }),
       },
     ]);
     expect(await screen.findByText('Contact Information')).toBeTruthy();
     expect(screen.getByText('Reach us any time')).toBeTruthy();
-    expect(screen.getByText('custom@from-cms.com')).toBeTruthy();
-    expect(screen.getByText('+971 50 000 0000')).toBeTruthy();
-    expect(screen.getByText('Dubai Media City')).toBeTruthy();
+    expect(screen.getByText('support@example.com')).toBeTruthy();
+    expect(screen.getByText('+20 100 000 0000')).toBeTruthy();
+    expect(screen.getByText('123 Example Street, Cairo')).toBeTruthy();
+    expect(screen.queryByText('stale@courtzon.com')).toBeNull();
+    expect(screen.queryByText('+1 123 456 7890')).toBeNull();
+    expect(screen.queryByText('Old CMS Address')).toBeNull();
   });
 
-  it('renders location_map content from CMS block JSON', async () => {
+  it('renders canonical location details/link and never uses the legacy CMS iframe', async () => {
     renderPage([
       {
         id: 2,
@@ -87,32 +114,26 @@ describe('LandingPage (CMS-driven contact blocks)', () => {
       },
     ]);
     expect(await screen.findByText('Find Us')).toBeTruthy();
-    expect(screen.getByText('10 CMS Street, Dubai')).toBeTruthy();
-    const iframe = screen.getByTitle('Location Map') as HTMLIFrameElement;
-    expect(iframe.getAttribute('src')).toBe('https://maps.google.com/maps?q=dubai&output=embed');
-    expect(screen.getByRole('link', { name: /View on Google Maps/ }).getAttribute('href')).toBe(
-      'https://maps.google.com/?q=dubai',
+    expect(screen.getByText('123 Example Street, Cairo')).toBeTruthy();
+    expect(screen.getByText(/Coordinates: 30\.0444, 31\.2357/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Open map/ }).getAttribute('href')).toBe(
+      'https://maps.example.test/place',
     );
+    expect(screen.queryByText('10 CMS Street, Dubai')).toBeNull();
+    expect(document.querySelector('iframe')).toBeNull();
   });
 
   it('renders blocks in the CMS sort order (reorderable)', async () => {
     renderPage([
-      { id: 3, block_type: 'location_map', title: 'Map First', subtitle: null, content: JSON.stringify({ address: 'A', mapEmbedUrl: '' }) },
+      { id: 3, block_type: 'location_map', title: 'Map First', subtitle: null, content: JSON.stringify({ address: 'A' }) },
       { id: 1, block_type: 'contact_info', title: 'Info Second', subtitle: null, content: JSON.stringify({ items: [] }) },
       { id: 2, block_type: 'text', title: 'Text Third', subtitle: null, content: JSON.stringify({ html: '<p>Body</p>' }) },
     ]);
-    const mapTitle = await screen.findByText('Map First');
-    const infoTitle = screen.getByText('Info Second');
-    const textTitle = screen.getByText('Text Third');
-
-    const position = (el: Element) => (el.compareDocumentPosition(document.body) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : 0);
-    // compareDocumentPosition on body: elements before body's children come first.
-    // Simpler: use the DOM order of section headings.
+    await screen.findByText('Map First');
+    expect(screen.getByText('Info Second')).toBeTruthy();
+    expect(screen.getByText('Text Third')).toBeTruthy();
     const headings = Array.from(document.querySelectorAll('h2')).map((h) => h.textContent);
     expect(headings).toEqual(['Map First', 'Info Second', 'Text Third']);
-    expect(position(mapTitle)).toBeGreaterThanOrEqual(0);
-    expect(infoTitle).toBeTruthy();
-    expect(textTitle).toBeTruthy();
   });
 
   it('shows "No content yet." when the CMS page has no blocks', async () => {
@@ -127,39 +148,31 @@ describe('LandingPage (CMS-driven contact blocks)', () => {
         block_type: 'contact_info',
         title: 'Contact Information',
         subtitle: null,
-        content: JSON.stringify({
-          items: [
-            { type: 'email', title: 'Email', value: 'mniazyy@gmail.com', link: 'mailto:mniazyy@gmail.com' },
-          ],
-        }),
+        content: JSON.stringify({ items: [] }),
       },
       {
         id: 2,
         block_type: 'location_map',
         title: 'Our Location',
         subtitle: null,
-        content: JSON.stringify({
-          address: '4 Galal st., Faisal, Giza, Egypt',
-          mapEmbedUrl: 'https://maps.google.com/maps?q=pin&output=embed',
-        }),
+        content: JSON.stringify({ address: 'Old CMS Address' }),
       },
       { id: 3, block_type: 'contact_form', title: 'Send Us a Message', subtitle: null, content: '{}' },
     ]);
 
     await screen.findByText('Send Us a Message');
 
-    // Exactly one two-column wrapper with two columns
     expect(container.querySelectorAll('.cz-landing-cols').length).toBe(1);
     const cols = container.querySelectorAll('.cz-landing-col');
     expect(cols.length).toBe(2);
 
-    // Left column: contact cards + map
     expect(cols[0].textContent).toContain('Contact Information');
     expect(cols[0].textContent).toContain('Our Location');
-    expect(cols[0].textContent).toContain('mniazyy@gmail.com');
-    expect(cols[0].querySelector('iframe')).toBeTruthy();
+    expect(cols[0].textContent).toContain('support@example.com');
+    expect(cols[0].textContent).toContain('123 Example Street, Cairo');
+    expect(cols[0].querySelector('iframe')).toBeNull();
+    expect(cols[0].querySelector('a[href="https://maps.example.test/place"]')).toBeTruthy();
 
-    // Right column: the whole "Send Us a Message" form
     expect(cols[1].textContent).toContain('Send Us a Message');
     expect(cols[1].querySelector('form')).toBeTruthy();
     expect(cols[1].querySelector('textarea')).toBeTruthy();

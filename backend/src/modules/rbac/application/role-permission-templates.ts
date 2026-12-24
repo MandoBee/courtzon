@@ -29,6 +29,7 @@ const ADMIN_ONLY_PREFIXES = [
   'marketplace.admin.',
   'admin.',
   'platform.',
+  'platform-contact.',
   'feature-flags.',
   'app-settings.',
   'design-tokens.',
@@ -923,6 +924,7 @@ export function permissionMatchesTemplate(templateSlug: string, permissionKey: s
     if (permissionKey.startsWith('permissions.')) return false;
     if (permissionKey.startsWith('ui-permissions.')) return false;
     if (permissionKey.startsWith('platform.')) return false;
+    if (permissionKey.startsWith('platform-contact.')) return false;
     if (permissionKey.startsWith('feature-flags.')) return false;
     if (permissionKey.startsWith('app-settings.')) return false;
     if (permissionKey === 'sidebar.admin' || permissionKey === 'admin.') return false;
@@ -1026,6 +1028,7 @@ export function permissionMatchesTemplate(templateSlug: string, permissionKey: s
   if (templateSlug === 'auditor') {
     if (permissionKey.startsWith('roles.')) return false;
     if (permissionKey.startsWith('permissions.')) return false;
+    if (permissionKey.startsWith('platform-contact.')) return false;
     // D4 — the auditor may export the general Reports dataset only. All other
     // export families (financial, accounting, settlements, audit, webhook,
     // translation) remain denied by the export matcher below.
@@ -1042,6 +1045,7 @@ export function permissionMatchesTemplate(templateSlug: string, permissionKey: s
   if (templateSlug === 'read-only-admin') {
     if (permissionKey.startsWith('roles.')) return false;
     if (permissionKey.startsWith('permissions.')) return false;
+    if (permissionKey.startsWith('platform-contact.')) return false;
     // D4 — read-only means read-only: no data export of any kind.
     // C6 — robust match also covers nested keys (`reports.export.csv`).
     if (isExportPermission(permissionKey)) return false;

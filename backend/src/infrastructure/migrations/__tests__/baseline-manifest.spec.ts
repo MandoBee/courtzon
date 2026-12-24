@@ -234,15 +234,15 @@ describe('committed baseline manifest', () => {
   });
 
   it('contains the exact audited schema counts (no loose lower bounds)', () => {
-    expect(real.manifest.schema.schemaHead).toBe('212');
-    expect(real.manifest.schema.contentOnly).toEqual(['196', '197', '198', '199', '200', '201', '206']);
+    expect(real.manifest.schema.schemaHead).toBe('213');
+    expect(real.manifest.schema.contentOnly).toEqual(['196', '197', '198', '199', '200', '201', '206', '213']);
     expect(real.manifest.schema.tableCount).toBe(332);
     expect(real.manifest.schema.columnCount).toBe(3717);
     expect(real.manifest.schema.indexCount).toBe(1309);
     expect(real.manifest.schema.foreignKeyCount).toBe(517);
     expect(real.manifest.schema.checkCount).toBe(58);
     expect(real.manifest.schema.triggerCount).toBe(19);
-    expect(real.manifest.schema.dataStatementCount).toBe(8);
+    expect(real.manifest.schema.dataStatementCount).toBe(9);
     expect(real.manifest.schema.alterStatementCount).toBe(13);
     expect(real.manifest.schema.dropTableStatementCount).toBe(319);
     expect(Object.keys(real.manifest.schema.tables)).toHaveLength(332);
@@ -304,7 +304,7 @@ describe('baseline schema semantics', () => {
   it('tokenizes the dump completely (tables, triggers, DELIMITER, ALTERs)', () => {
     expect(real.parsed.tables).toHaveLength(332);
     expect(real.parsed.triggers).toHaveLength(19);
-    expect(real.parsed.dataStatements).toHaveLength(8);
+    expect(real.parsed.dataStatements).toHaveLength(9);
     expect(real.parsed.alters).toHaveLength(13);
     expect(real.parsed.droppedTables).toHaveLength(319);
     expect(real.parsed.delimiterDirectives).toHaveLength(24);
@@ -508,8 +508,8 @@ ALTER TABLE \`positioning\` MODIFY COLUMN \`a\` bigint NOT NULL;
 describe('migration chain index', () => {
   it('captures every file, prefix, duplicate and missing prefix exactly', () => {
     const migrations = real.manifest.migrations;
-    expect(migrations.count).toBe(219);
-    expect(migrations.distinctPrefixes).toBe(210);
+    expect(migrations.count).toBe(220);
+    expect(migrations.distinctPrefixes).toBe(211);
     expect(migrations.duplicatePrefixes).toEqual([
       {
         prefix: '002',
@@ -547,7 +547,7 @@ describe('migration chain index', () => {
     ]);
     expect(migrations.missingPrefixes).toEqual(['001', '076']);
     expect(migrations.classifications).toEqual({
-      PRODUCTION_SAFE: 219,
+      PRODUCTION_SAFE: 220,
       LOCAL_DOCKER_ONLY: 0,
       INVALID: 0,
     });
@@ -585,9 +585,9 @@ describe('migration chain index', () => {
     ).toBe('LOCAL_DOCKER_ONLY');
   });
 
-  it('verifies schemaHead=212 (DML-only head) from content, not from the numeric prefix alone', () => {
-    // 196–201 and 206 are content-only by PARSING; 202–205 mutate schema.
-    for (const prefix of ['196', '197', '198', '199', '200', '201', '206']) {
+  it('verifies schemaHead=213 (DML-only head) from content, not from the numeric prefix alone', () => {
+    // 196–201, 206 and 213 are content-only by PARSING; 202–205 mutate schema.
+    for (const prefix of ['196', '197', '198', '199', '200', '201', '206', '213']) {
       const file = real.manifest.migrations.files.find((candidate) => candidate.prefix === prefix);
       expect(file, prefix).toBeDefined();
       expect(hasSchemaDdl(real.migrationContents[file!.file]), `${prefix} must be content-only`).toBe(
@@ -622,7 +622,7 @@ describe('migration chain index', () => {
     // the additive-head contract cannot host an index DROP (parse-baseline
     // supports only ADD / MODIFY / CHANGE); 211 is the DML-only permission-grant
     // head; 212 is the new limited DML-only 5200 restoration head.
-    expect(real.manifest.schema.schemaHead).toBe('212');
+    expect(real.manifest.schema.schemaHead).toBe('213');
     const sql205 = real.migrationContents['205_tournaments_max_events_check.sql'];
     expect(classifyMigration(sql205).classification).toBe('PRODUCTION_SAFE');
     expect(sql205).toContain('information_schema.table_constraints');
@@ -691,9 +691,12 @@ describe('migration chain index', () => {
     expect(sql212).toContain('CREATE PROCEDURE migration_212() SQL SECURITY INVOKER');
     const evidence = parseRequirements(real.requirementsRaw).schemaHeadEvidence;
     expect(evidence).toEqual({
-      head: '212',
+      head: '213',
       repairs: [],
     });
+    const sql213 = real.migrationContents['213_platform_contact_location_settings.sql'];
+    expect(classifyMigration(sql213).classification).toBe('PRODUCTION_SAFE');
+    expect(hasSchemaDdl(sql213)).toBe(false);
   });
 
   it('changes the migration hash when a migration file changes', () => {
@@ -718,7 +721,7 @@ describe('migration chain index', () => {
 describe('requirements resolution', () => {
   it('resolves every curated pin and reports the pin count', () => {
     expect(real.manifest.requirements.pinCount).toBe(79);
-    expect(real.manifest.requirements.schemaHead).toBe('212');
+    expect(real.manifest.requirements.schemaHead).toBe('213');
     expect(real.manifest.requirements.contentOnly).toEqual([
       '196',
       '197',
@@ -727,6 +730,7 @@ describe('requirements resolution', () => {
       '200',
       '201',
       '206',
+      '213',
     ]);
     expect(real.manifest.requirements.indexes).toHaveLength(11);
     expect(real.manifest.requirements.foreignKeys).toHaveLength(3);
@@ -741,10 +745,10 @@ describe('requirements resolution', () => {
     expect(ids).toContain('payment_allocations_docs_column_count');
   });
 
-  it('retains the migration 204 index and pins migration 212 as the DML-only head with no index repairs', () => {
-    expect(real.manifest.schema.schemaHead).toBe('212');
-    expect(real.manifest.requirements.schemaHead).toBe('212');
-    expect(real.manifest.migrations.count).toBe(219);
+  it('retains the migration 204 index and pins migration 213 as the DML-only head with no index repairs', () => {
+    expect(real.manifest.schema.schemaHead).toBe('213');
+    expect(real.manifest.requirements.schemaHead).toBe('213');
+    expect(real.manifest.migrations.count).toBe(220);
     const index = real.manifest.schema.tables.organisation_subscriptions.signature.indexes.find(
       (candidate) => candidate.name === 'idx_status_enddate',
     );
@@ -987,7 +991,7 @@ describe('manifest data exposed to the integrity spec', () => {
     // The manifest is a static artefact. Tier B (information_schema parity) is
     // a separate, DB-backed phase; nothing here may be read as hydration proof.
     expect(real.manifest.manifestVersion).toBe(1);
-    expect(real.manifest.schema.schemaHead).toBe('212');
-    expect(real.manifest.requirements.schemaHead).toBe('212');
+    expect(real.manifest.schema.schemaHead).toBe('213');
+    expect(real.manifest.requirements.schemaHead).toBe('213');
   });
 });

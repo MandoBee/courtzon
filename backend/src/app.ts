@@ -61,6 +61,7 @@ import { financialEntitlementRoutes } from "./modules/financial/presentation/fin
 import { couponRoutes } from "./modules/coupon/presentation/coupon.routes.js";
 import { appearanceRoutes, designTokenRoutes, publicThemeRoutes } from "./modules/design-tokens/presentation/design-token.routes.js";
 import { appSettingsRoutes } from "./modules/app-settings/presentation/app-settings.routes.js";
+import { platformContactRoutes, publicPlatformContactRoutes } from "./modules/platform-contact/presentation/platform-contact.routes.js";
 import { geoRoutes } from "./modules/geo/presentation/geo.routes.js";
 import { matchRoutes } from "./modules/match/presentation/match.routes.js";
 import { orgMatchRoutes } from "./modules/match/presentation/org-match.routes.js";
@@ -553,6 +554,8 @@ app.register(adminTagRoutes);
   app.register(designTokenRoutes);
   app.register(appSettingsRoutes);
   app.register(publicThemeRoutes);
+  app.register(platformContactRoutes);
+  app.register(publicPlatformContactRoutes);
   app.register(adminRoutes);
   app.register(publicAdminRoutes);
   app.register(appearanceRoutes);

@@ -1,3 +1,6 @@
+import { usePlatformContactStore } from '../../../store/platform-contact.store';
+import { useTranslation } from '../../../i18n';
+
 interface ContactInfoItem {
   type: 'email' | 'phone' | 'location';
   title: string;
@@ -7,6 +10,7 @@ interface ContactInfoItem {
 }
 
 interface ContactInfoBlockProps {
+  /** Legacy CMS data is intentionally ignored: canonical platform settings are the source of truth. */
   data?: { items?: ContactInfoItem[] };
   title?: string;
   subtitle?: string;
@@ -38,8 +42,36 @@ function getIcon(type: string) {
   }
 }
 
-export default function ContactInfoBlock({ data, title, subtitle }: ContactInfoBlockProps) {
-  const items = data?.items || [];
+export default function ContactInfoBlock({ title, subtitle }: ContactInfoBlockProps) {
+  const { t } = useTranslation();
+  const supportEmail = usePlatformContactStore((s) => s.supportEmail).trim();
+  const supportPhone = usePlatformContactStore((s) => s.supportPhone).trim();
+  const address = usePlatformContactStore((s) => s.address).trim();
+
+  const items: ContactInfoItem[] = [];
+  if (supportEmail) {
+    items.push({
+      type: 'email',
+      title: t('landing.contact_info.email'),
+      value: supportEmail,
+      link: `mailto:${supportEmail}`,
+    });
+  }
+  if (supportPhone) {
+    items.push({
+      type: 'phone',
+      title: t('landing.contact_info.phone'),
+      value: supportPhone,
+      link: `tel:${supportPhone.replace(/[^\d+]/g, '')}`,
+    });
+  }
+  if (address) {
+    items.push({
+      type: 'location',
+      title: t('landing.contact_info.location'),
+      value: address,
+    });
+  }
 
   return (
     <section className="cz-landing-section cz-landing-section--bg">
@@ -85,7 +117,7 @@ export default function ContactInfoBlock({ data, title, subtitle }: ContactInfoB
           })}
         </div>
         {items.length === 0 && (
-          <p className="text-center text-[var(--color-text-muted)] py-12">No contact information configured yet.</p>
+          <p className="text-center text-[var(--color-text-muted)] py-12">{t('landing.contact_info.empty')}</p>
         )}
       </div>
     </section>

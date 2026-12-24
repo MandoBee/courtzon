@@ -81,7 +81,7 @@ function validInput(overrides: Record<string, unknown> = {}) {
 
 function setHappyRows() {
   h.setRows({
-    'FROM app_settings': [{ value: '"help@example.test"' }],
+    'FROM system_settings': [{ value: '"help@example.test"' }],
     'FROM sports': [{ name: 'Tennis' }],
     'FROM countries': [{ id: 7, name: 'Egypt' }],
   });
@@ -100,26 +100,19 @@ beforeEach(() => {
 });
 
 describe('Module 22 — contact form data repository (SQL ownership)', () => {
-  it('owns app_settings lookup with the exact statement and key bind', async () => {
+  it('owns the canonical system_settings lookup with the exact statement and key bind', async () => {
     const row = { value: '"help@example.test"' };
-    h.setRows({ 'FROM app_settings': [row] });
+    h.setRows({ 'FROM system_settings': [row] });
 
-    expect(await contactFormDataRepository.findAppSettingRow('support_email')).toBe(row);
+    expect(await contactFormDataRepository.findSystemSettingRow('app.support_email')).toBe(row);
     expect(h.calls).toEqual([{
-      sql: 'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1',
-      params: ['support_email'],
+      sql: "SELECT value FROM system_settings WHERE `key` = ? AND scope = 'global' LIMIT 1",
+      params: ['app.support_email'],
     }]);
   });
 
-  it('owns system_settings lookup with the exact statement and key bind', async () => {
-    const row = { value: 'backup@example.test' };
-    h.setRows({ 'FROM system_settings': [row] });
-
-    expect(await contactFormDataRepository.findSystemSettingRow('platform.support_email')).toBe(row);
-    expect(h.calls).toEqual([{
-      sql: 'SELECT value FROM system_settings WHERE setting_key = ? LIMIT 1',
-      params: ['platform.support_email'],
-    }]);
+  it('does not expose the removed competing app_settings lookup', () => {
+    expect('findAppSettingRow' in contactFormDataRepository).toBe(false);
   });
 
   it('owns sports lookup with exact slug bind', async () => {
@@ -145,34 +138,35 @@ describe('Module 22 — contact form data repository (SQL ownership)', () => {
     expect(h.calls[0].params).toEqual([7]);
   });
 
-  it('returns null for all four lookups on empty result sets', async () => {
-    expect(await contactFormDataRepository.findAppSettingRow('support_email')).toBeNull();
-    expect(await contactFormDataRepository.findSystemSettingRow('platform.support_email')).toBeNull();
+  it('returns null for all lookups on empty result sets', async () => {
+    expect(await contactFormDataRepository.findSystemSettingRow('app.support_email')).toBeNull();
     expect(await contactFormDataRepository.findSportBySlug('missing')).toBeNull();
     expect(await contactFormDataRepository.findActiveCountryById(999)).toBeNull();
-    expect(h.calls).toHaveLength(4);
+    expect(h.calls).toHaveLength(3);
   });
 
   it('propagates the identical pool error from every lookup', async () => {
     const error = new Error('db unavailable');
     h.setError(error);
 
-    await expect(contactFormDataRepository.findAppSettingRow('support_email')).rejects.toBe(error);
-    await expect(contactFormDataRepository.findSystemSettingRow('platform.support_email')).rejects.toBe(error);
+    await expect(contactFormDataRepository.findSystemSettingRow('app.support_email')).rejects.toBe(error);
     await expect(contactFormDataRepository.findSportBySlug('padel')).rejects.toBe(error);
     await expect(contactFormDataRepository.findActiveCountryById(7)).rejects.toBe(error);
   });
 });
 
 describe('Module 22 — contact submission service business rules after extraction', () => {
-  it('submits with app setting, sport name and active country, keeping output shape', async () => {
+  it('resolves the canonical system_settings support email and keeps output shape', async () => {
     setHappyRows();
 
     const result = await contactSubmissionService.submit(validInput(), [], { ip: '127.0.0.1' });
 
     expect(result).toEqual({ id: 4242, supportEmail: 'help@example.test' });
     expect(h.calls).toEqual([
-      { sql: 'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1', params: ['support_email'] },
+      {
+        sql: "SELECT value FROM system_settings WHERE `key` = ? AND scope = 'global' LIMIT 1",
+        params: ['app.support_email'],
+      },
       {
         sql: 'SELECT id, name FROM countries WHERE id = ? AND is_active = 1 LIMIT 1',
         params: [7],
@@ -199,45 +193,58 @@ describe('Module 22 — contact submission service business rules after extracti
     }));
   });
 
-  it('falls back from an invalid app setting to the system setting', async () => {
+  it('accepts legacy raw unquoted support email rows and trims JSON string values', async () => {
     h.setRows({
-      'FROM app_settings': [{ value: '"not-an-email"' }],
-      'FROM system_settings': [{ value: '"  backup@example.test  "' }],
+      'FROM system_settings': [{ value: '  legacy@example.test  ' }],
       'FROM countries': [{ id: 7, name: 'Egypt' }],
+      'FROM sports': [{ name: 'Tennis' }],
+    });
+    await expect(contactSubmissionService.submit(validInput(), [], {})).resolves.toEqual({
+      id: 4242,
+      supportEmail: 'legacy@example.test',
     });
 
-    const result = await contactSubmissionService.submit(
-      validInput({ subject: 'bookings' }),
-      [],
-      { ip: '127.0.0.1' },
-    );
-
-    expect(result).toEqual({ id: 4242, supportEmail: 'backup@example.test' });
-    expect(h.calls.map((c) => c.sql)).toEqual([
-      'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1',
-      'SELECT value FROM system_settings WHERE setting_key = ? LIMIT 1',
-      'SELECT id, name FROM countries WHERE id = ? AND is_active = 1 LIMIT 1',
-    ]);
-    expect(h.calls[1].params).toEqual(['platform.support_email']);
+    h.reset();
+    h.setRows({
+      'FROM system_settings': [{ value: '"  canonical@example.test  "' }],
+      'FROM countries': [{ id: 7, name: 'Egypt' }],
+      'FROM sports': [{ name: 'Tennis' }],
+    });
+    await expect(contactSubmissionService.submit(validInput(), [], {})).resolves.toEqual({
+      id: 4242,
+      supportEmail: 'canonical@example.test',
+    });
   });
 
-  it('throws SUPPORT_EMAIL_NOT_CONFIGURED on empty settings without touching country data', async () => {
+  it('preserves SUPPORT_EMAIL_NOT_CONFIGURED when the canonical setting is missing or unusable', async () => {
     h.setRows({});
-
     await expect(contactSubmissionService.submit(validInput(), [], { ip: '127.0.0.1' })).rejects.toMatchObject({
       message: 'Support email is not configured. Please contact the administrator.',
       statusCode: 503,
       errorCode: 'SUPPORT_EMAIL_NOT_CONFIGURED',
     });
     expect(h.calls.map((c) => c.sql)).toEqual([
-      'SELECT value FROM app_settings WHERE setting_key = ? LIMIT 1',
-      'SELECT value FROM system_settings WHERE setting_key = ? LIMIT 1',
+      "SELECT value FROM system_settings WHERE `key` = ? AND scope = 'global' LIMIT 1",
     ]);
     expect(collabs.createContactSubmission).not.toHaveBeenCalled();
+
+    h.reset();
+    h.setRows({ 'FROM system_settings': [{ value: '""' }] });
+    await expect(contactSubmissionService.submit(validInput(), [], {})).rejects.toMatchObject({
+      errorCode: 'SUPPORT_EMAIL_NOT_CONFIGURED',
+      statusCode: 503,
+    });
+
+    h.reset();
+    h.setRows({ 'FROM system_settings': [{ value: '"not-an-email"' }] });
+    await expect(contactSubmissionService.submit(validInput(), [], {})).rejects.toMatchObject({
+      errorCode: 'SUPPORT_EMAIL_NOT_CONFIGURED',
+      statusCode: 503,
+    });
   });
 
   it('rejects an inactive or unknown country with the same 400 error', async () => {
-    h.setRows({ 'FROM app_settings': [{ value: '"help@example.test"' }] });
+    h.setRows({ 'FROM system_settings': [{ value: '"help@example.test"' }] });
 
     await expect(contactSubmissionService.submit(validInput(), [], { ip: '127.0.0.1' })).rejects.toMatchObject({
       message: 'Invalid country',
@@ -249,7 +256,7 @@ describe('Module 22 — contact submission service business rules after extracti
 
   it('keeps the slug-to-label fallback when the sport row is absent', async () => {
     h.setRows({
-      'FROM app_settings': [{ value: '"help@example.test"' }],
+      'FROM system_settings': [{ value: '"help@example.test"' }],
       'FROM countries': [{ id: 7, name: 'Egypt' }],
     });
 
@@ -260,7 +267,7 @@ describe('Module 22 — contact submission service business rules after extracti
     );
   });
 
-  it('propagates the identical settings, sport and country query errors', async () => {
+  it('propagates the identical settings query error', async () => {
     const error = new Error('pool exploded');
     h.setError(error);
 

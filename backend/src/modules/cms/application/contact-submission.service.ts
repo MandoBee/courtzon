@@ -24,22 +24,26 @@ export interface ContactUploadedFile {
   filename: string;
 }
 
+function extractStoredString(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string') return '';
+  const raw = value.trim();
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof parsed === 'string' ? parsed.trim() : '';
+  } catch {
+    // Legacy rows may hold a raw unquoted string created by early migrations.
+    return raw;
+  }
+}
+
 async function resolveSupportEmail(): Promise<string | null> {
-  const appRow = await contactFormDataRepository.findAppSettingRow('support_email');
-  if (appRow) {
-    const raw = appRow.value;
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (typeof parsed === 'string' && parsed.includes('@')) return parsed.trim();
-  }
-
-  const sysRow = await contactFormDataRepository.findSystemSettingRow('platform.support_email');
-  if (sysRow) {
-    const raw = sysRow.value;
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (typeof parsed === 'string' && parsed.includes('@')) return parsed.trim();
-  }
-
-  return null;
+  const sysRow = await contactFormDataRepository.findSystemSettingRow('app.support_email');
+  if (!sysRow) return null;
+  const supportEmail = extractStoredString(sysRow.value);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)) return null;
+  return supportEmail;
 }
 
 async function resolveDisplaySubject(subject: string, subjectOther: string | null): Promise<string> {

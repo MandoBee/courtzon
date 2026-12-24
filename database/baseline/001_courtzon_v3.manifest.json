@@ -4,12 +4,12 @@
   "baseline": {
     "path": "database/baseline/001_courtzon_v3.sql",
     "hashKind": "content_sha256_lf",
-    "bytes": 480339,
-    "lines": 8035,
-    "sha256": "d40e142c062a4b576f587f5db9ef2f30ea691cae75142057e9623d420cf44b11"
+    "bytes": 482299,
+    "lines": 8073,
+    "sha256": "8d3bbba8a93e24f2ad351b68f4c0ae3db9595925afe9d274b91eae7c63c2e152"
   },
   "schema": {
-    "schemaHead": "212",
+    "schemaHead": "213",
     "contentOnly": [
       "196",
       "197",
@@ -17,7 +17,8 @@
       "199",
       "200",
       "201",
-      "206"
+      "206",
+      "213"
     ],
     "tableCount": 332,
     "columnCount": 3717,
@@ -25,12 +26,12 @@
     "foreignKeyCount": 517,
     "checkCount": 58,
     "triggerCount": 19,
-    "dataStatementCount": 8,
+    "dataStatementCount": 9,
     "alterStatementCount": 13,
     "dropTableStatementCount": 319,
     "inventorySha256": "a253a471accad35177cd1e4d553d194672bd2092df0d72d07f36bdeeeb28acec",
     "objectSha256": "965b171cc58f32a009631e609588101b28d9086d060b70e1d3ed10f8af8df872",
-    "schemaSha256": "74a3248ddf75e5f2b541f259aab4408260e39abb189d8b497ddc3c5ae084fb04",
+    "schemaSha256": "7439a0841c2fe5cb8ed6eb58e8070d4f3e254eaefb193a55199ccb243171f66b",
     "tables": {
       "academies": {
         "signature": {
@@ -73866,6 +73867,11 @@
       },
       {
         "kind": "INSERT",
+        "table": "system_settings",
+        "sha256": "871fd4fe320f0fc618f919754d1df4f19d2a9d88b29caa2ca966915f463061f9"
+      },
+      {
+        "kind": "INSERT",
         "table": "sport_formats",
         "sha256": "3ac6b3c38aa37242956f3a5f7c29173c17a34f1ec5494ff1a9961b2c7c6011d0"
       },
@@ -73894,8 +73900,8 @@
   "migrations": {
     "directory": "database/migrations",
     "hashKind": "content_sha256_lf",
-    "count": 219,
-    "distinctPrefixes": 210,
+    "count": 220,
+    "distinctPrefixes": 211,
     "duplicatePrefixes": [
       {
         "prefix": "002",
@@ -73942,7 +73948,7 @@
       "076"
     ],
     "classifications": {
-      "PRODUCTION_SAFE": 219,
+      "PRODUCTION_SAFE": 220,
       "LOCAL_DOCKER_ONLY": 0,
       "INVALID": 0
     },
@@ -75479,9 +75485,16 @@
         "sha256": "6ad5c23cc36baf7e9e836bea9884a694761957b4324bc8057a1fb2353a476403",
         "classification": "PRODUCTION_SAFE",
         "marker": "PRODUCTION_SAFE"
+      },
+      {
+        "file": "213_platform_contact_location_settings.sql",
+        "prefix": "213",
+        "sha256": "a07d5dd0c90c0a14408c00230a93bf4e081714e74838246da709de74233a9ce5",
+        "classification": "PRODUCTION_SAFE",
+        "marker": "PRODUCTION_SAFE"
       }
     ],
-    "sha256": "fa1a172f4ae168e138c965d1ae0b2d3dd36eea88edf6eaf3ada49d6feb3eedd6"
+    "sha256": "4f03eed1eafff56bb58c8910e496b6a09f99cd03090e0b98819152dbe67eb5c2"
   },
   "requirements": {
     "version": 1,
@@ -75582,10 +75595,11 @@
       "199",
       "200",
       "201",
-      "206"
+      "206",
+      "213"
     ],
-    "schemaHead": "212",
-    "sha256": "743870ed4ba6c74fe1f28b4b7979915f9ccb7fd2fee00377c1f0271500c4a6f5"
+    "schemaHead": "213",
+    "sha256": "83d8173b13496a9b3b6e5963948828a25da9c7c82342461bfa624b3d2276fccd"
   },
   "knownGaps": [
     {

@@ -453,12 +453,12 @@ describe('B — baseline-coverage stamp semantics: filename marker is NOT execut
 });
 
 describe('C — post-baseline execution', () => {
-  it('schemaHead tracks the highest migration prefix including the limited 212 DML-only head', () => {
+  it('schemaHead tracks the highest migration prefix including the limited 213 DML-only head', () => {
     const requirements = JSON.parse(readFileSync(REQUIREMENTS_PATH, 'utf8'));
     const head = Number(requirements.schemaHead);
     const maxPrefix = Math.max(...MIG_FILES.map((f) => Number(f.slice(0, 3))).filter(Number.isFinite));
     expect(maxPrefix).toBe(head);
-    expect(head).toBe(212);
+    expect(head).toBe(213);
     expect(FRESH_DATA_ALLOWLIST).toContain('212_restore_general_expense_account.sql');
   });
 

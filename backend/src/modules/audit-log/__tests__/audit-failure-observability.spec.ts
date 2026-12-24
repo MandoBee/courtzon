@@ -141,6 +141,17 @@ describe('CZ-023B — recordAudit (application service)', () => {
     expectStableFailureLog('audit_log', ENTRY.action);
     expect(await failureCount('audit_log')).toBe(1);
   });
+
+  it('propagates failure when a transaction connection is supplied so the caller can roll back', async () => {
+    const connection = { execute: vi.fn() } as never;
+    mocks.create.mockRejectedValue(new Error('transactional audit insert failed'));
+
+    await expect(recordAudit(ENTRY, connection)).rejects.toThrow('transactional audit insert failed');
+
+    expect(mocks.create).toHaveBeenCalledWith(ENTRY, connection);
+    expect(mocks.error).not.toHaveBeenCalled();
+    expect(await failureCount('audit_log')).toBe(0);
+  });
 });
 
 describe('CZ-023B — RecordAudit command handler', () => {

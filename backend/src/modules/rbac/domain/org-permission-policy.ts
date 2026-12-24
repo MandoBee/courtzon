@@ -53,6 +53,7 @@ const PLATFORM_ONLY_PREFIXES: readonly string[] = [
   'admin-events.',
   'admin-tournaments.',
   'platform.',
+  'platform-contact.',
   'security.',
   'monitoring.',
   'scheduled-jobs.',

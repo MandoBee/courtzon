@@ -11,7 +11,6 @@ import {
 
 const ALLOWED_KEYS = new Set([
   'site_name',
-  'support_email',
   'favicon_url',
   'favicon_dark_url',
   'site_logo_url',
